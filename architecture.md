@@ -1,0 +1,110 @@
+# Diraya | System architecture
+
+[Overview](README.md) · [Delivery plan](plan.md) · [Technology decisions](tech_stack.md)
+
+**Proposed design.** An assignment keeps its identity as people, conversations, evidence and workers change. The company owns the policies, knowledge and permitted records. Each participant acts under their own authority.
+
+```mermaid
+flowchart TD
+    Admin[Company administrator] --> Policy[Source grants and versioned policies]
+    Teams[Teams request] --> Identity[Verify organisation and actor]
+    Identity --> Assignment[Load or create assignment]
+    Assignment <--> State[(Durable assignment records)]
+    Assignment --> Planner[Plan or revise work]
+    Planner --> Gate[Check authority, scope and audience]
+    Policy --> Gate
+    Gate -->|Permitted retrieval| Brain[Company Brain]
+    Brain -->|Authorised evidence| Planner
+    Gate -->|Approved context| Model[Customer AI provider]
+    Model -->|Proposed steps| Planner
+    Gate -->|Decision needed| Human[Authorised participant]
+    Human --> Assignment
+    Gate -->|Authorised action| Tool[Destination connector]
+    Tool --> Verify[Verify destination outcome]
+    Verify --> State
+    Verify -->|Permitted update| Teams
+```
+
+## Identity and authority
+
+Resolve a verified organisation and work identity before loading any state. Link additional accounts through verified provider identities. Scope records, jobs, credentials, indexes, model context, caches and audit entries to the organisation. If access cannot be verified, omit the material.
+
+The service checks enabled operations, acting identity, assignment scope and current policy before each call. A worker can only narrow those permissions. Separate read, draft, write, send and approve. Background work requires explicit authority and stops when that authority expires.
+
+## Company Brain
+
+| Layer | Contents and boundary |
+|---|---|
+| Organisational knowledge | Index selected shared documents, people, responsibilities, decisions and approved procedures with source permissions, ownership and version. |
+| Individual access | Retrieve permitted mail, messages and private files on demand. Keep private evidence outside shared context until disclosure is authorised. |
+| Assignment memory | Retain the goal, constraints, participants, contributions, decisions, dependencies and deliverables across interruptions under company retention rules. |
+
+Prefer the current authoritative record. Link related entities by stable identifiers and keep evidence for each relationship. Ask an authorised participant to resolve conflicting sources while independent work continues. Reconcile missed changes and deletions. Retain a correction within its assignment until a business owner approves a reusable procedure with scope, exceptions and effective dates. Version, evaluate and allow withdrawal of procedures. Model training requires separate rights and review.
+
+### Company Brain sources
+
+In **Company Brain → Sources**, an authorised company administrator selects **Configure sources**. The screen shows each source, its status and its own **Connect**, **Configure** or **Disconnect** button. Only the selected company is affected. AI provider selection is independent of source selection.
+
+| Launch source | What admins configure |
+|---|---|
+| Gmail (Google Workspace) | Eligible users or groups for on-demand search and reading of their own authorised mail. |
+| Outlook | Eligible users and separately authorised shared mailboxes. Draft and send permissions are separate from reading. |
+| Teams | Permitted conversations and channels. Using the agent in Teams alone grants no history access. |
+| Slack | Connect a workspace, select permitted channels and configure message, thread and file access. Apply the employee’s own Slack permissions to every lookup. |
+| SharePoint | Approved sites and document libraries, subject to each reader’s existing permissions. |
+| Entra directory | Permitted people and responsibility lookups. Signing in remains separate from directory retrieval. |
+
+**Connect** starts provider authorisation. **Configure** lets admins choose eligible groups, permitted resources and operations within the available grant. **Save changes** validates the selection, records who changed it and shows the resulting status (ready, pending consent, restricted, unavailable or disconnected). An enabled source can still require an individual employee’s consent.
+
+**Disconnect** previews the affected work and asks for confirmation. Stop new retrieval, synchronisation and dependent actions, invalidate cached access and apply retention rules. Preserve independent work. Enforce the same limits when an administrator narrows access. Check authority on the server for every change.
+
+Use delegated read-only Gmail access for knowledge retrieval. Authorise each Slack lookup as the requesting employee within approved workspace and channel limits. See [connector requirements](tech_stack.md#connector-requirements) for provider-specific conditions.
+
+### Automatic PDF extraction
+
+PDFs inherit the configuration of the source where they are found. Employees do not need to upload the same file again or run a separate extraction command.
+
+- **Approved shared libraries.** When synchronisation is permitted, process existing PDFs during initial sync and new or revised PDFs as they arrive. Skip unchanged versions but refresh permissions independently.
+- **Mail and chat.** When an authorised request retrieves a relevant Gmail, Outlook, Teams or Slack attachment, check access to the file itself before reading it. For links, check the destination’s permissions too. Keep private material out of the shared index.
+- **Read and cite.** Extract embedded text by page. Use optical character recognition (OCR) for scanned pages or image regions with missing text, including Arabic and English. Avoid duplicate text on mixed pages. Preserve source, version, page number and audience with every excerpt. Link answers to the original file and cite the supporting page.
+- **Handle gaps.** Flag unreadable, locked or uncertain pages to authorised users. Report partial coverage and avoid unsupported conclusions. Treat file contents as evidence only.
+- **Respect changes.** Recheck access before retrieval, model use and disclosure. On replacement, deletion, revocation or disconnection, stop using outdated text, search results and derived summaries. Apply retention rules to stored copies.
+
+## Assignment and collaboration
+
+1. Record the objective, intended audience, constraints, work reserved for people and completion evidence. Discover available operations and approved procedures at runtime.
+2. Perform simple work directly. Create temporary specialists only when independent steps benefit from parallel work. Track dependencies, permitted tools, evidence, budgets and stopping conditions. Reject duplicate work, dependency cycles and competing writes.
+3. Keep one live summary in the native conversation with the goal, participants, current responsibilities, blockers, decisions and permitted deliverables. Show who changed what and when. Derive progress from observed events.
+4. Check eligibility and conversation membership before inviting a colleague. Preview permitted content for the new audience. Keep private history separate. Reuse the assignment ID across conversations and recheck disclosure on every membership change.
+5. Allow authorised people to pause, resume, correct, approve, reject, take over, hand off or cancel. Pause only conflicting work. A human takeover stops competing automated actions. When a participant leaves, suspend steps that depended on their authority.
+6. On a material change, create a plan revision, cancel affected pending work, invalidate stale approvals and retain still-valid results. Close temporary workers after verification.
+
+## Persistent records
+
+| Record | Minimum information under retention policy |
+|---|---|
+| Organisation | Identity domain, grants, policy versions, enabled operations, budgets and retention |
+| Assignment | Stable ID, participants, accountable owner, conversations, goal, revision and completion criteria |
+| Step | Actor, responsibility, dependencies, input versions, status and verified output |
+| Evidence | Source, version, freshness, permitted audience and contribution history |
+| Approval | Exact change, approver, authority, policy version, assignment revision, expiry and decision |
+| Action receipt | Operation ID, destination, time, outcome, verification evidence and recovery status |
+
+## How an assignment earns completion
+
+Capture the expected result and how to check it before delegating. The planner proposes a step. The service validates the specific operation and arguments, resolves the acting identity and checks current policy. Only the connector executes the authorised operation. A separate check compares the destination record with the agreed result.
+
+Each tool returns `status` (success, warning or error), a safe `summary`, permitted `next_actions` and `artifacts` containing scoped references. On failure, explain the cause where known, when a retry is safe and when to stop. Keep the operation ID stable across retries.
+
+| Observed outcome | What happens next |
+|---|---|
+| Destination confirms the intended result | Save the receipt. Close the assignment only when every required check passes. |
+| Missing permission, capability or approval | Stop the affected step, retain completed work and request only the missing authority or a permitted handoff. |
+| Input changed or human edit detected | Preserve the edit, revise affected steps and renew any invalid approval. |
+| Response lost after submitting a change | Reconcile against destination evidence. Retry only if absence is established and current authority still permits it. If uncertain, leave the step unresolved. |
+
+## Recovery and offboarding
+
+Persist work before waiting. Check input versions, competing edits and approval validity immediately before a write. Apply connector rate limits, bounded retries and company spending and concurrency limits. Cancellation stops pending steps. Reversing a completed external action requires separate authorisation and verification.
+
+On a role change, recompute entitlements and recheck active assignments. On departure, revoke access and arrange an authorised handoff. On disconnection, stop sync and enforce retention, export and deletion rules across stored and derived records. Audit outcomes without leaking restricted content into logs or notifications.

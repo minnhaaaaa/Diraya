@@ -1,0 +1,53 @@
+# Diraya | Technology decisions
+
+[Overview](README.md) · [Product plan](plan.md) · [System architecture](architecture.md)
+
+## Decision register
+
+These choices describe a target system. No packages, accounts or infrastructure have been provisioned by this repository.
+
+| Area | Direction | Status |
+|---|---|---|
+| Application | Next.js for the hosted service and admin controls | Confirmed priority |
+| Employee experience | Teams private and group chats with individual Microsoft Entra identities | Launch scope |
+| Knowledge | Gmail, Outlook, Teams, Slack, SharePoint and Entra directory, independently configured | Launch scope |
+| PDF processing | Page-level text extraction and Arabic and English OCR | Required capability, engine open |
+| Runtime | TypeScript on Node.js, one codebase with a separate worker | Proposed |
+| Persistence | Managed PostgreSQL for assignment state, revisions, pending work and receipts | Proposed |
+| Orchestration | Worker resumes persisted steps and calls typed connector operations | Proposed |
+| Hosting | Azure Container Apps and managed secret storage, evaluating UAE deployment first | Proposed, region unconfirmed |
+| Retrieval | Exact lookup, relationship traversal and semantic search within permitted records | Search implementation open |
+
+Choose the minimum infrastructure that passes the [release checks](plan.md#release-evidence). Keep policies, evidence references, procedures and assignment history portable. Verify hosting, backups, logs, OCR and model processing locations separately.
+
+## Enterprise AI connections
+
+Offer all four choices during central onboarding. A company needs only one approved connection. Employees continue using their own Microsoft identities and permissions in Teams. A consumer chat subscription alone does not establish API access.
+
+| Option | What the administrator connects |
+|---|---|
+| [Claude](https://platform.claude.com/docs/en/api/overview) | An Anthropic API workspace with authorised access to the selected Claude model. |
+| [OpenAI](https://developers.openai.com/api/reference/overview) | An OpenAI API project with model access and billing. Retain [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/managed-identity) as a separate connection path for customers with a Microsoft deployment. |
+| [Grok](https://docs.x.ai/developers/quickstart) | A customer-funded Grok API team with permission to use the selected model. |
+| [Gemini](https://ai.google.dev/gemini-api/docs/api-key) | A Google Cloud project with the Gemini API enabled, appropriate billing and authorised model access. |
+
+**Proposed connection behaviour**
+
+- The administrator selects the provider and model. Verify the organisation’s authorisation, permitted data use and model capabilities before enabling work. Keep credentials scoped to that organisation and outside chat, prompts and logs.
+- Use the same assignment, permission and approval checks across providers. The model proposes actions. The service validates and executes them. A model connection grants no access to mail, files or other business systems.
+- If access expires, quota runs out or a required capability is unavailable, preserve progress and notify the administrator. Never forward company data to a different provider or charge another account automatically.
+- Verify each connection independently with English, Arabic and mixed-language assignments. Check tool arguments, approval handling, revocation, interrupted work and destination evidence. Record results by provider, deployment and model. Advertise support only after that path passes.
+
+## Connector requirements
+
+**Microsoft feasibility.** [Teams bot SSO](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/authentication/bot-sso-overview) covers private and group chats. Channel authentication needs separate planning. [Creating a draft](https://learn.microsoft.com/en-us/graph/api/user-post-messages?view=graph-rest-1.0) requires delegated Mail.ReadWrite for this path. Restrict the service to the approved operation and [retrieve the saved message](https://learn.microsoft.com/en-us/graph/api/message-get?view=graph-rest-1.0) for verification. If the grant is declined, preserve progress and mark draft creation blocked.
+
+Google classifies [gmail.readonly](https://developers.google.com/workspace/gmail/api/auth/scopes) as restricted. Plan for restricted-scope verification and a security assessment for server processing or transmission. Before enabling Gmail in production, confirm permitted use and transfer for each AI provider under the [Workspace API user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy). If approval is missing, keep Gmail unavailable and allow other authorised sources to continue.
+
+**Slack launch boundary.** Teams remains the first employee interface. Use [Slack Real-time Search](https://docs.slack.dev/apis/web-api/real-time-search-api/) for user-initiated requests within the configured scope. Verify the employee’s linked Slack identity. Require both administrator and user grants for private channels and files. Search permission alone does not allow file downloads. For the commercial app, confirm Slack Marketplace eligibility before enabling this path. Keep retrieval on demand and exclude Slack content from background indexing.
+
+Review provider terms, permissions, availability and actual deployment behaviour before enabling each path. See [source controls](architecture.md#company-brain-sources) for the administrator experience.
+
+## Proposed deployment
+
+1. **Deploy the service.** We propose running [Next.js in a container](https://nextjs.org/docs/app/getting-started/deploying) on Azure Container Apps with an HTTPS endpoint for Teams. Run the worker separately without public ingress. Store durable state in managed PostgreSQL, keep credentials in a managed secret store and monitor failures without logging message bodies.

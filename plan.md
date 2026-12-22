@@ -1,0 +1,118 @@
+# Diraya | Product and delivery plan
+
+[Overview](README.md) · [Architecture](architecture.md) · [Technology decisions](tech_stack.md)
+
+**Status · 22 December 2026** — Planning. No implementation or release check is complete.
+
+## Product direction
+
+**Production goal.** Deliver a hosted service connected to real organisations through authorised Microsoft 365, Google Workspace and Slack connections. For the first production release, prove that an employee can start an assignment in an existing app, bring in a colleague with different permissions, and resume the same work after an interruption. Finish by checking the result in its destination. This tests the central promise of the product while the team can still change how it stores context and verifies access.
+
+**Confirmed direction.** Build for production from the first milestone. Target UAE operations teams across industries. Launch with Teams and Entra for interaction and identity. Administrators choose Company Brain sources, including Gmail, Outlook, Teams, Slack, SharePoint and the Entra directory. Automatically extract knowledge from authorised PDFs. Prioritise Next.js. Offer one enterprise platform subscription per organisation. Customers pay their AI providers directly. Support Claude, OpenAI, Grok and Gemini from launch. Agree support hours without a guaranteed SLA during evaluation.
+
+Employees delegate outcomes in ordinary language. A collaborator can join without restarting work. Business owners approve reusable procedures. IT administrators manage sources, eligible groups, access changes and budgets. Buyers evaluate verified results, time saved and cost.
+
+## Commercial decisions
+
+One enterprise plan covers eligible employees within the organisation’s agreed capacity. The customer pays its AI provider directly. Individual consumer subscriptions are not required. There is no included model allowance.
+
+Validate the buyer, first real assignment, manual baseline, platform fee, capacity and escalation contacts with a customer. Agree service-level targets after evaluation. No price, production region or delivery date has been fixed.
+
+## Before processing live data
+
+- The business owner confirms an objective, intended audience, completion evidence and equivalent manual baseline.
+- The administrator confirms eligible groups, source permissions, background access, disclosure rules, approvals and spend limits.
+- The customer and operator agree processing locations, transfers, model use, retention, deletion, backups and recovery. Verify these against the actual deployment, including logs and model inference.
+
+Verify isolation, revocation, backup restoration, rollback, monitoring, spending controls and suspension before processing live assignments. Use an isolated hosted environment for destructive recovery checks. Keep those results outside customer metrics.
+
+## Proposed build order
+
+### 1. Deploy the hosted service and establish identity and persistent work
+
+Map the selected host, directory, source and destination to their supported operations, permissions, formats, update mechanisms, limits and failure behaviour. Separate read, draft, write, send and approve. Configure central deployment, eligible groups, consent, [source controls](architecture.md#company-brain-sources) and the four [enterprise AI options](tech_stack.md#enterprise-ai-connections).
+
+Persist the organisation, assignment, work steps, evidence, decisions, approvals and action receipts under the applicable retention policy. Record the completion check when capturing the objective. Save progress before waiting for input.
+
+**Source checks.** Test Gmail alone, Outlook alone, both and neither as mail sources. Verify a non-admin cannot change the configuration, changes persist only for the selected company, and a user declining Gmail consent can continue with permitted sources. Disconnect Gmail mid-assignment and confirm no further use of its mail or cached results.
+
+**Slack checks.** Verify selected and excluded channels, restricted file access, removal from a channel and workspace disconnection. Confirm that a user with message access alone cannot retrieve a restricted PDF.
+
+**Exit check.** An eligible employee starts in the host app under their existing identity. Delayed consent preserves the assignment. Two organisations can use the same record identifiers without sharing state.
+
+### 2. Prove one assignment from request to result
+
+Retrieve permitted evidence with source, owner, version, freshness and audience. Keep private retrieval separate from shared knowledge. Let the planner discover capabilities and complete straightforward work directly. Add an authorised colleague through a sharing preview. Show the goal, participants, work, blockers, decisions and result link in the native summary.
+
+Before a tool call, check enabled operations, acting identity, assignment scope and current approval policy. Before a write, recheck input versions and the exact approved change. Record the operation ID, outcome and destination verification. If the outcome is unknown, check the destination before retrying. If a capability is missing, preserve completed work and explain what remains.
+
+**[PDF checks](architecture.md#automatic-pdf-extraction).** Verify page citations against a text PDF, a scanned Arabic PDF and a mixed-language document with both text and images. Repeat with a revised file, a locked file and a revoked attachment. Verify that an invited colleague cannot see restricted excerpts, filenames or summaries.
+
+**Exit check.** Run the walkthrough below. Repeat it with a different objective using existing capabilities and no code change.
+
+### 3. Extend collaboration and dynamic execution
+
+Support invitations, contributions, evidence requests, withdrawal, correction, pause, resume, takeover, handoff, approval, rejection and cancellation. Keep restricted conversations separate. On conflicting instructions, pause the dependent work and route the decision to the authorised person.
+
+Delegate independent work only when useful. Give each worker a bounded objective, permitted tools and evidence, dependencies, budget and stopping condition. Prevent duplicate work, circular dependencies, competing writes and authority expansion. On a revision, stop affected actions, invalidate stale approvals and retain valid results.
+
+**Exit check.** Change membership, instructions, policy and source versions during execution. Verify that only authorised, current work proceeds and that takeover stops competing automation.
+
+### 4. Complete knowledge, integration and operating coverage
+
+Synchronise selected shared sources, reconcile missed changes and remove stale access across caches and derived material. Test exact, relationship and semantic retrieval against current evidence. Keep corrections scoped to their assignment until an owner approves a reusable procedure. Evaluate versions against permitted cases and verify withdrawal.
+
+Repeat the same assignment checks across supported combinations of Microsoft 365, Google Workspace, Slack and business systems. Exercise role changes, offboarding, connection removal, bounded retries, rate limits, recovery, usage controls, subscriptions, billing, audit, permitted export and deletion.
+
+**Exit check.** Run the full release matrix under varied customer configurations. Verify that changes to groups, policies and existing connector capabilities need no product code changes.
+
+## First assignment walkthrough
+
+Use a customer-selected objective and its actual completion criteria. These are test variations, never a workflow embedded in the product.
+
+1. Start privately. Record the assignment ID, objective, constraints and destination check. Confirm that the live summary reflects observed work.
+2. Retrieve a private source and a shared source. Invite a colleague who lacks access to the private source. Compare the sharing preview, shared context, activity labels, files and follow-up answers. None should reveal the restricted material or imply its existence.
+3. Have the colleague contribute permitted evidence. Interrupt the service while it awaits input. Resume with the same ID, revision and valid contributions.
+4. Where approval applies, change an input after approval. Verify that the affected action stops and the previous approval cannot authorise the revised change.
+5. Interrupt the destination response and replay the event. Confirm that the service checks the destination, records only one effect and leaves unresolved outcomes visible until verified.
+6. Repeat in English, Arabic and mixed-language conversations. Check right-to-left reading order alongside names, dates and links. Confirm that updates remain understandable when read aloud and that only changes needing attention interrupt the conversation.
+
+## Release evidence
+
+Every row is untested. The stage indicates when to first exercise the check. Repeat all checks before release.
+
+| Check | Stage | Evidence required to pass |
+|---|---|---|
+| 01 · Native start | 1 | Eligible employee starts without personal bot setup, a new account or roster selection. Count setup interactions separately from IT deployment. The preauthorised aim is 0–2 clicks. |
+| 02 · New objective | 2 | A new request works with the available operations. Removing one yields an accurate gap and preserves valid work. |
+| 03 · Delegation | 3 | Step history shows useful parallel execution, respected dependencies and changed worker responsibilities as evidence changes. |
+| 04 · Multiplayer | 3 | Join, contribute, withdraw, redirect and hand off under one assignment ID with no increase in source permissions. |
+| 05 · Privacy | 2 | Compare private and shared model inputs, replies, labels, previews, files, notifications, follow-ups and logs for unauthorised disclosure. |
+| 06 · Revocation | 2 | Change a role, revoke access or delete a source. Fresh retrieval, cached results and derived context all stop using restricted evidence. |
+| 07 · Changes | 2 | Revised instructions, policy or inputs invalidate affected approvals. A concurrent human edit survives. |
+| 08 · Duplicate prevention | 2 | Concurrent attempts, replay and a lost response produce one verified effect. Unknown outcomes are reconciled before retry. |
+| 09 · Recovery | 2 | After interruption, the assignment resumes from confirmed state. Each reported result matches destination evidence. |
+| 10 · Isolation | 1 | Overlapping IDs across organisations remain separate in searches, background jobs, caches, model context and audit records. |
+| 11 · Procedures | 4 | Owner approval, publication, revision, evaluation and withdrawal are traceable. Out-of-scope use is prevented. |
+| 12 · Administration | 1–4 | Administrator selects, scopes and disconnects sources, inspects access and consumption, controls deployment, suspends automation and verifies offboarding against agreed retention terms. |
+
+## How to measure the result
+
+### Proposed counting rules
+
+- Record eligibility against the agreed scope at intake. Keep later failures and blocks in the eligible group. Report out-of-scope requests separately.
+- Count the first useful result when an authorised employee can open the first verified deliverable. Record availability and IT setup separately.
+- For a group of assignments started in the same period, apply the same follow-up duration to each. Exclude immature observations from the rate and show them as pending. Within the closed group, count verified assignments once and report all remaining outcomes separately. A zero denominator gives no rate.
+- Compare equivalent manual work with assisted work using the same start and finish conditions. Record human effort separately from elapsed time. Without a documented baseline, report observed effort only.
+- Reconcile verified counts against destination receipts and costs against usage records. Include the cost of failed attempts. Use only permitted identifiers, timestamps, status and usage data in routine reporting.
+
+Use the organisation and assignment ID to reconcile outcomes without counting retries, workers or conversations as separate assignments. Keep confidential content out of routine measurement records.
+
+| Question | Measure |
+|---|---|
+| Can employees get started? | Time and interactions from availability to first useful result. Report IT deployment separately. |
+| Did the service finish? | Verified completions divided by eligible assignments for the same closed observation window. Break out blocked, abandoned and partial work. Identify pending work separately. |
+| Did collaboration help? | Time to resolve missing information, successful handoffs and instances of repeated context after joining. |
+| Can the result be trusted? | Corrections, unsupported claims, rejected actions and duplicate effects. Treat unauthorised disclosures as incidents. |
+| Did the customer save effort? | Compare elapsed time, active effort and rework with the documented baseline for equivalent assignments. |
+| What did delivery cost? | Divide platform costs by verified outcomes for the same organisation and period. Report customer-paid model costs separately using authorised provider records. If unavailable, show usage and mark spend unknown. If none were verified, report spend and zero outcomes separately. Track renewal and expansion by organisation. |
