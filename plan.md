@@ -22,7 +22,7 @@ The [employee experience](README.md#how-employees-work-with-diraya) defines the 
 
 ## Optional feature under consideration
 
-[Urgent email calls](architecture.md#urgent-email-calls) would let employees opt into continuous Gmail or Outlook monitoring and receive a phone call for time-critical mail. The three core launch features remain required. Confirm timing, urgency criteria, call costs and provider readiness before rollout. Measure time from message arrival to alert, false alarms, missed urgent messages and duplicate calls against employee-reviewed outcomes. Use the [live checkpoint](TEAM.md#urgent-email-call-checkpoint) before enabling this feature.
+[Urgent email calls](architecture.md#urgent-email-calls) start monitoring new Gmail or Outlook mail continuously after opt-in and phone verification. High urgency is the default from the first message. Employees can add priorities or narrow exceptions directly in private Teams chat without configuring a score or filling in a form. Confirm rollout timing, call costs and provider readiness. Measure time from message arrival to alert, false alarms, missed urgent messages and duplicate calls against employee-reviewed outcomes. Use the [live checkpoint](TEAM.md#urgent-email-call-checkpoint) before enabling this feature.
 
 ## Commercial decisions
 

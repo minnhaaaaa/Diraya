@@ -43,7 +43,19 @@ The example illustrates one possible assignment. The objective, available inform
 
 ## Proposed option · Urgent email calls
 
-An employee can ask Diraya to monitor their authorised Outlook or Gmail inbox even when Teams is closed. If a new message needs immediate attention, Diraya calls their verified phone. The proposed call says, “This is Diraya. An urgent work email needs your attention. Open your private Teams chat for details.” The private chat explains why and links to the message.
+Once you enable alerts for a connected work inbox and verify your phone, Diraya starts watching new mail around the clock, even when Teams is closed. The default is **High**. Diraya calls when you need to act soon and waiting could have a serious consequence. You can start without writing any rules.
+
+Refine what counts as urgent in your private Teams chat.
+
+> **You** — Call me if a supplier says today’s delivery will miss its deadline.
+>
+> **Diraya** — I’ll call for a delivery due today that’s at risk. Other urgent alerts stay on.
+>
+> **You** — Don’t call me about those delays if a replacement has already been confirmed.
+>
+> **Diraya** — I’ll keep those updates in Teams. I’ll still call if there’s no confirmed replacement or another urgent issue needs your attention.
+
+Ask “What will you call me about?” to review your preferences, or “Undo that exception” to restore the previous behaviour.
 
 [How monitoring works](architecture.md#urgent-email-calls) · [Live call checks](TEAM.md#urgent-email-call-checkpoint)
 

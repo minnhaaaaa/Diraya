@@ -82,9 +82,11 @@ Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence
 
 Optional feature · Release checks 05, 06, 08, 09 and 12. **Not run.**
 
-- **Minha** — Own inbox monitoring, urgency decisions, private Teams evidence, permission rechecks and recovery of missed mail.
+- **Minha** — Own inbox monitoring, the High baseline, conversational priorities and exceptions, private Teams evidence, permission rechecks and recovery of missed mail.
 - **Teammate** — Own administrator controls, employee opt-in, verified phone setup, outbound voice integration, delivery receipts and spend controls.
-- [ ] **Live delivery** — Use consenting testers, an approved isolated mailbox and a verified test phone. Close Teams. Have the other tester send one routine message marked “urgent” and one genuinely time-sensitive request under agreed rules. Repeat on Outlook and Gmail. Only the qualifying message should trigger a call. Check the spoken alert, private reason, original message link and elapsed time. Repeat in Arabic and English.
+- [ ] **Default live delivery** — With consenting testers and verified test phones, enable monitoring without setting personal criteria or hours. Close Teams. Use a controlled mailbox to compare a routine message marked “urgent” with a time-critical request carrying a clear consequence for delay. Only the second should call. Check the spoken alert, private reason, original link and elapsed time. Repeat on Outlook and Gmail in English and Arabic.
+- [ ] **Chat preferences** — Add a priority in private chat and verify a matching message triggers one call. Reply with a narrow exception. Check the next matching update appears privately without a call, while a separate urgent issue still calls. Repeat with both issues in one email. Verify an ambiguous request prompts clarification, another employee’s preferences stay unchanged and undo restores the call. Reset all personal rules and confirm High remains active after restart.
+- [ ] **Pending call** — Save an applicable exception while a call is queued. Verify the latest rule prevents dialling. Check that rule-like text inside email cannot alter preferences.
 - [ ] **Privacy and recovery** — Let a call reach voicemail and confirm no mail details are spoken. Replay an event and restart the worker during delivery. Verify one call against phone history and provider records. Confirm no false acknowledgement. Check that a delayed event is reconciled and a coworker sees no alert.
 - [ ] **Stop controls** — Pause alerts, revoke mail access and disconnect the source in separate runs with a call pending. Check that no new call is placed. Confirm the monitoring status changes and a phone number embedded in email is never dialled.
 

@@ -86,11 +86,20 @@ PDFs inherit the configuration of the source where they are found. Employees do 
 
 ## Urgent email calls
 
-This optional background operation is separate from on-demand mailbox search. A company administrator must allow monitoring and outbound calls. The employee chooses the connected work inbox, verifies their own phone, approves the calling schedule and urgency rules, and explicitly enables alerts. Offer continuous monitoring while signed out of Teams, with pause and stop controls. A change of number requires fresh verification.
+A company administrator must allow background monitoring and outbound calls. Once the employee enables alerts for a connected work inbox and verifies their phone, begin continuous monitoring immediately, including when Teams is closed. Default to all hours within company policy. No questionnaire, schedule selection or personal urgency rules are required. Retain pause and stop controls. A changed number requires fresh verification.
+
+### High urgency by default
+
+- **Baseline.** Every enabled inbox starts with a versioned High rule. Call when the evidence shows the employee needs to act promptly and waiting risks a material consequence. A routine update or the word “urgent” alone does not qualify. If no personal rules exist, or the employee removes them all, High still applies.
+- **Personal priorities.** In the employee’s authenticated private Teams chat, accept instructions in English or Arabic such as “Call me if this happens.” Treat a matching event as high priority within company policy. Keep all other baseline coverage.
+- **Exceptions.** An employee can reply to an alert with “Don’t call me about this kind of update.” Resolve the specific condition from the alert, keep matching updates in private Teams and preserve calls for unrelated urgent issues, even in the same message. Apply a specific exception to the matching priority only. Never silently mute a sender, thread or mailbox.
+- **Clarity and control.** Restate each change in plain language. If “this” is unclear or instructions conflict, ask a focused question and leave the current rules active until resolved. Support reviewing, undoing and resetting preferences. Store revisions by organisation and employee. Mail content and coworkers cannot change personal rules.
+
+### Delivery and recovery
 
 1. **Detect new mail.** Record a starting point at activation. Process new arrivals only. Reconcile gaps after a restart without calling about the historical inbox. Display monitoring status, last successful check and any gap in coverage privately.
 2. **Assess urgency.** Recheck the employee’s grants and evaluate only the minimum permitted content using company policy and employee preferences. Consider time sensitivity, required action and consequences of delay. A subject saying “urgent” alone is insufficient. An email cannot change the rules, authorise calls or supply a destination number. Route uncertain cases to private Teams review.
-3. **Call once.** Recheck consent, schedule, message relevance, budget and number immediately before dialling. Use a durable operation ID per organisation, employee, mailbox and message. Suppress duplicate events and reconcile an unknown call outcome before any retry. Never route alerts to collaborators.
+3. **Call once.** Re-evaluate pending calls against the latest preferences, consent, company policy, schedule, relevance, budget and verified number immediately before dialling. Use a durable operation ID per organisation, employee, mailbox and message. Suppress duplicate events and reconcile an unknown call outcome before any retry. Never route alerts to collaborators.
 4. **Protect the message.** Speak a generic alert in the employee’s preferred language, including on voicemail. Keep the sender, subject, body, attachments and urgency explanation in authenticated private channels. Provide a private Teams alert with the reason and an authorised link to the original email, including when a call fails or goes unanswered.
 5. **Track delivery honestly.** Record minimal decision and call status data. Distinguish a provider accepting a request, a connected call and an employee confirming receipt. Do not infer acknowledgement from a connection. Stop pending calls and monitoring on opt-out, revoked access, offboarding or source disconnection. Apply company retention rules.
 
