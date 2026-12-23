@@ -41,6 +41,12 @@ The example illustrates one possible assignment. The objective, available inform
 | Multiplayer collaboration | Invitations, evidence, approvals, corrections, takeover and handoff on one persistent assignment |
 | AI providers | Customer-funded Claude, OpenAI, Grok or Gemini API access |
 
+## Proposed option · Urgent email calls
+
+An employee can ask Diraya to monitor their authorised Outlook or Gmail inbox even when Teams is closed. If a new message needs immediate attention, Diraya calls their verified phone. The proposed call says, “This is Diraya. An urgent work email needs your attention. Open your private Teams chat for details.” The private chat explains why and links to the message.
+
+[How monitoring works](architecture.md#urgent-email-calls) · [Live call checks](TEAM.md#urgent-email-call-checkpoint)
+
 ## Commercial model
 
 One enterprise platform subscription per organisation. The company selects an authorised AI provider and pays it directly. Employees use their existing work identities. Each person keeps their own access rights.

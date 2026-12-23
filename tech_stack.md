@@ -48,6 +48,15 @@ Google classifies [gmail.readonly](https://developers.google.com/workspace/gmail
 
 Review provider terms, permissions, availability and actual deployment behaviour before enabling each path. See [source controls](architecture.md#company-brain-sources) for the administrator experience.
 
+## Background email and phone alerts
+
+Proposed for [urgent email calls](architecture.md#urgent-email-calls). The existing on-demand mail grant alone does not enable background processing in Diraya.
+
+- **Gmail** — Use [Gmail push notifications](https://developers.google.com/workspace/gmail/api/guides/push) through Cloud Pub/Sub. Renew watches daily and use mailbox history to reconcile changes.
+- **Outlook** — Use [Microsoft Graph change notifications](https://learn.microsoft.com/en-us/graph/outlook-change-notifications-overview), renew subscriptions before expiry and reconcile the monitored inbox with [per-folder delta queries](https://learn.microsoft.com/en-us/graph/delta-query-messages).
+- **Reliability** — Persist progress per mailbox, periodically check for missed changes and report stale coverage. Continuous operation is a design goal. Delivery can be delayed.
+- **Voice** — Provider undecided. Verify outbound calling to UAE numbers, caller identification, Arabic and English speech, delivery status, cost limits, data handling and applicable calling requirements before activation. Keep email content out of the voice provider request.
+
 ## Proposed deployment
 
 1. **Deploy the service.** We propose running [Next.js in a container](https://nextjs.org/docs/app/getting-started/deploying) on Azure Container Apps with an HTTPS endpoint for Teams. Run the worker separately without public ingress. Store durable state in managed PostgreSQL, keep credentials in a managed secret store and monitor failures without logging message bodies.

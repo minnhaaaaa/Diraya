@@ -20,6 +20,10 @@ The [employee experience](README.md#how-employees-work-with-diraya) defines the 
 - **Multiplayer collaboration** lets colleagues join, contribute their own context and hand off the same assignment. Verify the private and shared views independently.
 - **Dynamic agent orchestration** decides when to work directly or delegate, respects dependencies and revises plans after corrections. Verify both simple and parallel work on new objectives without hard-coded workflows.
 
+## Optional feature under consideration
+
+[Urgent email calls](architecture.md#urgent-email-calls) would let employees opt into continuous Gmail or Outlook monitoring and receive a phone call for time-critical mail. The three core launch features remain required. Confirm timing, urgency criteria, call costs and provider readiness before rollout. Measure time from message arrival to alert, false alarms, missed urgent messages and duplicate calls against employee-reviewed outcomes. Use the [live checkpoint](TEAM.md#urgent-email-call-checkpoint) before enabling this feature.
+
 ## Commercial decisions
 
 One enterprise plan covers eligible employees within the organisation’s agreed capacity. The customer pays its AI provider directly. Individual consumer subscriptions are not required. There is no included model allowance.

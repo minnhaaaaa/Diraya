@@ -78,6 +78,16 @@ Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence
 - [ ] **Live test** — An authorised owner publishes a verified procedure, revises it and withdraws it. Check an in-scope assignment and an out-of-scope assignment after each change. Remove an employee, transfer unfinished work, suspend automation and verify completed results remain available only to authorised users.
 - [ ] **Operations test** — In an isolated organisation, restore a backup, verify current permissions, roll back a deployment and exercise offboarding. Check actual stored and derived records against the agreed retention rules. Confirm the other organisation is unaffected.
 
+### Urgent email call checkpoint
+
+Optional feature · Release checks 05, 06, 08, 09 and 12. **Not run.**
+
+- **Minha** — Own inbox monitoring, urgency decisions, private Teams evidence, permission rechecks and recovery of missed mail.
+- **Teammate** — Own administrator controls, employee opt-in, verified phone setup, outbound voice integration, delivery receipts and spend controls.
+- [ ] **Live delivery** — Use consenting testers, an approved isolated mailbox and a verified test phone. Close Teams. Have the other tester send one routine message marked “urgent” and one genuinely time-sensitive request under agreed rules. Repeat on Outlook and Gmail. Only the qualifying message should trigger a call. Check the spoken alert, private reason, original message link and elapsed time. Repeat in Arabic and English.
+- [ ] **Privacy and recovery** — Let a call reach voicemail and confirm no mail details are spoken. Replay an event and restart the worker during delivery. Verify one call against phone history and provider records. Confirm no false acknowledgement. Check that a delayed event is reconciled and a coworker sees no alert.
+- [ ] **Stop controls** — Pause alerts, revoke mail access and disconnect the source in separate runs with a call pending. Check that no new call is placed. Confirm the monitoring status changes and a phone number embedded in email is never dialled.
+
 ## How to sign off a checkpoint
 
 1. Run the relevant automated tests and deploy the reviewed commit. Use authorised accounts, live services and approved non-sensitive records. Keep replay, outage, deletion and restore exercises away from customer production.
