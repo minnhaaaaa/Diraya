@@ -1,6 +1,13 @@
 import { applyDelta, current, key, loadPassages, rank, savePassages } from "./db.ts";
 import type { Candidate, Database, FileRow } from "./db.ts";
-import { chunkPages, reciprocalRankFusion, validateVectors } from "./ranking.ts";
+import {
+  answerProblem,
+  contextOrder,
+  chunkPages,
+  readableText,
+  reciprocalRankFusion,
+  validateVectors,
+} from "./ranking.ts";
 import { extractPages } from "./pdf.ts";
 import { ExpiredCursor } from "./sharepoint.ts";
 import type { Library, Link, Models, Policy, Request, Scope } from "./types.ts";
@@ -12,7 +19,20 @@ export { openAI } from "./openai.ts";
 export type { Database } from "./db.ts";
 export type * from "./types.ts";
 
+export type Abstention =
+  | "unavailable"
+  | "no_permitted_evidence"
+  | "evidence_changed"
+  | "no_answer"
+  | "invalid_claim"
+  | "invalid_citation"
+  | "wrong_language"
+  | "question_echo"
+  | "unsupported";
+
 type Configuration = {
+  // Server-only counters. Never disclose a reason, question or source to the caller.
+  onAbstention?: (reason: Abstention) => void;
   db: Database;
   library: Library;
   models: Models;
@@ -34,7 +54,7 @@ export type Answer =
 const insufficient = { status: "insufficient_evidence" } as const;
 
 // Construct server-side from one organisation's approved library and model configuration.
-export function companyBrain({ db, library, models, authorize, allowText }: Configuration) {
+export function companyBrain({ db, library, models, authorize, allowText, onAbstention }: Configuration) {
   const scope = { tenant: library.tenant, drive: library.drive };
   if (
     !scope.tenant ||
@@ -46,7 +66,18 @@ export function companyBrain({ db, library, models, authorize, allowText }: Conf
   ) {
     throw new Error("Invalid Company Brain configuration");
   }
-  const space = JSON.stringify([models.space, models.dimensions]);
+  const space = JSON.stringify([models.space, models.dimensions, "paragraph-v2"]);
+
+  function withhold(reason: Abstention) {
+    onAbstention?.(reason);
+    return insufficient;
+  }
+
+  async function permittedText(text: string, kind: "question" | "page") {
+    if ((await allowText(scope, text, kind)) !== true) return false;
+    const readable = readableText(text);
+    return readable === text || (await allowText(scope, readable, kind)) === true;
+  }
 
   async function guard(action: Parameters<Policy>[1], request?: Request) {
     if ((await authorize(scope, action, request)) !== true) throw new Error("Access denied");
@@ -127,14 +158,14 @@ export function companyBrain({ db, library, models, authorize, allowText }: Conf
     }
     const pages = await extractPages(bytes);
     for (let i = 0; i < pages.length; i++) {
-      if ((await allowText(scope, pages[i]!, "page")) !== true) pages[i] = "";
+      if (!(await permittedText(pages[i]!, "page"))) pages[i] = "";
     }
     const chunks = chunkPages(pages);
     const vectors: number[][] = [];
     for (let i = 0; i < chunks.length; i += 32) {
       await guard("index");
       if (!(await library.isCurrent(file)) || !(await pending(file))) return "stale" as const;
-      const batch = chunks.slice(i, i + 32).map((chunk) => chunk.text);
+      const batch = chunks.slice(i, i + 32).map((chunk) => readableText(chunk.text));
       const result = await models.embed(batch, "passage");
       validateVectors(result, models.dimensions, batch.length);
       vectors.push(...result);
@@ -182,7 +213,8 @@ export function companyBrain({ db, library, models, authorize, allowText }: Conf
       throw new Error("Invalid question context");
     await guard("read", request);
     const source = await current(db, scope, space);
-    if (!source || (await allowText(scope, question, "question")) !== true) return insufficient;
+    if (!source || !(await permittedText(question, "question"))) return withhold("unavailable");
+    question = readableText(question);
     await guard("generate", request);
     const vectors = await models.embed([question], "query");
     validateVectors(vectors, models.dimensions, 1);
@@ -191,29 +223,30 @@ export function companyBrain({ db, library, models, authorize, allowText }: Conf
     const ranked = reciprocalRankFusion(
       lists.map((list) => list.filter((row) => allowed.has(row.revision)).map(key)),
     );
-    if (!ranked.length) return insufficient;
+    if (!ranked.length) return withhold("no_permitted_evidence");
 
     const ids = ranked.slice(0, 6).map((r) => r.id);
-    const passages = await loadPassages(db, source.generation, ids);
-    if (passages.length !== ids.length) return insufficient;
+    const passages = contextOrder(await loadPassages(db, source.generation, ids));
+    if (passages.length !== ids.length) return withhold("evidence_changed");
     for (const p of passages) {
-      if ((await allowText(scope, p.passage, "page")) !== true) return insufficient;
+      if (!(await permittedText(p.passage, "page"))) return withhold("unavailable");
     }
     const stillVisible = async () => {
       const links = await visible(passages, request);
       if (passages.some((p) => !links.has(p.revision))) return false;
       return (await loadPassages(db, source.generation, ids)).length === ids.length;
     };
-    if (!(await stillVisible())) return insufficient;
+    if (!(await stillVisible())) return withhold("evidence_changed");
     await guard("generate", request);
     const claims = await models.generate(
       question,
       passages.map((p, i) => ({ id: i + 1, text: p.passage })),
     );
-    if (!Array.isArray(claims) || !claims.length || claims.length > 8) return insufficient;
+    if (!Array.isArray(claims) || claims.length > 8) return withhold("invalid_claim");
+    if (!claims.length) return withhold("no_answer");
 
     // A membership or source change while the model is running invalidates the full response.
-    if (!(await stillVisible())) return insufficient;
+    if (!(await stillVisible())) return withhold("evidence_changed");
     await guard("read", request);
     const cited = [];
     for (const claim of claims) {
@@ -225,9 +258,11 @@ export function companyBrain({ db, library, models, authorize, allowText }: Conf
         typeof claim.statement !== "string" ||
         !claim.statement.trim()
       )
-        return insufficient;
+        return withhold("invalid_claim");
       const p = passages[claim.evidence - 1];
-      if (!p || !p.passage.includes(claim.quote)) return insufficient;
+      if (!p || !p.passage.includes(claim.quote)) return withhold("invalid_citation");
+      const problem = answerProblem(question, claim.statement, claim.quote);
+      if (problem) return withhold(problem);
       cited.push({
         statement: claim.statement,
         citation: {
@@ -245,8 +280,9 @@ export function companyBrain({ db, library, models, authorize, allowText }: Conf
       claims.map(({ statement, quote }) => ({ statement, quote })),
     );
     // Dropping just a disputed qualifier can invert the meaning of an answer.
-    if (checks.length !== cited.length || !checks.every((value) => value === true)) return insufficient;
-    if (!(await stillVisible())) return insufficient;
+    if (!Array.isArray(checks) || checks.length !== cited.length || !checks.every((value) => value === true))
+      return withhold("unsupported");
+    if (!(await stillVisible())) return withhold("evidence_changed");
     await guard("read", request);
     return { status: "answered", claims: cited };
   }

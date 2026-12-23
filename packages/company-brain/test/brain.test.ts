@@ -6,27 +6,7 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import { companyBrain, type Library, type Models, type Request } from "../src/index.ts";
 import { ExpiredCursor } from "../src/sharepoint.ts";
 import { terms } from "../src/ranking.ts";
-
-// This isolated test document is constructed in memory and processed by real Poppler.
-function pdf(text: string) {
-  const stream = "BT /F1 14 Tf 24 100 Td (" + text + ") Tj ET";
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-    "<< /Length " + stream.length + " >>\nstream\n" + stream + "\nendstream",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-  ];
-  let data = "%PDF-1.4\n";
-  let xref = "xref\n0 6\n0000000000 65535 f \n";
-  for (const [i, obj] of objects.entries()) {
-    xref += String(data.length).padStart(10, "0") + " 00000 n \n";
-    data += `${i + 1} 0 obj\n${obj}\nendobj\n`;
-  }
-  return Buffer.from(
-    data + xref + "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + data.length + "\n%%EOF",
-  );
-}
+import { pdf } from "./pdf.ts";
 
 const user: Request = { actor: "a", audience: ["a"], assignment: "one", purpose: "test" };
 const group = { ...user, audience: ["a", "b"] };
@@ -109,6 +89,71 @@ test("hybrid retrieval across real PostgreSQL, pgvector and PDF extraction", asy
       assert.equal(arabic.rows[0]?.matched, true);
     },
   );
+
+  await t.test("bilingual answers must be grounded, answer the question and use its language", async () => {
+    const reasons: string[] = [];
+    let verified = 0;
+    let statement = "";
+    const subject = companyBrain({
+      ...options,
+      onAbstention: (reason) => reasons.push(reason),
+      models: {
+        ...models,
+        async generate(_, passages) {
+          return [{ statement, evidence: 1, quote: passages[0]!.text }];
+        },
+        async verify() {
+          verified++;
+          return [statement !== "unsupported"];
+        },
+      },
+    });
+    const question = "ما هي نتيجة البحث عن Alpha؟";
+    for (const bad of [
+      "Only in English",
+      "هذه نتيجة الأrchitecture",
+      "نتيجة الсجل",
+      "ما هي نتيجة البحث عن Alpha",
+      "من شارك؟",
+    ]) {
+      statement = bad;
+      assert.deepEqual(await subject.ask(user, question), noAnswer);
+    }
+    statement = "هذه إجابة عربية";
+    assert.deepEqual(await subject.ask(user, "What is Alpha?"), noAnswer);
+    assert.equal(verified, 0);
+    statement = "النتيجة هي Alpha.";
+    const answer = await subject.ask(user, question);
+    assert.equal(answer.status, "answered");
+    assert.equal(answer.claims[0]!.statement, statement);
+    assert.equal(answer.claims[0]!.citation.quote, "Alpha");
+    statement = "unsupported";
+    assert.deepEqual(await subject.ask(user, "What is Alpha?"), noAnswer);
+    assert.equal(verified, 2);
+    assert.deepEqual(reasons, [
+      "wrong_language",
+      "wrong_language",
+      "wrong_language",
+      "question_echo",
+      "question_echo",
+      "wrong_language",
+      "unsupported",
+    ]);
+  });
+
+  await t.test("check both original and normalised text before embedding", async () => {
+    const received: string[] = [];
+    const limited = companyBrain({
+      ...options,
+      allowText: async (_, text) => {
+        received.push(text);
+        return text !== "النص";
+      },
+      models: { ...models, embed: async () => assert.fail("blocked text reached the provider") },
+    });
+    assert.deepEqual(await limited.ask(user, "\u202bﺍﻟﻨﺺ\u202c"), noAnswer);
+    assert.deepEqual(received, ["\u202bﺍﻟﻨﺺ\u202c", "النص"]);
+  });
 
   await t.test("restrict a shared answer to the intersection of live readers", async () => {
     await brain.ask(group, "Beta");

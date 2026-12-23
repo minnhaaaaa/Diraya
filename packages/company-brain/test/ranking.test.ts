@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chunkPages, reciprocalRankFusion, terms, validateVectors } from "../src/ranking.ts";
+import {
+  keywords,
+  answerLanguage,
+  readableText,
+  chunkPages,
+  contextOrder,
+  reciprocalRankFusion,
+  terms,
+  validateVectors,
+} from "../src/ranking.ts";
 import { openAI } from "../src/openai.ts";
 
 test("RRF gives a chunk common to both lists two independent votes, starting at rank 1", () => {
@@ -17,12 +26,51 @@ test("RRF gives a chunk common to both lists two independent votes, starting at 
   assert.deepEqual(reciprocalRankFusion([[], []]), []);
 });
 
+test("put distinct pages first without losing a hit or merging documents with the same page number", () => {
+  const hits = [
+    { revision: "a", page: 1, id: 1 },
+    { revision: "a", page: 1, id: 2 },
+    { revision: "b", page: 1, id: 3 },
+    { revision: "a", page: 2, id: 4 },
+    { revision: "a", page: 2, id: 5 },
+  ];
+  assert.deepEqual(
+    contextOrder(hits).map((h) => h.id),
+    [1, 3, 4, 2, 5],
+  );
+});
+
 test("normalisation is bilingual and chunk overlap never changes page attribution", () => {
   assert.deepEqual(terms("الإِجـازة ١٢٣ ID-4"), ["الاجازة", "123", "id", "4"]);
   const chunks = chunkPages(["", "تعليمات", "chunk ".repeat(700)]);
   assert.deepEqual(chunks[0], { page: 2, text: "تعليمات" });
   assert.ok(chunks.length > 3);
   assert.ok(chunks.slice(1).every((c) => c.page === 3 && c.text.length <= 1200));
+});
+
+test("keep the explanation with its heading, avoid mixing long paragraphs, and preserve Unicode", () => {
+  const intro = "Context. ".repeat(50).trim();
+  const method = "Retrieval\n\n" + "Rank by relevance. ".repeat(25) + "\n\nCombine the lists.";
+  const pages = chunkPages([intro + "\n\n" + method, "ب".repeat(899) + "💡" + "ع".repeat(200)]);
+  assert.deepEqual(
+    pages.filter((p) => p.page === 1).map((p) => p.text),
+    [intro, method.replace(/\s+/gu, " ")],
+  );
+  assert.equal(
+    pages
+      .filter((p) => p.page === 2)
+      .map((p) => p.text)
+      .join(""),
+    "ب".repeat(899) + "💡" + "ع".repeat(200),
+  );
+  assert.ok(pages.every((p) => p.text.length <= 900 && Buffer.from(p.text).toString() === p.text));
+});
+
+test("Arabic PDF presentation forms and mixed-language questions", () => {
+  assert.equal(readableText("\u202bﺍﻟﻨﺺ\u202c ٣ x²"), "النص ٣ x²");
+  assert.deepEqual(keywords("وَالْمُسْتَنَدَات"), ["والمستندات", "مستندات"]);
+  assert.equal(answerLanguage("ما هو RRF في ٢٠٢٦؟"), "Arabic");
+  assert.equal(answerLanguage("How does البحث work?"), "English");
 });
 
 test("reject missing, invalid, zero and wrong-dimension embeddings", () => {
@@ -47,7 +95,7 @@ test("OpenAI adapter restores embedding order, requests structured evidence, han
       }
       assert.equal(body.store, false);
       assert.equal(body.text.format.strict, true);
-      assert.deepEqual(JSON.parse(body.input).sources, [{ id: "E1", text: "source" }]);
+      assert.deepEqual(JSON.parse(body.input).sources, ["source"]);
       return Response.json({
         status: "completed",
         output: [{ type: "message", content: [{ type: "refusal" }] }],
@@ -58,13 +106,16 @@ test("OpenAI adapter restores embedding order, requests structured evidence, han
   assert.deepEqual(await model.generate("?", [{ id: 1, text: "source" }]), []);
 });
 
-test("the adapter resolves only issued citation IDs to the original passage and quote", async () => {
-  let citation = "E2";
+test("ground the answer in one original paragraph and reject ambiguous or fabricated evidence", async () => {
+  let evidence: unknown = "ranking methods";
   const adapter = openAI(
     async () => "test-only",
     "selected-model",
-    async () =>
-      Response.json({
+    async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.model, "selected-model");
+      assert.equal(body.store, false);
+      return Response.json({
         status: "completed",
         output: [
           {
@@ -72,22 +123,65 @@ test("the adapter resolves only issued citation IDs to the original passage and 
             content: [
               {
                 type: "output_text",
-                text: JSON.stringify({ citation, statement: "a statement" }),
+                text: JSON.stringify({ evidence, answer: "A grounded response." }),
               },
             ],
           },
         ],
-      }),
+      });
+    },
   );
-  const evidence = [
-    { id: 1, text: "First." },
-    { id: 2, text: "Second." },
+  const passages = [
+    { id: 4, text: "Retrieval. Search by keyword." },
+    { id: 7, text: "Retrieval. Ranking methods. Combine the ordered results." },
   ];
-  assert.deepEqual(await adapter.generate("question", evidence), [
-    { statement: "a statement", evidence: 2, quote: "Second." },
+  assert.deepEqual(await adapter.generate("How is retrieval combined?", passages), [
+    { statement: "A grounded response.", evidence: 7, quote: passages[1]!.text },
   ]);
-  citation = "E3";
-  assert.deepEqual(await adapter.generate("question", evidence), []);
+  for (evidence of ["Retrieval.", "Invented", "  ", "●", null, 7]) {
+    assert.deepEqual(await adapter.generate("How is retrieval combined?", passages), []);
+  }
+});
+
+test("the OpenAI adapter preserves the Arabic source and accepts only explicit support", async () => {
+  const raw = "\u202bﺍﻟﻨﺺ\u202c باللغة العربية.";
+  const text = "النص باللغة العربية.";
+  let verdict: unknown = "supported";
+  const model = openAI(
+    async () => "test-only",
+    "selected-model",
+    async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      const input = JSON.parse(body.input);
+      const verify = body.text.format.name === "check_evidence";
+      if (verify) assert.equal(input.claims[0].quote, text);
+      else {
+        assert.deepEqual(input.sources, [text]);
+        assert.equal(input.language, "Arabic");
+      }
+      const output = verify ? { verdicts: [verdict] } : { evidence: "النص باللغة العربية", answer: text };
+      return Response.json({
+        status: "completed",
+        output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(output) }] }],
+      });
+    },
+  );
+  const question = "ما لغة النص؟";
+  const claims = await model.generate(question, [{ id: 5, text: raw }]);
+  assert.deepEqual(claims, [{ statement: text, evidence: 5, quote: raw }]);
+  assert.deepEqual(await model.verify(question, claims), [true]);
+  for (verdict of ["unsupported", "incorrect_language", "irrelevant", undefined, true]) {
+    assert.deepEqual(await model.verify(question, claims), [false]);
+  }
+});
+
+test("without an approved provider key no request leaves the server", async () => {
+  const model = openAI(
+    async () => "",
+    "approved",
+    async () => assert.fail("unexpected provider call"),
+  );
+  await assert.rejects(model.embed(["question"], "query"), /connection unavailable/);
 });
 
 test("background worker follows all delta pages, drains work and respects cancellation", async () => {

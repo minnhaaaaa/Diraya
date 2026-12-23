@@ -13,10 +13,34 @@ export function reciprocalRankFusion(lists: readonly (readonly string[])[], k = 
   );
 }
 
+// Keep the RRF shortlist intact. Present each page’s best hit before repeat hits.
+export function contextOrder<T extends { revision: string; page: number }>(hits: readonly T[]) {
+  const seen = new Set<string>();
+  const first: T[] = [];
+  const rest: T[] = [];
+  for (const hit of hits) {
+    const key = hit.revision + ":" + hit.page;
+    if (seen.has(key)) rest.push(hit);
+    else {
+      seen.add(key);
+      first.push(hit);
+    }
+  }
+  return [...first, ...rest];
+}
+
+// Poppler may emit Arabic presentation forms and explicit bidi controls.
+// Fold presentation glyphs only, keeping numbers, punctuation and other scripts intact.
+export function readableText(text: string) {
+  return text
+    .replace(/\p{Bidi_Control}/gu, "")
+    .replace(/[\uFB50-\uFDFF\uFE70-\uFEFC]+/gu, (part) => part.normalize("NFKC"));
+}
+
 // Normalise only the keyword index. Preserve original spelling in evidence.
 export function terms(text: string) {
   return (
-    text
+    readableText(text)
       .normalize("NFKC")
       .toLowerCase()
       .replace(/[\u0640\u064B-\u065F\u0670]/gu, "")
@@ -28,23 +52,54 @@ export function terms(text: string) {
   );
 }
 
+// Keep exact Arabic matches and add a search form without the definite article.
+export function keywords(text: string) {
+  return terms(text).flatMap((word) => {
+    const bare = word.replace(/^[وفبكل]?ال(?=\p{Script=Arabic}{3})/u, "");
+    return bare === word ? [word] : [word, bare];
+  });
+}
+
 export type Passage = { page: number; text: string };
 
-// Paragraphs can cross lines, but a citation must never cross pages.
+// Preserve paragraph boundaries, keeping short headings and lists with their context.
+// Fall back to overlapping windows for long, unbroken blocks.
 export function chunkPages(pages: readonly string[]): Passage[] {
   const chunks: Passage[] = [];
   for (const [i, raw] of pages.entries()) {
-    const words = raw.replaceAll("\0", "").match(/\S{1,256}/gu) ?? [];
-    for (let start = 0; start < words.length; ) {
-      let end = start;
-      let length = 0;
-      while (end < words.length && length + words[end]!.length < 1200) {
-        length += words[end++]!.length + 1;
+    const emit = (text: string) => chunks.push({ page: i + 1, text });
+    let pending = "";
+    const paragraphs = raw
+      .replaceAll("\0", "")
+      .split(/\n[ \t\r]*\n/u)
+      .map((block) => block.replace(/\s+/gu, " ").trim())
+      .filter(Boolean);
+    for (const [j, text] of paragraphs.entries()) {
+      const heading =
+        (paragraphs[j - 1]?.length ?? 0) >= 160 &&
+        text.length < 100 &&
+        !/[.?!؟]$/u.test(text) &&
+        (paragraphs[j + 1]?.length ?? 0) >= 160;
+      if (
+        pending &&
+        (pending.length + text.length >= 900 || (pending.length >= 300 && (heading || text.length >= 160)))
+      ) {
+        emit(pending);
+        pending = "";
       }
-      chunks.push({ page: i + 1, text: words.slice(start, end).join(" ") });
-      if (end === words.length) break;
-      start = end - Math.min(24, Math.floor((end - start) / 5));
+      pending = pending ? pending + " " + text : text;
+      while (pending.length > 900) {
+        const edge = pending.slice(0, 900);
+        const sentence = Math.max(...[". ", "? ", "؟ ", "! "].map((mark) => edge.lastIndexOf(mark)));
+        const end = sentence > 450 ? sentence + 1 : edge.lastIndexOf(" ");
+        // Avoid splitting a supplementary Unicode character in an unbroken token.
+        const cut = end > 450 ? end : /[\uD800-\uDBFF]$/.test(edge) ? 899 : 900;
+        emit(pending.slice(0, cut));
+        const overlap = pending.lastIndexOf(" ", cut - 95);
+        pending = pending.slice(overlap > cut - 180 ? overlap + 1 : cut).trimStart();
+      }
     }
+    if (pending) emit(pending);
   }
   return chunks;
 }
@@ -61,4 +116,31 @@ export function validateVectors(vectors: number[][], size: number, count: number
     )
   )
     throw new Error("Invalid embedding batch");
+}
+
+function script(text: string) {
+  const words = terms(text).filter((word) => /\p{L}/u.test(word));
+  const arabic = words.filter((word) => /\p{Script=Arabic}/u.test(word)).length;
+  const latin = words.filter((word) => /\p{Script=Latin}/u.test(word)).length;
+  if (arabic && arabic >= latin) return "Arabic";
+  if (latin) return "English";
+}
+
+export function answerLanguage(question: string) {
+  return script(question) ?? "English";
+}
+
+export function answerProblem(question: string, statement: string, quote: string) {
+  const expected = script(question);
+  if (expected && script(statement) !== expected && /\p{L}/u.test(statement)) return "wrong_language";
+  // Catch corrupted translations while allowing standalone product names, acronyms and identifiers.
+  if (expected === "Arabic") {
+    for (const token of statement.match(/[\p{L}\p{M}]+/gu) ?? []) {
+      const mixed = /\p{Script=Arabic}/u.test(token) && /\p{Script=Latin}/u.test(token);
+      const foreign = /[^\p{Script=Arabic}\p{Script=Latin}\p{M}]/u.test(token);
+      if ((mixed || foreign) && !question.includes(token) && !quote.includes(token)) return "wrong_language";
+    }
+  }
+  if (/[?؟]\s*$/u.test(statement) || terms(question).join(" ") === terms(statement).join(" "))
+    return "question_echo";
 }

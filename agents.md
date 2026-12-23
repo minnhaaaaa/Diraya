@@ -8,7 +8,7 @@ Build [one company agent in Teams](README.md#how-employees-work-with-diraya). Ea
 
 ## Current state
 
-The first server package lives in [packages/company-brain](packages/company-brain/README.md). From that directory use Node.js 24 and pnpm 10 with Poppler, then run `pnpm install --frozen-lockfile`, `pnpm check` and `pnpm test`. The hosted Teams application and production connections remain pending. Keep the package server-only. Never ship test doubles as provider or identity fallbacks.
+The first server package lives in [packages/company-brain](packages/company-brain/README.md). From that directory use Node.js 24 and pnpm 10 with Poppler, then run `pnpm install --frozen-lockfile`, `pnpm check` and `pnpm test`. Run `pnpm test:provider` only with an approved test project and budget. It calls OpenAI and may incur charges. The hosted Teams application and production connections remain pending. Keep the package server-only. Never ship test doubles as provider or identity fallbacks.
 
 ## Engineering rules
 

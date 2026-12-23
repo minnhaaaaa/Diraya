@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import type { Delta, FileRef, Scope } from "./types.ts";
-import { terms, type Passage } from "./ranking.ts";
+import { keywords, type Passage } from "./ranking.ts";
 
 interface SQL {
   query<T extends Record<string, unknown>>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
@@ -38,7 +38,8 @@ export async function current(db: SQL, scope: Scope, space: string) {
     "SELECT generation, cursor_url, sync_revision, space FROM brain_sources WHERE tenant=$1 AND drive=$2",
     [scope.tenant, scope.drive],
   );
-  if (rows[0] && rows[0].space !== space) throw new Error("Embedding model changed. Reindex required.");
+  if (rows[0] && rows[0].space !== space)
+    throw new Error("Embedding model or passage format changed. Reindex required.");
   return rows[0];
 }
 
@@ -91,7 +92,7 @@ export async function savePassages(
         ordinal: start + i,
         page,
         passage: text,
-        keywords: terms(text).join(" "),
+        keywords: keywords(text).join(" "),
         embedding: JSON.stringify(vectors[start + i]),
       }));
       await tx.query(
@@ -113,7 +114,7 @@ export function key(c: Candidate) {
 }
 
 export async function rank(db: SQL, generation: string, question: string, vector: number[]) {
-  const words = [...new Set(terms(question))].slice(0, 64);
+  const words = [...new Set(keywords(question))].slice(0, 64);
   const base = `SELECT f.item, f.etag, f.revision, c.ordinal
       FROM brain_files f JOIN brain_chunks c ON c.revision=f.revision
       WHERE f.generation=$1`;
