@@ -4,7 +4,7 @@
 
 **First shared goal** — An employee asks a question in Teams about an authorised SharePoint PDF. Diraya answers using the organisation’s AI connection and cites the correct page. A colleague without access cannot see the restricted material.
 
-**Status** — Planning. All checkpoints are unrun. Minha owns all three core features. The complementary split for her teammate is proposed. Each owner builds the complete experience, including the user interaction, service logic, persistence, permissions, failure handling, automated tests, deployment and live demonstration. The other person reviews the change and tests it as a user.
+**Status** — Company Brain implementation has started. All live checkpoints are pending. Minha owns all three core features. The complementary split for her teammate is proposed. Each owner builds the complete experience, including the user interaction, service logic, persistence, permissions, failure handling, automated tests, deployment and live demonstration. The other person reviews the change and tests it as a user.
 
 ## Who owns what
 
@@ -30,6 +30,15 @@
 The teammate’s Teams integration supplies verified organisation and actor identities. Minha’s orchestration service binds the assignment ID, revision, purpose and audience. Her Company Brain rechecks access and returns permitted evidence with source, version, page, freshness and disclosure limits. The teammate’s provider integration receives only the authorised model input. The Outlook connector returns a receipt and read-back result for Minha’s completion check.
 
 Both paths use the [tool result contract](architecture.md#how-an-assignment-earns-completion). Recheck permissions before model use, sharing and writing. The AI provider cannot grant access. Keep provider selection at company level and each employee’s work identity separate.
+
+## Company Brain build record
+
+**23 December 2026 · Component evidence only.** The [server package](packages/company-brain/README.md) covers parts of checks 02, 05, 06, 07, 08, 09 and 10. No live acceptance box is checked.
+
+- The automated suite exercises real PDF text extraction, bilingual token handling, pgvector and keyword ranking, RRF, source change replay, isolation, permission loss, cancellation and citation checks. The database integration cases also ran against native PostgreSQL 18 with pgvector 0.8.1.
+- An offline check used a 12-page reference PDF, 22 passages, multilingual E5 embeddings and a local Llama 3.2 3B model. Relevant passages appeared in the top six for two English and two Arabic questions. The final support check allowed one English response and withheld three, including both Arabic responses. This small diagnostic does not establish production answer quality. A rasterised page also passed an English OCR spot check.
+- **Minha** — Verify a real library sync, citation quality, scanned Arabic PDFs, permission changes and retrieval latency with the approved organisation model. Review false abstentions separately from retrieval misses.
+- **Teammate** — Supply the verified tenant, assignment and audience, scoped Graph grants, content policy and approved model connection. Run the joint acceptance checks below on a hosted build.
 
 ## Checkpoints
 

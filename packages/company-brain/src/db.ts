@@ -1,0 +1,162 @@
+import type { Pool } from "pg";
+import type { Delta, FileRef, Scope } from "./types.ts";
+import { terms, type Passage } from "./ranking.ts";
+
+interface SQL {
+  query<T extends Record<string, unknown>>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
+}
+export interface Database extends SQL {
+  transaction<T>(run: (tx: SQL) => Promise<T>): Promise<T>;
+}
+
+export function postgres(pool: Pool): Database {
+  return {
+    query: (sql, values) => pool.query(sql, values),
+    async transaction(run) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const result = await run(client);
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+  };
+}
+
+type Source = { generation: string; cursor_url: string | null; sync_revision: string; space: string };
+export type FileRow = FileRef & { revision: string };
+export type Hit = FileRow & { ordinal: number; page: number; passage: string; partial: boolean };
+
+export async function current(db: SQL, scope: Scope, space: string) {
+  const { rows } = await db.query<Source>(
+    "SELECT generation, cursor_url, sync_revision, space FROM brain_sources WHERE tenant=$1 AND drive=$2",
+    [scope.tenant, scope.drive],
+  );
+  if (rows[0] && rows[0].space !== space) throw new Error("Embedding model changed. Reindex required.");
+  return rows[0];
+}
+
+// Commit the cursor with the pending revisions. A restart cannot skip a file.
+export async function applyDelta(db: Database, source: Source, delta: Delta) {
+  await db.transaction(async (tx) => {
+    const updated = await tx.query(
+      `UPDATE brain_sources SET cursor_url=$1, sync_revision=sync_revision+1,
+          synced_at=CASE WHEN $2 THEN synced_at ELSE now() END
+       WHERE generation=$3 AND sync_revision=$4 RETURNING generation`,
+      [delta.cursor, delta.more, source.generation, source.sync_revision],
+    );
+    if (!updated.rows.length) throw new Error("Source changed during sync");
+    for (const change of new Map(delta.changes.map((c) => [c.item, c])).values()) {
+      const key = [source.generation, change.item];
+      if ("deleted" in change) {
+        await tx.query("DELETE FROM brain_files WHERE generation=$1 AND item=$2", key);
+      } else {
+        // Remove superseded evidence before scheduling replacement OCR or embeddings.
+        await tx.query("DELETE FROM brain_files WHERE generation=$1 AND item=$2 AND etag<>$3", [
+          ...key,
+          change.etag,
+        ]);
+        await tx.query(
+          "INSERT INTO brain_files(generation,item,etag) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+          [...key, change.etag],
+        );
+      }
+    }
+  });
+}
+
+export async function savePassages(
+  db: Database,
+  revision: string,
+  chunks: Passage[],
+  vectors: number[][],
+  partial: boolean,
+) {
+  return db.transaction(async (tx) => {
+    const status = chunks.length ? (partial ? "partial" : "indexed") : "unreadable";
+    const result = await tx.query(
+      `UPDATE brain_files SET status=$2, indexed_at=now()
+       WHERE revision=$1 AND status='pending' RETURNING revision`,
+      [revision, status],
+    );
+    if (!result.rows.length) return "stale" as const;
+    for (let start = 0; start < chunks.length; start += 32) {
+      const batch = chunks.slice(start, start + 32).map(({ page, text }, i) => ({
+        ordinal: start + i,
+        page,
+        passage: text,
+        keywords: terms(text).join(" "),
+        embedding: JSON.stringify(vectors[start + i]),
+      }));
+      await tx.query(
+        `INSERT INTO brain_chunks (revision,ordinal,page,passage,keywords,embedding)
+        SELECT $1, ordinal, page, passage, to_tsvector('english',keywords), embedding::vector
+        FROM jsonb_to_recordset($2::jsonb) AS x(
+          ordinal integer, page integer, passage text, keywords text, embedding text)`,
+        [revision, JSON.stringify(batch)],
+      );
+    }
+    return status;
+  });
+}
+
+// Keep the text out of candidate lists. Fetch it only after live audience checks.
+export type Candidate = FileRow & { ordinal: number };
+export function key(c: Candidate) {
+  return c.revision + ":" + c.ordinal;
+}
+
+export async function rank(db: SQL, generation: string, question: string, vector: number[]) {
+  const words = [...new Set(terms(question))].slice(0, 64);
+  const base = `SELECT f.item, f.etag, f.revision, c.ordinal
+      FROM brain_files f JOIN brain_chunks c ON c.revision=f.revision
+      WHERE f.generation=$1`;
+  const [lexical, semantic] = await Promise.all([
+    // Inverse document frequency keeps common terms from dominating a specific one.
+    words.length
+      ? db.query<Candidate>(
+          `
+      WITH corpus AS (
+        SELECT count(*) AS n FROM brain_files f JOIN brain_chunks c USING(revision)
+        WHERE f.generation=$1
+      ), matches AS (
+        SELECT f.item, f.etag, f.revision, c.ordinal, l.lexeme,
+               cardinality(l.positions) AS tf, count(*) OVER (PARTITION BY l.lexeme) AS df
+        FROM brain_files f JOIN brain_chunks c USING(revision)
+        CROSS JOIN LATERAL unnest(c.keywords) AS l
+        WHERE f.generation=$1 AND c.keywords @@ to_tsquery('english',$2)
+          AND l.lexeme=ANY(tsvector_to_array(to_tsvector('english',$3)))
+      )
+      SELECT item, etag, revision, ordinal FROM matches CROSS JOIN corpus
+      GROUP BY item, etag, revision, ordinal
+      ORDER BY sum(ln((n+1.0)/(df+0.5)) * tf/(tf+1.2)) DESC, item, ordinal LIMIT 60`,
+          [generation, words.join(" | "), words.join(" ")],
+        )
+      : { rows: [] },
+    db.query<Candidate>(
+      base +
+        `
+      ORDER BY c.embedding <=> $2::vector, f.item, c.ordinal LIMIT 60`,
+      [generation, JSON.stringify(vector)],
+    ),
+  ]);
+  return [lexical.rows, semantic.rows];
+}
+
+export async function loadPassages(db: SQL, generation: string, ids: string[]) {
+  const { rows } = await db.query<Hit>(
+    `
+    SELECT f.item, f.etag, f.revision, f.status='partial' AS partial, c.ordinal, c.page, c.passage
+    FROM brain_files f JOIN brain_chunks c ON c.revision=f.revision
+    WHERE f.generation=$1 AND (c.revision::text || ':' || c.ordinal::text)=ANY($2::text[])`,
+    [generation, ids],
+  );
+  const byId = new Map(rows.map((row) => [key(row), row]));
+  return ids.flatMap((id) => byId.get(id) ?? []);
+}

@@ -4,19 +4,19 @@
 
 ## Decision register
 
-These choices describe a target system. No packages, accounts or infrastructure have been provisioned by this repository.
+The [Company Brain package](packages/company-brain/README.md) is the first implementation. Live integrations, hosting and customer credentials remain unprovisioned.
 
 | Area | Direction | Status |
 |---|---|---|
 | Application | Next.js for the hosted service and admin controls | Confirmed priority |
 | Employee experience | Teams private and group chats with individual Microsoft Entra identities | Launch scope |
 | Knowledge | Gmail, Outlook, Teams, Slack, SharePoint and Entra directory, independently configured | Launch scope |
-| PDF processing | Page-level text extraction and Arabic and English OCR | Required capability, engine open |
-| Runtime | TypeScript on Node.js, one codebase with a separate worker | Proposed |
+| PDF processing | Page-level text extraction and Arabic and English OCR | Poppler and Tesseract for text and scanned pages in the first worker |
+| Runtime | TypeScript on Node.js 24 | Company Brain package and background worker |
 | Persistence | Managed PostgreSQL for assignment state, revisions, pending work and receipts | Proposed |
 | Orchestration | Worker resumes persisted steps and calls typed connector operations | Proposed |
 | Hosting | Azure Container Apps and managed secret storage, evaluating UAE deployment first | Proposed, region unconfirmed |
-| Retrieval | Exact lookup, relationship traversal and semantic search within permitted records | Search implementation open |
+| Retrieval | PostgreSQL full-text search and pgvector cosine search combined with RRF | Implemented for one approved library per instance. Relationship traversal remains planned. |
 
 Choose the minimum infrastructure that passes the [release checks](plan.md#release-evidence). Keep policies, evidence references, procedures and assignment history portable. Verify hosting, backups, logs, OCR and model processing locations separately.
 

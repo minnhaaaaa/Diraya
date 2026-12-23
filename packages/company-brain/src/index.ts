@@ -1,0 +1,255 @@
+import { applyDelta, current, key, loadPassages, rank, savePassages } from "./db.ts";
+import type { Candidate, Database, FileRow } from "./db.ts";
+import { chunkPages, reciprocalRankFusion, validateVectors } from "./ranking.ts";
+import { extractPages } from "./pdf.ts";
+import { ExpiredCursor } from "./sharepoint.ts";
+import type { Library, Link, Models, Policy, Request, Scope } from "./types.ts";
+
+export { postgres } from "./db.ts";
+export { runWorker } from "./worker.ts";
+export { sharePoint } from "./sharepoint.ts";
+export { openAI } from "./openai.ts";
+export type { Database } from "./db.ts";
+export type * from "./types.ts";
+
+type Configuration = {
+  db: Database;
+  library: Library;
+  models: Models;
+  authorize: Policy;
+  // The host applies its content policy before indexing or sending text off-platform.
+  allowText: (scope: Scope, text: string, kind: "question" | "page") => Promise<boolean>;
+};
+
+export type Answer =
+  | { status: "insufficient_evidence" }
+  | {
+      status: "answered";
+      claims: Array<{
+        statement: string;
+        citation: Link & { page: number; version: string; quote: string; partial: boolean };
+      }>;
+    };
+
+const insufficient = { status: "insufficient_evidence" } as const;
+
+// Construct server-side from one organisation's approved library and model configuration.
+export function companyBrain({ db, library, models, authorize, allowText }: Configuration) {
+  const scope = { tenant: library.tenant, drive: library.drive };
+  if (
+    !scope.tenant ||
+    !scope.drive ||
+    !models.space ||
+    !Number.isInteger(models.dimensions) ||
+    models.dimensions < 1 ||
+    models.dimensions > 16000
+  ) {
+    throw new Error("Invalid Company Brain configuration");
+  }
+  const space = JSON.stringify([models.space, models.dimensions]);
+
+  async function guard(action: Parameters<Policy>[1], request?: Request) {
+    if ((await authorize(scope, action, request)) !== true) throw new Error("Access denied");
+  }
+
+  async function connect() {
+    await guard("connect");
+    await db.query("INSERT INTO brain_sources(tenant,drive,space) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [
+      scope.tenant,
+      scope.drive,
+      space,
+    ]);
+    await current(db, scope, space);
+  }
+
+  async function disconnect() {
+    await guard("disconnect");
+    await db.query("DELETE FROM brain_sources WHERE tenant=$1 AND drive=$2", [scope.tenant, scope.drive]);
+  }
+
+  async function syncPage() {
+    await guard("sync");
+    const source = await current(db, scope, space);
+    if (!source) throw new Error("Source disconnected");
+    let delta;
+    try {
+      delta = await library.changes(source.cursor_url);
+    } catch (error) {
+      if (!(error instanceof ExpiredCursor) || !source.cursor_url) throw error;
+      // Lost the change history. Withdraw this generation and scan again from scratch.
+      await db.transaction(async (tx) => {
+        const result = await tx.query(
+          `DELETE FROM brain_sources
+          WHERE generation=$1 AND sync_revision=$2 RETURNING generation`,
+          [source.generation, source.sync_revision],
+        );
+        if (result.rows.length)
+          await tx.query("INSERT INTO brain_sources(tenant,drive,space) VALUES($1,$2,$3)", [
+            scope.tenant,
+            scope.drive,
+            space,
+          ]);
+      });
+      return { more: true, reset: true };
+    }
+    await guard("sync");
+    await applyDelta(db, source, delta);
+    return { more: delta.more, reset: false };
+  }
+
+  async function pending(file: FileRow) {
+    return (
+      (await db.query("SELECT 1 FROM brain_files WHERE revision=$1 AND status='pending'", [file.revision]))
+        .rows.length > 0
+    );
+  }
+
+  async function indexNext() {
+    await guard("index");
+    const source = await current(db, scope, space);
+    if (!source) throw new Error("Source disconnected");
+    // Lease a revision without holding a database transaction across external calls.
+    const { rows } = await db.query<FileRow>(
+      `
+      UPDATE brain_files SET attempts=attempts+1, retry_at=now()+interval '5 minutes'
+      WHERE revision=(SELECT revision FROM brain_files
+        WHERE generation=$1 AND status='pending' AND retry_at<=now() AND attempts<3
+        ORDER BY retry_at,item LIMIT 1 FOR UPDATE SKIP LOCKED)
+      RETURNING item,etag,revision`,
+      [source.generation],
+    );
+    const file = rows[0];
+    if (!file) return "idle" as const;
+    const bytes = await library.download(file);
+    if (!bytes) {
+      await db.query("DELETE FROM brain_files WHERE revision=$1", [file.revision]);
+      return "stale" as const;
+    }
+    const pages = await extractPages(bytes);
+    for (let i = 0; i < pages.length; i++) {
+      if ((await allowText(scope, pages[i]!, "page")) !== true) pages[i] = "";
+    }
+    const chunks = chunkPages(pages);
+    const vectors: number[][] = [];
+    for (let i = 0; i < chunks.length; i += 32) {
+      await guard("index");
+      if (!(await library.isCurrent(file)) || !(await pending(file))) return "stale" as const;
+      const batch = chunks.slice(i, i + 32).map((chunk) => chunk.text);
+      const result = await models.embed(batch, "passage");
+      validateVectors(result, models.dimensions, batch.length);
+      vectors.push(...result);
+    }
+    await guard("index");
+    if (!(await library.isCurrent(file))) return "stale" as const;
+    return savePassages(
+      db,
+      file.revision,
+      chunks,
+      vectors,
+      pages.some((p) => !p.trim()),
+    );
+  }
+
+  async function visible(files: Candidate[], request: Request) {
+    const readers = new Set([request.actor, ...request.audience]);
+    const permitted = new Map<string, Link>();
+    const unique = [...new Map(files.map((file) => [file.revision, file])).values()];
+    for (let start = 0; start < unique.length; start += 5) {
+      await guard("read", request);
+      await Promise.all(
+        unique.slice(start, start + 5).map(async (file) => {
+          let link: Link | null = null;
+          for (const reader of readers) {
+            link = await library.inspect(file, reader);
+            if (!link) return;
+          }
+          if (link) permitted.set(file.revision, link);
+        }),
+      );
+    }
+    return permitted;
+  }
+
+  async function ask(request: Request, question: string): Promise<Answer> {
+    if (
+      !request.actor ||
+      !request.assignment ||
+      !request.purpose ||
+      !request.audience.every(Boolean) ||
+      !question.trim() ||
+      question.length > 2000
+    )
+      throw new Error("Invalid question context");
+    await guard("read", request);
+    const source = await current(db, scope, space);
+    if (!source || (await allowText(scope, question, "question")) !== true) return insufficient;
+    await guard("generate", request);
+    const vectors = await models.embed([question], "query");
+    validateVectors(vectors, models.dimensions, 1);
+    const lists = await rank(db, source.generation, question, vectors[0]!);
+    const allowed = await visible(lists.flat(), request);
+    const ranked = reciprocalRankFusion(
+      lists.map((list) => list.filter((row) => allowed.has(row.revision)).map(key)),
+    );
+    if (!ranked.length) return insufficient;
+
+    const ids = ranked.slice(0, 6).map((r) => r.id);
+    const passages = await loadPassages(db, source.generation, ids);
+    if (passages.length !== ids.length) return insufficient;
+    for (const p of passages) {
+      if ((await allowText(scope, p.passage, "page")) !== true) return insufficient;
+    }
+    const stillVisible = async () => {
+      const links = await visible(passages, request);
+      if (passages.some((p) => !links.has(p.revision))) return false;
+      return (await loadPassages(db, source.generation, ids)).length === ids.length;
+    };
+    if (!(await stillVisible())) return insufficient;
+    await guard("generate", request);
+    const claims = await models.generate(
+      question,
+      passages.map((p, i) => ({ id: i + 1, text: p.passage })),
+    );
+    if (!Array.isArray(claims) || !claims.length || claims.length > 8) return insufficient;
+
+    // A membership or source change while the model is running invalidates the full response.
+    if (!(await stillVisible())) return insufficient;
+    await guard("read", request);
+    const cited = [];
+    for (const claim of claims) {
+      if (
+        !claim ||
+        !Number.isInteger(claim.evidence) ||
+        typeof claim.quote !== "string" ||
+        !claim.quote.trim() ||
+        typeof claim.statement !== "string" ||
+        !claim.statement.trim()
+      )
+        return insufficient;
+      const p = passages[claim.evidence - 1];
+      if (!p || !p.passage.includes(claim.quote)) return insufficient;
+      cited.push({
+        statement: claim.statement,
+        citation: {
+          ...allowed.get(p.revision)!,
+          page: p.page,
+          version: p.etag,
+          quote: claim.quote,
+          partial: p.partial,
+        },
+      });
+    }
+    await guard("generate", request);
+    const checks = await models.verify(
+      question,
+      claims.map(({ statement, quote }) => ({ statement, quote })),
+    );
+    // Dropping just a disputed qualifier can invert the meaning of an answer.
+    if (checks.length !== cited.length || !checks.every((value) => value === true)) return insufficient;
+    if (!(await stillVisible())) return insufficient;
+    await guard("read", request);
+    return { status: "answered", claims: cited };
+  }
+
+  return { connect, disconnect, syncPage, indexNext, ask };
+}

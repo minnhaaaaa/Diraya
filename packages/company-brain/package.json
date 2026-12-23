@@ -1,0 +1,24 @@
+{
+  "name": "@diraya/company-brain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test --test-isolation=none test/*.test.ts"
+  },
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-pgvector": "^0.2.0",
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "typescript": "~5.9.3"
+  }
+}

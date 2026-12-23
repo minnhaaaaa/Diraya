@@ -68,6 +68,12 @@ Only authorised records in connected company systems can supply organisational k
 
 An authorised colleague can help resolve conflicting evidence for the current task. Future assignments still rely on the connected source. If the company changes its procedure there, Diraya picks up the change automatically.
 
+### First retrieval implementation
+
+[Company Brain](packages/company-brain/README.md) persists a separate change cursor and versioned index per organisation and SharePoint library. The worker processes changed PDFs outside the request path. For each question, keyword and vector searches run in parallel. Diraya checks the current revision and the read privileges of everyone in the audience, then fuses permitted ranks with reciprocal rank fusion. Only the selected passages enter the generation request.
+
+Diraya maps each cited excerpt to its original page, checks its text and runs a separate support assessment. It withholds an answer if any claim fails or access changes. These checks reduce unsupported answers but cannot guarantee accuracy. Live search during initial indexing, mixed-region OCR and other source connectors remain open.
+
 ### Company Brain sources
 
 In **Company Brain → Sources**, an authorised company administrator selects **Configure sources**. The screen shows each source, its status and its own **Connect**, **Configure** or **Disconnect** button. Only the selected company is affected. AI provider selection is independent of source selection.

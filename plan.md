@@ -2,7 +2,7 @@
 
 [Overview](README.md) · [Architecture](architecture.md) · [Technology decisions](tech_stack.md)
 
-**Status · 23 December 2026** — Planning. No implementation or release check is complete.
+**Status · 23 December 2026** — The [Company Brain package](packages/company-brain/README.md) is under development. No production release check is complete.
 
 ## Product direction
 
@@ -93,7 +93,7 @@ Use a customer-selected objective and its actual completion criteria. These are 
 
 ## Release evidence
 
-Every row is untested. The stage indicates when to first exercise the check. Repeat all checks before release.
+All live checks remain open. [Component evidence](TEAM.md#company-brain-build-record) covers parts of the release criteria. The stage indicates when to first exercise the check. Repeat all checks before release.
 
 | Check | Stage | Evidence required to pass |
 |---|---|---|

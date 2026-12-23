@@ -4,7 +4,7 @@
 
 Diraya is a bilingual company agent designed for UAE teams. The company adds Diraya to Microsoft Teams once. Every eligible employee gets a private chat where they can ask for help with any task in English, Arabic or both.
 
-> **Planning stage** · This repository contains the product and engineering plans. There is no runnable application or live integration yet.
+> **In development** · The first [Company Brain package](packages/company-brain/README.md) includes SharePoint PDF indexing, hybrid retrieval, reciprocal rank fusion and cited answers. The Teams application and hosted integrations are still pending.
 
 [Product plan](plan.md) · [Architecture](architecture.md) · [Technology choices](tech_stack.md) · [Team checkpoints](TEAM.md) · [Contributor guide](agents.md)
 
@@ -72,7 +72,9 @@ One enterprise platform subscription per organisation. The company selects an au
 
 ## Project status
 
-The first milestone is a hosted service with verified work identities, administrator-controlled connections and assignments that survive interruption. See the [12 release checks](plan.md#release-evidence) for how progress will be assessed.
+Run the [Company Brain checks](packages/company-brain/README.md#run-the-checks) with Node.js 24 and pnpm. They exercise PDF extraction, PostgreSQL, pgvector, access changes and answer validation without connecting to a customer tenant.
+
+The first deployment milestone is a hosted service with verified work identities, administrator-controlled connections and assignments that survive interruption. See the [12 release checks](plan.md#release-evidence) for how progress will be assessed.
 
 ## Licence
 
