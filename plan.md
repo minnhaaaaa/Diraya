@@ -10,13 +10,13 @@
 
 **Confirmed direction.** Build for production from the first milestone. Target UAE operations teams across industries. Launch with Teams and Entra for interaction and identity. Administrators choose Company Brain sources, including Gmail, Outlook, Teams, Slack, SharePoint and the Entra directory. Automatically extract knowledge from authorised PDFs. Prioritise Next.js. Offer one enterprise platform subscription per organisation. Customers pay their AI providers directly. Support Claude, OpenAI, Grok and Gemini from launch. Agree support hours without a guaranteed SLA during evaluation.
 
-The [employee experience](README.md#how-employees-work-with-diraya) defines the first release. IT centrally deploys one agent. Each employee starts in a personal Teams chat. Coworkers join the same assignment in a group chat and can contribute permitted findings from their own private context. Business owners approve reusable procedures. IT administrators manage sources, eligible groups, access changes and budgets. Buyers evaluate verified results, time saved and cost.
+The [employee experience](README.md#how-employees-work-with-diraya) defines the first release. IT centrally deploys one agent. Each employee starts in a personal Teams chat. Coworkers join the same assignment in a group chat and can contribute permitted findings from their own private context. Diraya automatically follows approved procedures in the company’s existing systems. IT administrators manage sources, eligible groups, access changes and budgets. Buyers evaluate verified results, time saved and cost.
 
 ## Required launch features
 
 [Minha owns all three features end to end](TEAM.md#who-owns-what). Each must pass its live checks before launch.
 
-- **Company Brain** brings together permission-checked company records and each participant’s private retrieval. Verify citations, freshness and revocation.
+- **Company Brain** [learns automatically from connected company sources](architecture.md#automatic-company-knowledge). No direct uploads or manual knowledge submissions. Verify current answers during initial sync, after changes and after revocation.
 - **Multiplayer collaboration** lets colleagues join, contribute their own context and hand off the same assignment. Verify the private and shared views independently.
 - **Dynamic agent orchestration** decides when to work directly or delegate, respects dependencies and revises plans after corrections. Verify both simple and parallel work on new objectives without hard-coded workflows.
 
@@ -46,6 +46,8 @@ Map the selected host, directory, source and destination to their supported oper
 
 Persist the organisation, assignment, work steps, evidence, decisions, approvals and action receipts under the applicable retention policy. Record the completion check when capturing the objective. Save progress before waiting for input.
 
+Start automatic discovery when an approved source connects. Keep authorised live search available during initial indexing where the provider supports it.
+
 **Source checks.** Test Gmail alone, Outlook alone, both and neither as mail sources. Verify a non-admin cannot change the configuration, changes persist only for the selected company, and a user declining Gmail consent can continue with permitted sources. Disconnect Gmail mid-assignment and confirm no further use of its mail or cached results.
 
 **Slack checks.** Verify selected and excluded channels, restricted file access, removal from a channel and workspace disconnection. Confirm that a user with message access alone cannot retrieve a restricted PDF.
@@ -72,7 +74,7 @@ Delegate independent work only when useful. Give each worker a bounded objective
 
 ### 4. Complete knowledge, integration and operating coverage
 
-Synchronise selected shared sources, reconcile missed changes and remove stale access across caches and derived material. Test exact, relationship and semantic retrieval against current evidence. Keep corrections scoped to their assignment until an owner approves a reusable procedure. Evaluate versions against permitted cases and verify withdrawal.
+Synchronise selected shared sources, reconcile missed changes and remove stale access across caches and derived material. Test exact, relationship and semantic retrieval against current evidence. Keep corrections scoped to their assignment. Verify that changes to approved procedures in the source system take effect automatically and that withdrawn versions stop being used.
 
 Repeat the same assignment checks across supported combinations of Microsoft 365, Google Workspace, Slack and business systems. Exercise role changes, offboarding, connection removal, bounded retries, rate limits, recovery, usage controls, subscriptions, billing, audit, permitted export and deletion.
 
@@ -105,7 +107,7 @@ Every row is untested. The stage indicates when to first exercise the check. Rep
 | 08 · Duplicate prevention | 2 | Concurrent attempts, replay and a lost response produce one verified effect. Unknown outcomes are reconciled before retry. |
 | 09 · Recovery | 2 | After interruption, the assignment resumes from confirmed state. Each reported result matches destination evidence. |
 | 10 · Isolation | 1 | Overlapping IDs across organisations remain separate in searches, background jobs, caches, model context and audit records. |
-| 11 · Procedures | 4 | Owner approval, publication, revision, evaluation and withdrawal are traceable. Out-of-scope use is prevented. |
+| 11 · Procedures | 2–4 | Trace approval, scope, revision and withdrawal to the authoritative company system. Verify automatic updates, measure delay and confirm that chat corrections never become company policy. |
 | 12 · Administration | 1–4 | Administrator selects, scopes and disconnects sources, inspects access and consumption, controls deployment, suspends automation and verifies offboarding against agreed retention terms. |
 
 ## How to measure the result

@@ -38,6 +38,12 @@ Offer all four choices during central onboarding. A company needs only one appro
 - If access expires, quota runs out or a required capability is unavailable, preserve progress and notify the administrator. Never forward company data to a different provider or charge another account automatically.
 - Verify each connection independently with English, Arabic and mixed-language assignments. Check tool arguments, approval handling, revocation, interrupted work and destination evidence. Record results by provider, deployment and model. Advertise support only after that path passes.
 
+## Keeping company knowledge current
+
+Use [Microsoft Graph change notifications](https://learn.microsoft.com/en-us/graph/change-notifications-overview) for supported resources. For authorised SharePoint document libraries, use [drive delta queries](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0) for initial enumeration and subsequent changes. Track progress per library. Recheck permissions independently of content changes.
+
+Use live lookups when background indexing is unavailable or the index may lag. Measure the time from source change to a verified answer separately from indexing time. Notification delivery, provider limits and OCR can delay updates. Do not promise zero latency.
+
 ## Connector requirements
 
 **Microsoft feasibility.** Plan for [central Teams app installation](https://learn.microsoft.com/en-us/microsoftteams/install-teams-apps) for all eligible employees. [Teams bot SSO](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/authentication/bot-sso-overview) covers private and group chats. Channel authentication needs separate planning. [Creating a draft](https://learn.microsoft.com/en-us/graph/api/user-post-messages?view=graph-rest-1.0) requires delegated Mail.ReadWrite for this path. Restrict the service to the approved operation and [retrieve the saved message](https://learn.microsoft.com/en-us/graph/api/message-get?view=graph-rest-1.0) for verification. If the grant is declined, preserve progress and mark draft creation blocked.

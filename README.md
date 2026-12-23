@@ -16,6 +16,12 @@ Diraya is a bilingual company agent designed for UAE teams. The company adds Dir
 
 **Each colleague brings their own context.** A coworker can ask Diraya privately to check their own email or files, then contribute a permitted finding to the group. Diraya updates the shared work without giving anyone else access to that mailbox. No one has to start over.
 
+## How Diraya learns company knowledge
+
+An administrator selects the company sources Diraya can use. From then on, people keep working in their existing apps. Diraya automatically finds authorised records and follows changes at the source. There is no knowledge upload or employee teaching step.
+
+For example, when a policy changes in SharePoint, Diraya checks the current document and cites the relevant page. If the update is still processing, it checks the source directly where possible or says what it cannot verify. A comment in an assignment stays with that assignment.
+
 ## One assignment, two languages
 
 > Find the latest agreement, check the delivery date with the team and prepare an email draft for my review.
@@ -35,7 +41,8 @@ The example illustrates one possible assignment. The objective, available inform
 | Area | Planned support |
 |---|---|
 | Employee experience | Microsoft Teams, individual work identities, English and Arabic including mixed and right-to-left text |
-| Company Brain | Admin-selected Gmail, Outlook, Teams, Slack, SharePoint and Entra directory data |
+| Company Brain | Approved SharePoint libraries, Entra records, shared mailboxes and permitted channel content |
+| Individual context | Authorised Gmail, Outlook, Teams and Slack lookups under each employee’s identity |
 | Documents | Automatic PDF text extraction, OCR for scans and page citations |
 | Dynamic agent orchestration | Diraya handles simple requests directly, delegates independent steps when useful and revises the plan when facts change |
 | Multiplayer collaboration | Invitations, evidence, approvals, corrections, takeover and handoff on one persistent assignment |

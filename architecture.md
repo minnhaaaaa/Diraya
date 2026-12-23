@@ -13,7 +13,10 @@ flowchart TD
     Assignment --> Planner[Plan or revise work]
     Planner --> Gate[Check authority, scope and audience]
     Policy --> Gate
-    Gate -->|Permitted retrieval| Brain[Company Brain]
+    Policy --> Sources[Authorised company sources]
+    Sources -->|Initial sync and permitted changes| Brain[Company Brain]
+    Gate -->|Permitted retrieval| Brain
+    Brain -->|Live lookup under current grants| Sources
     Brain -->|Authorised evidence| Planner
     Gate -->|Approved context| Model[Customer AI provider]
     Model -->|Proposed steps| Planner
@@ -53,7 +56,17 @@ Build the model input for the current audience on every turn. Never pool partici
 | Individual access | Retrieve permitted mail, messages and private files on demand. Keep private evidence outside shared context until disclosure is authorised. |
 | Assignment memory | Retain the goal, constraints, participants, contributions, decisions, dependencies and deliverables across interruptions under company retention rules. |
 
-Prefer the current authoritative record. Link related entities by stable identifiers and keep evidence for each relationship. Ask an authorised participant to resolve conflicting sources while independent work continues. Reconcile missed changes and deletions. Retain a correction within its assignment until a business owner approves a reusable procedure with scope, exceptions and effective dates. Version, evaluate and allow withdrawal of procedures. Model training requires separate rights and review.
+### Automatic company knowledge
+
+Only authorised records in connected company systems can supply organisational knowledge. An administrator chooses the sources and their scope once. Diraya has no direct knowledge upload, teaching prompt or workflow to turn an assignment into a company procedure. Refreshing evidence requires no model retraining.
+
+1. **Start immediately.** On connection, discover existing records within the approved scope. Begin indexing where allowed and serve live lookups in parallel. Keep a separate progress marker for each organisation and source. Never describe an incomplete scan as complete.
+2. **Follow source changes.** Use change notifications where supported. Fetch the current record and permissions when an event arrives. Reconcile periodically to recover missed events. Version each fact and relationship against its original record, effective dates and audience. Ignore duplicate or older events.
+3. **Check the original.** When an index is incomplete, a change is pending or the answer depends on current information, query the permitted source directly. Recheck access and the applicable version before use. If an update cannot be verified, report the gap without repeating obsolete information. If access is uncertain, omit the restricted record entirely.
+4. **Follow authority.** A policy comes from the current approved record in the company’s own system. A discussion in an authorised shared channel may provide context within that audience, but it cannot override a policy. Keep private messages, personal preferences, Diraya conversations, generated answers and assignment corrections outside the company index, even when a connected channel contains them.
+5. **Retire stale evidence.** On revision, withdrawal, deletion or access loss, invalidate affected excerpts, relationships, summaries and cached answers. Recheck dependent steps and approvals. Keep unrelated work moving.
+
+An authorised colleague can help resolve conflicting evidence for the current task. Future assignments still rely on the connected source. If the company changes its procedure there, Diraya picks up the change automatically.
 
 ### Company Brain sources
 
@@ -76,7 +89,7 @@ Use delegated read-only Gmail access for knowledge retrieval. Authorise each Sla
 
 ### Automatic PDF extraction
 
-PDFs inherit the configuration of the source where they are found. Employees do not need to upload the same file again or run a separate extraction command.
+Diraya discovers PDFs in connected sources and extracts their contents automatically within the source permissions.
 
 - **Approved shared libraries.** When synchronisation is permitted, process existing PDFs during initial sync and new or revised PDFs as they arrive. Skip unchanged versions but refresh permissions independently.
 - **Mail and chat.** When an authorised request retrieves a relevant Gmail, Outlook, Teams or Slack attachment, check access to the file itself before reading it. For links, check the destination’s permissions too. Keep private material out of the shared index.

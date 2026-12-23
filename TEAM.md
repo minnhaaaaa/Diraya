@@ -10,7 +10,7 @@
 
 | Owner | Features owned end to end | First deliverable |
 |---|---|---|
-| **Minha** | **Company Brain** — source selection, retrieval, permissions, PDF extraction, citations and approved procedures | Answer a question from a permitted SharePoint PDF and cite the correct page |
+| **Minha** | **Company Brain** — source selection, automatic synchronisation, retrieval, permissions, PDF extraction, citations and freshness | Answer a question from a permitted SharePoint PDF and cite the correct page |
 | **Minha** | **Multiplayer collaboration** — invitations, private and shared context, contributions, live updates, takeover and handoff | Two colleagues contribute evidence without sharing private mail |
 | **Minha** | **Dynamic agent orchestration** — durable assignments, planning, temporary specialists, dependencies, revisions, approvals and verification | Resume an interrupted assignment and revise the plan when evidence changes |
 | **Teammate** | Teams deployment and identity, organisation onboarding, provider connections, Outlook draft execution, administration and service operations | Centrally install Diraya, verify two employee identities and connect one customer-funded provider |
@@ -42,11 +42,12 @@ Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence
 - [ ] **Live test** — The administrator selects a library. A non-admin cannot change it. Start work from Teams, count setup interactions against the 0–2 click aim for preauthorised employees and restart the service. Reopen the same assignment without repeating the request. Decline a consent prompt and confirm progress survives.
 - [ ] **Isolation test** — Use two authorised organisations with overlapping record identifiers. Confirm settings, results, cached content and background jobs stay separate. Record this run as blocked if only one organisation is available.
 
-### 2. Get a useful, verifiable answer (02, 05, 06)
+### 2. Get a useful, verifiable answer (02, 05, 06, 11)
 
 - **Minha** — Extract PDF text and OCR scanned pages, maintain access and version information, and return bilingual answers with citations. Flag unreadable pages and missing evidence.
 - **Teammate** — Enable the first approved AI connection, report availability and usage, and deliver responses in Teams. Verify the app renders Arabic, English, citations and status updates correctly.
 - [ ] **Live test** — Run the first shared goal. The verifier opens the source and compares the citation and answer with the original. Repeat with a scanned Arabic document and a mixed-language PDF. Change the document and ask again. The old answer must not survive as current evidence.
+- [ ] **Automatic knowledge test** — Connect an approved SharePoint library containing an existing PDF. Ask about it during the initial scan. Revise it in SharePoint and ask again immediately, without uploading to Diraya, teaching it or manually refreshing. Verify the current answer and page citation or an honest pending status until available. Record the source edit time, first correct answer and index completion separately. Check the old version is never presented as current.
 - [ ] **Privacy test** — Revoke access and repeat the request, including follow-ups. Verify restricted content and filenames stay out of answers, previews, model inputs and logs. Use controlled records and authorised diagnostics for this check.
 
 ### 3. Complete a multiplayer assignment (03, 04, 05, 07)
@@ -73,9 +74,10 @@ Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence
 
 ### 6. Operate and offboard an organisation (06, 10, 11, 12)
 
-- **Minha** — Deliver procedure review, versioning, evaluation and withdrawal. Implement retention, permitted export, removal of stale access and deletion of derived material.
+- **Minha** — Follow procedure changes in the original company system automatically. Recover missed updates and invalidate outdated evidence. Implement retention, permitted export, removal of stale access and deletion of derived material.
 - **Teammate** — Deliver spending alerts, suspension, activity history, platform entitlements, rollback and service recovery. Separate platform cost from customer-paid model usage.
-- [ ] **Live test** — An authorised owner publishes a verified procedure, revises it and withdraws it. Check an in-scope assignment and an out-of-scope assignment after each change. Remove an employee, transfer unfinished work, suspend automation and verify completed results remain available only to authorised users.
+- [ ] **Live test** — In the connected company system, revise and withdraw an approved procedure. Verify that independent assignments respect each version and its scope without any action inside Diraya. Repeat with a missed notification. Give a conflicting instruction in a private assignment and verify a separate assignment still uses the authorised record.
+- [ ] **Offboarding** — Remove an employee, transfer unfinished work, suspend automation and verify completed results remain available only to authorised users.
 - [ ] **Operations test** — In an isolated organisation, restore a backup, verify current permissions, roll back a deployment and exercise offboarding. Check actual stored and derived records against the agreed retention rules. Confirm the other organisation is unaffected.
 
 ### Urgent email call checkpoint
