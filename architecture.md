@@ -31,6 +31,20 @@ Resolve a verified organisation and work identity before loading any state. Link
 
 The service checks enabled operations, acting identity, assignment scope and current policy before each call. A worker can only narrow those permissions. Separate read, draft, write, send and approve. Background work requires explicit authority and stops when that authority expires.
 
+## Private and shared assignment context
+
+An administrator deploys one Teams app to eligible employees. Each person opens a personal chat under their own Entra identity. Whether Diraya can search historical Teams messages is a separate source setting.
+
+| Moment | What Diraya does | Who sees the result |
+|---|---|---|
+| An employee starts a task | Bind the personal chat to a durable assignment. Retrieve relevant work email and company evidence under that employee’s grants. | The requester sees the private answer. |
+| The employee invites a colleague | Verify membership and preview the permitted summary. Create or reuse an authorised Teams group chat linked to the same assignment and revision. | The group sees the shared objective, open work and permitted findings. The original private transcript stays separate. |
+| A colleague asks for help privately | Resolve the colleague’s own verified mailbox and source permissions. Keep the lookup tied to that participant and assignment. | Only the colleague sees private results. |
+| The colleague contributes a finding | Check source disclosure rules and the current audience before accepting the selected fact. Preserve its provenance and recalculate affected steps. | The group sees only the authorised contribution. Show a source link only to people allowed to open it. |
+| Someone joins, leaves or loses access | Recheck access to every affected item and suspend steps that lack authority. | Future summaries, files and answers reflect current access. Already delivered copies cannot be recalled. |
+
+Build the model input for the current audience on every turn. Never pool participants’ mailbox permissions or pass raw private histories into a shared model call. A group request cannot silently search another member’s inbox. If a private fact is needed, ask its holder to contribute what they are permitted to share.
+
 ## Company Brain
 
 | Layer | Contents and boundary |

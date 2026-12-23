@@ -2,7 +2,7 @@
 
 [Overview](README.md) · [Architecture](architecture.md) · [Technology decisions](tech_stack.md)
 
-**Status · 22 December 2026** — Planning. No implementation or release check is complete.
+**Status · 23 December 2026** — Planning. No implementation or release check is complete.
 
 ## Product direction
 
@@ -10,7 +10,15 @@
 
 **Confirmed direction.** Build for production from the first milestone. Target UAE operations teams across industries. Launch with Teams and Entra for interaction and identity. Administrators choose Company Brain sources, including Gmail, Outlook, Teams, Slack, SharePoint and the Entra directory. Automatically extract knowledge from authorised PDFs. Prioritise Next.js. Offer one enterprise platform subscription per organisation. Customers pay their AI providers directly. Support Claude, OpenAI, Grok and Gemini from launch. Agree support hours without a guaranteed SLA during evaluation.
 
-Employees delegate outcomes in ordinary language. A collaborator can join without restarting work. Business owners approve reusable procedures. IT administrators manage sources, eligible groups, access changes and budgets. Buyers evaluate verified results, time saved and cost.
+The [employee experience](README.md#how-employees-work-with-diraya) defines the first release. IT centrally deploys one agent. Each employee starts in a personal Teams chat. Coworkers join the same assignment in a group chat and can contribute permitted findings from their own private context. Business owners approve reusable procedures. IT administrators manage sources, eligible groups, access changes and budgets. Buyers evaluate verified results, time saved and cost.
+
+## Required launch features
+
+[Minha owns all three features end to end](TEAM.md#who-owns-what). Each must pass its live checks before launch.
+
+- **Company Brain** brings together permission-checked company records and each participant’s private retrieval. Verify citations, freshness and revocation.
+- **Multiplayer collaboration** lets colleagues join, contribute their own context and hand off the same assignment. Verify the private and shared views independently.
+- **Dynamic agent orchestration** decides when to work directly or delegate, respects dependencies and revises plans after corrections. Verify both simple and parallel work on new objectives without hard-coded workflows.
 
 ## Commercial decisions
 
@@ -86,7 +94,7 @@ Every row is untested. The stage indicates when to first exercise the check. Rep
 | 01 · Native start | 1 | Eligible employee starts without personal bot setup, a new account or roster selection. Count setup interactions separately from IT deployment. The preauthorised aim is 0–2 clicks. |
 | 02 · New objective | 2 | A new request works with the available operations. Removing one yields an accurate gap and preserves valid work. |
 | 03 · Delegation | 3 | Step history shows useful parallel execution, respected dependencies and changed worker responsibilities as evidence changes. |
-| 04 · Multiplayer | 3 | Join, contribute, withdraw, redirect and hand off under one assignment ID with no increase in source permissions. |
+| 04 · Multiplayer | 3 | Two employees use their own connected mailboxes, contribute permitted findings and hand off under one assignment ID. Verify that private history and mailbox access stay separate through joining, redirection and withdrawal. |
 | 05 · Privacy | 2 | Compare private and shared model inputs, replies, labels, previews, files, notifications, follow-ups and logs for unauthorised disclosure. |
 | 06 · Revocation | 2 | Change a role, revoke access or delete a source. Fresh retrieval, cached results and derived context all stop using restricted evidence. |
 | 07 · Changes | 2 | Revised instructions, policy or inputs invalidate affected approvals. A concurrent human edit survives. |

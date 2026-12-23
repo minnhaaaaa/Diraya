@@ -2,11 +2,19 @@
 
 **Everything your company knows, working together.**
 
-Diraya is a proposed bilingual company agent for UAE operations teams. Employees will be able to start work in Microsoft Teams, bring a colleague into the same assignment and check the result in the app where it belongs.
+Diraya is a bilingual company agent designed for UAE teams. The company adds Diraya to Microsoft Teams once. Every eligible employee gets a private chat where they can ask for help with any task in English, Arabic or both.
 
 > **Planning stage** · This repository contains the product and engineering plans. There is no runnable application or live integration yet.
 
-[Product plan](plan.md) · [Architecture](architecture.md) · [Technology choices](tech_stack.md) · [Contributor guide](agents.md)
+[Product plan](plan.md) · [Architecture](architecture.md) · [Technology choices](tech_stack.md) · [Team checkpoints](TEAM.md) · [Contributor guide](agents.md)
+
+## How employees work with Diraya
+
+**Start in your own chat.** Describe the outcome you need, without choosing a workflow or setting up a personal bot. Diraya can look through your connected work Gmail or Outlook mailbox on demand and use the company records you’re allowed to see. It explains any gap in access or evidence.
+
+**Bring colleagues into the work.** Preview what they’ll see, then continue the same assignment in a Teams group chat. Everyone shares the goal, progress, decisions and deliverables. Your earlier private conversation stays private.
+
+**Each colleague brings their own context.** A coworker can ask Diraya privately to check their own email or files, then contribute a permitted finding to the group. Diraya updates the shared work without giving anyone else access to that mailbox. No one has to start over.
 
 ## One assignment, two languages
 
@@ -16,8 +24,8 @@ Diraya is a proposed bilingual company agent for UAE operations teams. Employees
 
 Here is how the proposed experience works.
 
-1. **Find the evidence.** Diraya looks up the agreement in an approved source and cites the relevant PDF page.
-2. **Bring in a colleague.** The employee previews what the colleague can see. The colleague can confirm the date without gaining access to private email.
+1. **Find the evidence.** The requester asks Diraya to compare a client email in Outlook with an agreement in SharePoint. Diraya cites the relevant PDF page in their private chat.
+2. **Confirm the date together.** A colleague joins the assignment, checks a supplier message in their own Gmail through Diraya and shares the permitted delivery date. The group sees the date while both emails stay private.
 3. **Verify the result.** Diraya saves the draft in Outlook, reads it back and gives the requester a link. Sending requires separate authority.
 
 The example illustrates one possible assignment. The objective, available information and company policies determine each plan.
@@ -29,7 +37,8 @@ The example illustrates one possible assignment. The objective, available inform
 | Employee experience | Microsoft Teams, individual work identities, English and Arabic including mixed and right-to-left text |
 | Company Brain | Admin-selected Gmail, Outlook, Teams, Slack, SharePoint and Entra directory data |
 | Documents | Automatic PDF text extraction, OCR for scans and page citations |
-| Multiplayer work | Invitations, evidence, approvals, corrections, takeover and handoff on one persistent assignment |
+| Dynamic agent orchestration | Diraya handles simple requests directly, delegates independent steps when useful and revises the plan when facts change |
+| Multiplayer collaboration | Invitations, evidence, approvals, corrections, takeover and handoff on one persistent assignment |
 | AI providers | Customer-funded Claude, OpenAI, Grok or Gemini API access |
 
 ## Commercial model

@@ -2,6 +2,10 @@
 
 Read [the plan](plan.md) for scope and release checks, [the architecture](architecture.md) for behaviour and [the stack](tech_stack.md) for technology decisions. The [README](README.md) introduces the product. Treat proposals as provisional until confirmed.
 
+## Product context
+
+Build [one company agent in Teams](README.md#how-employees-work-with-diraya). Each employee gets a private chat with access to their own connected work email and authorised company knowledge. Coworkers join the same assignment with their own context. Keep personal retrieval separate from shared contributions. Follow the [audience rules](architecture.md#private-and-shared-assignment-context) and run the [two-person checkpoints](TEAM.md) when changing this flow.
+
 ## Current state
 
 This repository contains planning documents. No install, build, run or test commands exist yet. Add verified commands when implementation begins. The first milestone covers the hosted service, identity, source selection and durable assignments.

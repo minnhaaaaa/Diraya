@@ -1,0 +1,104 @@
+# Diraya | Two-person delivery plan
+
+[Product plan](plan.md) · [Architecture](architecture.md) · [Technology choices](tech_stack.md) · [Engineering rules](agents.md)
+
+**First shared goal** — An employee asks a question in Teams about an authorised SharePoint PDF. Diraya answers using the organisation’s AI connection and cites the correct page. A colleague without access cannot see the restricted material.
+
+**Status** — Planning. All checkpoints are unrun. Minha owns all three core features. The complementary split for her teammate is proposed. Each owner builds the complete experience, including the user interaction, service logic, persistence, permissions, failure handling, automated tests, deployment and live demonstration. The other person reviews the change and tests it as a user.
+
+## Who owns what
+
+| Owner | Features owned end to end | First deliverable |
+|---|---|---|
+| **Minha** | **Company Brain** — source selection, retrieval, permissions, PDF extraction, citations and approved procedures | Answer a question from a permitted SharePoint PDF and cite the correct page |
+| **Minha** | **Multiplayer collaboration** — invitations, private and shared context, contributions, live updates, takeover and handoff | Two colleagues contribute evidence without sharing private mail |
+| **Minha** | **Dynamic agent orchestration** — durable assignments, planning, temporary specialists, dependencies, revisions, approvals and verification | Resume an interrupted assignment and revise the plan when evidence changes |
+| **Teammate** | Teams deployment and identity, organisation onboarding, provider connections, Outlook draft execution, administration and service operations | Centrally install Diraya, verify two employee identities and connect one customer-funded provider |
+| **Together** | Agree the interfaces, review each other’s work, exercise isolation and recovery, validate the product with employees and decide release readiness | Run the first shared goal with two work identities on the same deployed build |
+
+**Boundary decisions.** The teammate owns Teams installation and sign-in. Minha owns the employee conversation and all knowledge retrieval, including Teams history and Outlook reading. Minha decides when an authorised action is needed and evaluates the result. The teammate builds the Outlook write and read-back operation. Keep reading, drafting and sending independently authorised.
+
+## First working session
+
+- [ ] **Together** choose the hosted environment and confirm the proposed runtime, storage and worker in the [technology register](tech_stack.md#decision-register). Identify who can approve the test tenant, provider budget and source access. Record missing access as a blocker.
+- [ ] **Minha** choose a permitted PDF, record the correct page and who can open it, then build the first source connection and a persistent assignment that can use it.
+- [ ] **Teammate** initialise the shared Next.js project, document runnable commands, deploy the first reviewed build and connect Teams to Entra. Prepare two authorised work identities with different source access.
+- [ ] **Together** agree the handoff below before integrating. Use separate feature branches, review each other’s changes and deploy the same commit for the joint run.
+
+### The handoff between features
+
+The teammate’s Teams integration supplies verified organisation and actor identities. Minha’s orchestration service binds the assignment ID, revision, purpose and audience. Her Company Brain rechecks access and returns permitted evidence with source, version, page, freshness and disclosure limits. The teammate’s provider integration receives only the authorised model input. The Outlook connector returns a receipt and read-back result for Minha’s completion check.
+
+Both paths use the [tool result contract](architecture.md#how-an-assignment-earns-completion). Recheck permissions before model use, sharing and writing. The AI provider cannot grant access. Keep provider selection at company level and each employee’s work identity separate.
+
+## Checkpoints
+
+Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.
+
+### 1. Start work and connect a source (01, 06, 10, 12)
+
+- **Minha** — Build assignment intake, persistence and resume. Deliver **Company Brain → Sources** with Connect, Configure, Save changes and Disconnect. Implement SharePoint scope and file access checks.
+- **Teammate** — Build central Teams deployment, Entra sign-in, employee eligibility, administrator roles and organisation isolation. Route authenticated messages to the assignment service.
+- [ ] **Live test** — The administrator selects a library. A non-admin cannot change it. Start work from Teams, count setup interactions against the 0–2 click aim for preauthorised employees and restart the service. Reopen the same assignment without repeating the request. Decline a consent prompt and confirm progress survives.
+- [ ] **Isolation test** — Use two authorised organisations with overlapping record identifiers. Confirm settings, results, cached content and background jobs stay separate. Record this run as blocked if only one organisation is available.
+
+### 2. Get a useful, verifiable answer (02, 05, 06)
+
+- **Minha** — Extract PDF text and OCR scanned pages, maintain access and version information, and return bilingual answers with citations. Flag unreadable pages and missing evidence.
+- **Teammate** — Enable the first approved AI connection, report availability and usage, and deliver responses in Teams. Verify the app renders Arabic, English, citations and status updates correctly.
+- [ ] **Live test** — Run the first shared goal. The verifier opens the source and compares the citation and answer with the original. Repeat with a scanned Arabic document and a mixed-language PDF. Change the document and ask again. The old answer must not survive as current evidence.
+- [ ] **Privacy test** — Revoke access and repeat the request, including follow-ups. Verify restricted content and filenames stay out of answers, previews, model inputs and logs. Use controlled records and authorised diagnostics for this check.
+
+### 3. Complete a multiplayer assignment (03, 04, 05, 07)
+
+- **Minha** — Build sharing previews, invitations, contributions, pause, resume, takeover, handoff and cancellation. Support dynamic planning, temporary workers, dependency tracking and revised approvals. Own directory lookup, Teams and mail retrieval, audience checks and provenance for every contribution.
+- **Teammate** — Verify each participant’s Teams identity and group membership. Deliver private and shared updates to the destinations authorised by the assignment service. Handle lost consent and membership changes.
+- [ ] **Live test** — Start privately. Invite the second person without mailbox access. Compare the preview against what actually appears. The colleague contributes a correction, takes over and hands back the same assignment. Confirm competing automation stops and private evidence stays private after handoff.
+- [ ] **Two-mailbox test** — Use separate employee accounts with approved work records. The first person asks privately about an Outlook message and a shared SharePoint PDF. Invite the second person, who privately checks their own Gmail and contributes one permitted fact. Verify both see the updated result under the same assignment ID. Compare the private and shared chats, model inputs, citations and notifications. Neither person should gain the other’s private email, and no unshared detail should appear in the group. Repeat after removing a participant and check that future access stops.
+- [ ] **Adaptation test** — Try a new objective with independent and dependent steps. Inspect execution history for useful parallel work and correct ordering. Change one input after approval. Only affected work should pause, and the old approval must no longer authorise the change.
+
+### 4. Verify a real write and recover safely (07, 08, 09)
+
+- **Minha** — Build source-change detection and withdrawal of outdated evidence. Check how revised or revoked documents affect pending work. Stop stale actions, renew approvals and reconcile uncertain outcomes against the destination receipt.
+- **Teammate** — Implement Outlook draft creation, input-version checks, operation receipts, read-back verification and recovery after a lost response. Keep sending separately authorised.
+- [ ] **Live test** — Ask for a draft only. Open Outlook independently and compare content and recipients with the approved change. Edit the draft manually before a proposed update. Confirm the human edit survives and nothing was sent.
+- [ ] **Recovery test** — In the isolated hosted environment, interrupt the response after the destination accepts the write. Restart the worker and replay the event. Verify one draft, one confirmed effect and the same assignment ID. If the destination cannot be checked, the action must remain unresolved.
+
+### 5. Verify every launch connection (02, 05, 06, 10, 12)
+
+- **Minha** — Complete Gmail read access, Slack workspace and channel controls, attachment checks, source status, role changes and disconnection. Confirm the [connector requirements](tech_stack.md#connector-requirements).
+- **Teammate** — Complete administrator setup, model selection, permission failures, budget handling and usage reporting for all four AI providers. Keep the company’s selected provider fixed unless an authorised administrator changes it.
+- [ ] **Provider runs** — Run the same permitted assignment separately with Claude, OpenAI, Grok and Gemini. For each, check bilingual results, tool arguments, evidence, quota failure and revocation. Verify no silent transfer to another provider. Record Azure OpenAI separately if offered.
+- [ ] **Source runs** — Exercise Gmail alone, Outlook alone, both and neither. Disconnect Gmail mid-task. Compare selected and excluded Slack channels and test a readable message whose attached PDF is restricted. Confirm independent work continues. Verify approved SharePoint, Teams history and Entra directory results against the originals.
+
+### 6. Operate and offboard an organisation (06, 10, 11, 12)
+
+- **Minha** — Deliver procedure review, versioning, evaluation and withdrawal. Implement retention, permitted export, removal of stale access and deletion of derived material.
+- **Teammate** — Deliver spending alerts, suspension, activity history, platform entitlements, rollback and service recovery. Separate platform cost from customer-paid model usage.
+- [ ] **Live test** — An authorised owner publishes a verified procedure, revises it and withdraws it. Check an in-scope assignment and an out-of-scope assignment after each change. Remove an employee, transfer unfinished work, suspend automation and verify completed results remain available only to authorised users.
+- [ ] **Operations test** — In an isolated organisation, restore a backup, verify current permissions, roll back a deployment and exercise offboarding. Check actual stored and derived records against the agreed retention rules. Confirm the other organisation is unaffected.
+
+## How to sign off a checkpoint
+
+1. Run the relevant automated tests and deploy the reviewed commit. Use authorised accounts, live services and approved non-sensitive records. Keep replay, outage, deletion and restore exercises away from customer production.
+2. One person drives the employee journey without coaching. The other independently verifies the source or destination. Swap roles on the next run. Keep administrator and restricted employee accounts separate.
+3. Record confusing steps, repeated context, time to the first useful result and any mismatch between the Teams summary and the destination. Check English, Arabic and mixed text, including right-to-left links and dates.
+4. Mark **Passed** only when both reviewers agree the observed result and permissions match expectations. A green test suite or agent success message alone is insufficient. Mark missing access **Blocked**. Mark incorrect behaviour **Failed**, assign the fix, add regression coverage and repeat the live run. Stop affected testing immediately for unintended actions or disclosure.
+
+Copy this record for each configuration. Keep sensitive evidence in an approved private location. Publish only sanitised results in this public repository.
+
+| Run record | Fill in |
+|---|---|
+| Build | Checkpoint, release checks, date, commit and environment |
+| Setup | Driver, verifier, roles, enabled sources, AI provider, model and language |
+| Expected | Goal, destination state and what the restricted participant must never see |
+| Observed | Actual outcome, independent verification, usability notes and private evidence reference |
+| Decision | Not run / Blocked / Failed / Passed, both reviewers, fix owner and retest result |
+
+## 7. Validate with a real operations team (01–12)
+
+- **Minha** — Establish the manual baseline with the employee. Independently check evidence, actual deliverables, rework and repeated context.
+- **Teammate** — Walk the administrator through deployment, confirm the approved scope and observe onboarding. Record setup time, interruptions and platform costs.
+- [ ] **Before customer use** — Confirm the [live data prerequisites](plan.md#before-processing-live-data), resolve applicable release failures and verify the enabled configuration. Never run destructive drills on customer records.
+- [ ] **Live acceptance** — A real employee chooses an actual work objective, starts unaided, invites a colleague, corrects the work and opens the verified result. Compare elapsed time, active effort and rework against equivalent manual work using the [measurement plan](plan.md#how-to-measure-the-result). Report blocked, partial and pending outcomes separately.
+- [ ] **Joint decision** — Review evidence with the employee and business owner. Record supported configurations, remaining issues and whether to expand, fix and retest, or pause. One successful walkthrough only verifies the configuration exercised.
