@@ -6,6 +6,7 @@ import {
   key,
   loadPassages,
   rank,
+  recordMatches,
   savePassages,
   savedCandidates,
   embeddingSpace,
@@ -63,17 +64,35 @@ type Configuration = {
   allowText: (scope: Scope, text: string, kind: "question" | "page") => Promise<boolean>;
 };
 
+type Page = Link & { page: number; version: string; partial: boolean };
+export type Citation = Page & { via?: { recordId: string; source: Page } };
+
+function citation(hit: Hit, links: Map<string, Link>, origin?: Hit): Citation {
+  const page = (p: Hit) => ({
+    ...links.get(p.revision)!,
+    page: p.page,
+    version: p.etag,
+    partial: p.partial,
+  });
+  if (!origin) return page(hit);
+  const recordId = origin.recordIds.find((id) => hit.recordIds.includes(id));
+  if (!recordId || hit.revision === origin.revision) throw new Error("Invalid evidence relationship");
+  return { ...page(hit), via: { recordId, source: page(origin) } };
+}
+
 export type Answer =
   | { status: "insufficient_evidence" }
   | {
       status: "answered";
       claims: Array<{
         statement: string;
-        citation: Link & { page: number; version: string; quote: string; partial: boolean };
+        citation: Citation & { quote: string };
       }>;
     };
 
 const insufficient = { status: "insufficient_evidence" } as const;
+const passageLimit = 6;
+const relatedLimit = 2;
 
 // Construct server-side from one organisation's approved library and model configuration.
 export function companyBrain({
@@ -274,15 +293,38 @@ export function companyBrain({
     return permitted;
   }
 
-  async function recheckLinks(
-    passages: Hit[],
-    context: ReturnType<typeof bindRequest>,
-    generation: string,
-    ids: string[],
-  ) {
+  async function recheckLinks(passages: Hit[], context: ReturnType<typeof bindRequest>, generation: string) {
     const links = await visible(passages, context);
     if (passages.some((p) => !links.has(p.revision))) return null;
-    return (await loadPassages(db, generation, ids)).length === ids.length ? links : null;
+    for (const p of passages) if (!(await permittedText(p.passage, "page"))) return null;
+    await context.check("read");
+    const current = await savedCandidates(db, generation, passages.map(key));
+    return current.length === passages.length ? links : null;
+  }
+
+  // A mention can find a supporting page, never establish a claim. Follow
+  // one hop from the best permitted passage and keep the six-passage budget.
+  async function expand(
+    generation: string,
+    vector: number[],
+    direct: Hit[],
+    context: ReturnType<typeof bindRequest>,
+  ) {
+    const origin = direct[0]!;
+    const candidates = await recordMatches(db, generation, vector, origin);
+    const allowed = await visible(candidates, context);
+    const ids = candidates
+      .filter((row) => allowed.has(row.revision))
+      .map(key)
+      .slice(0, relatedLimit);
+    const related: Hit[] = [];
+    for (const match of ids.length ? await loadPassages(db, generation, ids) : []) {
+      if (await permittedText(match.passage, "page")) related.push(match);
+    }
+    const combined = [...direct];
+    combined.splice(passageLimit - relatedLimit, 0, ...related);
+    const hits = [...new Map(combined.map((p) => [key(p), p])).values()].slice(0, passageLimit);
+    return { hits, origins: new Map(related.map((p) => [key(p), origin])) };
   }
 
   async function answer(
@@ -291,6 +333,7 @@ export function companyBrain({
     saved?: {
       check: () => Promise<void>;
       evidence: string[];
+      origins: Record<string, string>;
     },
   ): Promise<Answer> {
     if (typeof question !== "string" || !question.trim() || question.length > 2000)
@@ -313,37 +356,42 @@ export function companyBrain({
     if (!(await stillConnected("generate"))) return withhold("evidence_changed");
     const vectors = await models.embed([question], "query");
     validateVectors(vectors, models.dimensions, 1);
-    const lists = await rank(db, source.generation, question, vectors[0]!);
+    const { lists, recordIds } = await rank(db, source.generation, question, vectors[0]!);
     const allowed = await visible(lists.flat(), context);
     const ranked = reciprocalRankFusion(
       lists.map((list) => list.filter((row) => allowed.has(row.revision)).map(key)),
     );
     if (!ranked.length) return withhold("no_permitted_evidence");
 
-    const ids = ranked.slice(0, 6).map((r) => r.id);
-    const passages = contextOrder(await loadPassages(db, source.generation, ids));
-    if (passages.length !== ids.length) return withhold("evidence_changed");
-    for (const p of passages) {
+    const ids = ranked.slice(0, passageLimit).map((r) => r.id);
+    const direct = await loadPassages(db, source.generation, ids);
+    if (direct.length !== ids.length) return withhold("evidence_changed");
+    for (const p of direct) {
       if (!(await permittedText(p.passage, "page"))) return withhold("unavailable");
     }
-    const currentLinks = () => recheckLinks(passages, context, source.generation, ids);
-    if (!(await currentLinks())) return withhold("evidence_changed");
+    if (recordIds.some((id) => !direct.some((p) => p.recordIds.includes(id))))
+      return withhold("no_permitted_evidence");
+    // An explicit ID in the question needs no document to act as a bridge.
+    const { hits, origins } =
+      recordIds.length || !direct[0]!.recordIds.length
+        ? { hits: direct, origins: new Map<string, Hit>() }
+        : await expand(source.generation, vectors[0]!, direct, context);
+    const passages = contextOrder(hits);
+    const currentLinks = () => recheckLinks(passages, context, source.generation);
     // Repeat only the interrupted stage. A delay can invalidate both the evidence
     // and the authority to send it, even if the first call was authorised.
     async function runModel<T>(operation: () => Promise<T>, retryOn: (new () => Error) | undefined) {
-      if (!(await stillConnected("generate"))) return { blocked: "evidence_changed" } as const;
+      if (!(await stillConnected("generate")) || !(await currentLinks()))
+        return { blocked: "evidence_changed" } as const;
       try {
         return { value: await operation() };
       } catch (error) {
         if (!retryOn || !(error instanceof retryOn)) throw error;
       }
       await delay(1000);
-      if (!(await currentLinks())) return { blocked: "evidence_changed" } as const;
       if (!(await permittedText(originalQuestion, "question"))) return { blocked: "unavailable" } as const;
-      for (const p of passages) {
-        if (!(await permittedText(p.passage, "page"))) return { blocked: "unavailable" } as const;
-      }
-      if (!(await stillConnected("generate"))) return { blocked: "evidence_changed" } as const;
+      if (!(await stillConnected("generate")) || !(await currentLinks()))
+        return { blocked: "evidence_changed" } as const;
       return { value: await operation() };
     }
 
@@ -361,7 +409,6 @@ export function companyBrain({
     if (!claims.length) return withhold("no_answer");
 
     // A membership or source change while the model is running invalidates the full response.
-    if (!(await currentLinks())) return withhold("evidence_changed");
     await check("read");
     const cited: Array<{ statement: string; quote: string; passage: Hit }> = [];
     for (const claim of claims) {
@@ -393,20 +440,21 @@ export function companyBrain({
     // Dropping just a disputed qualifier can invert the meaning of an answer.
     if (!Array.isArray(checks) || checks.length !== cited.length || !checks.every((value) => value === true))
       return withhold("unsupported");
+    if (!(await stillConnected("read"))) return withhold("evidence_changed");
     const links = await currentLinks();
-    if (!links || !(await stillConnected("read"))) return withhold("evidence_changed");
-    if (saved) saved.evidence.push(...new Set(cited.map(({ passage }) => key(passage))));
+    if (!links) return withhold("evidence_changed");
+    if (saved) {
+      saved.evidence.push(...new Set(cited.map(({ passage }) => key(passage))));
+      for (const id of saved.evidence) {
+        const origin = origins.get(id);
+        if (origin) saved.origins[id] = key(origin);
+      }
+    }
     return {
       status: "answered",
       claims: cited.map(({ statement, quote, passage }) => ({
         statement,
-        citation: {
-          ...links.get(passage.revision)!,
-          page: passage.page,
-          version: passage.etag,
-          quote,
-          partial: passage.partial,
-        },
+        citation: { ...citation(passage, links, origins.get(key(passage))), quote },
       })),
     };
   }
@@ -419,8 +467,9 @@ export function companyBrain({
     const turn = await memory.begin(scope, ref);
     try {
       const evidence: string[] = [];
-      const result = await answer(turn.request, turn.question, { check: turn.check, evidence });
-      await turn.finish(evidence);
+      const origins: Record<string, string> = {};
+      const result = await answer(turn.request, turn.question, { check: turn.check, evidence, origins });
+      await turn.finish(evidence, origins);
       return result;
     } catch (error) {
       await turn.release();
@@ -430,7 +479,8 @@ export function companyBrain({
 
   // A saved reference grants no access. Rebuild the links from the live source.
   async function assignmentCitations(memory: AssignmentMemory, ref: AssignmentRef) {
-    const { request, keys, check } = await memory.references(scope, ref);
+    const { request, keys: cited, origins, check } = await memory.references(scope, ref);
+    const keys = [...new Set([...cited, ...Object.values(origins)])];
     const context = bindRequest(request, check);
     await context.check("read");
     const source = await current(db, scope, space);
@@ -441,17 +491,13 @@ export function companyBrain({
     if (candidates.some((file) => !allowed.has(file.revision))) return [];
     const passages = await loadPassages(db, source.generation, keys);
     if (passages.length !== keys.length) return [];
-    for (const p of passages) if (!(await permittedText(p.passage, "page"))) return [];
-    const links = await recheckLinks(passages, context, source.generation, keys);
+    const links = await recheckLinks(passages, context, source.generation);
     if (!links) return [];
-    await context.check("read");
     if ((await current(db, scope, space))?.generation !== source.generation) return [];
-    return passages.map((p) => ({
-      ...links.get(p.revision)!,
-      page: p.page,
-      version: p.etag,
-      partial: p.partial,
-    }));
+    const byKey = new Map(passages.map((p) => [key(p), p]));
+    return cited.map((id) =>
+      citation(byKey.get(id)!, links, origins[id] ? byKey.get(origins[id]) : undefined),
+    );
   }
 
   return { connect, disconnect, syncPage, indexNext, ask, askAssignment, assignmentCitations };

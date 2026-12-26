@@ -226,6 +226,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
         if (carry && input.drive) {
           await tx.query(
             `UPDATE assignment_revisions r SET checked_at=prior.checked_at, evidence=prior.evidence,
+               evidence_origins=prior.evidence_origins,
                source_withdrawn=prior.source_withdrawn
              FROM assignment_revisions prior
              WHERE r.tenant=$1 AND r.assignment=$2 AND r.revision=$3
@@ -308,13 +309,14 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       const found = await db.query(`SELECT 1 ${latest} WHERE ${match} ${leased}`, values);
       if (!found.rows.length) throw new Error(unavailable);
     }
-    async function finish(keys: string[]) {
+    async function finish(keys: string[], origins: Record<string, string> = {}) {
       await guard("read", id);
       await guard("answer", id);
       const saved = await db.query(
-        `UPDATE assignment_revisions r SET checked_at=clock_timestamp(),evidence=$7,attempt=NULL,lease_until=NULL
+        `UPDATE assignment_revisions r SET checked_at=clock_timestamp(),evidence=$7,evidence_origins=$8,
+          attempt=NULL,lease_until=NULL
           FROM assignments a WHERE ${match} ${leased} RETURNING r.revision`,
-        [...values, keys],
+        [...values, keys, JSON.stringify(origins)],
       );
       if (!saved.rows.length) throw new Error(unavailable);
       await confirm(id, revision);
@@ -340,12 +342,13 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
 
   async function references(scope: Scope, { id, revision }: AssignmentRef) {
     const turn = await question(scope, { id, revision });
-    const result = await db.query<{ evidence: string[] }>(
-      `SELECT r.evidence ${latest} WHERE ${match} AND r.checked_at IS NOT NULL`,
+    const result = await db.query<{ evidence: string[]; origins: Record<string, string> }>(
+      `SELECT r.evidence, r.evidence_origins AS origins ${latest} WHERE ${match} AND r.checked_at IS NOT NULL`,
       [...owner, id, revision],
     );
     if (!result.rows[0]) throw new Error(unavailable);
-    return { request: turn.request, keys: result.rows[0].evidence, check: () => confirm(id, revision) };
+    const { evidence: keys, origins } = result.rows[0];
+    return { request: turn.request, keys, origins, check: () => confirm(id, revision) };
   }
 
   return { start, resume, fromActivity, change, remove, begin, references };

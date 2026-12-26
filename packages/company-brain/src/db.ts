@@ -49,7 +49,13 @@ export function postgres(pool: Pool): Database {
 
 type Source = { generation: string; cursor_url: string | null; sync_revision: string; space: string };
 export type FileRow = FileRef & { revision: string };
-export type Hit = FileRow & { ordinal: number; page: number; passage: string; partial: boolean };
+export type Hit = FileRow & {
+  ordinal: number;
+  page: number;
+  passage: string;
+  partial: boolean;
+  recordIds: string[];
+};
 
 export async function current(db: SQL, scope: Scope, space: string) {
   const { rows } = await db.query<Source>(
@@ -132,11 +138,32 @@ export function key(c: Candidate) {
   return c.revision + ":" + c.ordinal;
 }
 
+// One candidate per matching document. The caller must check delegated
+// access before loading a passage or using any relationship for ranking.
+export async function recordMatches(db: SQL, generation: string, vector: number[], origin: Hit) {
+  const { rows } = await db.query<Candidate>(
+    `SELECT item,etag,revision,ordinal FROM (
+       SELECT DISTINCT ON (f.revision) f.item,f.etag,f.revision,c.ordinal,c.embedding <=> $2::vector AS distance
+       FROM brain_files f JOIN brain_chunks c USING(revision)
+       WHERE f.generation=$1 AND f.revision<>$4 AND brain_record_ids(c.passage) && $3::text[]
+       ORDER BY f.revision,distance,c.ordinal
+     ) matches ORDER BY distance,item LIMIT 12`,
+    [generation, JSON.stringify(vector), origin.recordIds, origin.revision],
+  );
+  return rows;
+}
+
 export async function rank(db: SQL, generation: string, question: string, vector: number[]) {
   const words = [...new Set(keywords(question))].slice(0, 64);
+  // Apply an explicit record filter to both rankings before LIMIT. A missing
+  // or inaccessible record must not silently fall back to a similar number.
+  const ids = /[-\u2010\u2011]/u.test(question)
+    ? (await db.query<{ ids: string[] }>("SELECT brain_record_ids($1) AS ids", [question])).rows[0]!.ids
+    : [];
+  const filter = ids.length ? ids : null;
   const base = `SELECT f.item, f.etag, f.revision, c.ordinal
       FROM brain_files f JOIN brain_chunks c ON c.revision=f.revision
-      WHERE f.generation=$1`;
+      WHERE f.generation=$1 AND ($3::text[] IS NULL OR brain_record_ids(c.passage) && $3)`;
   const [lexical, semantic] = await Promise.all([
     // Inverse document frequency keeps common terms from dominating a specific one.
     words.length
@@ -151,22 +178,23 @@ export async function rank(db: SQL, generation: string, question: string, vector
         FROM brain_files f JOIN brain_chunks c USING(revision)
         CROSS JOIN LATERAL unnest(c.keywords) AS l
         WHERE f.generation=$1 AND c.keywords @@ to_tsquery('english',$2)
+          AND ($4::text[] IS NULL OR brain_record_ids(c.passage) && $4)
           AND l.lexeme=ANY(tsvector_to_array(to_tsvector('english',$3)))
       )
       SELECT item, etag, revision, ordinal FROM matches CROSS JOIN corpus
       GROUP BY item, etag, revision, ordinal
       ORDER BY sum(ln((n+1.0)/(df+0.5)) * tf/(tf+1.2)) DESC, item, ordinal LIMIT 60`,
-          [generation, words.join(" | "), words.join(" ")],
+          [generation, words.join(" | "), words.join(" "), filter],
         )
       : { rows: [] },
     db.query<Candidate>(
       base +
         `
       ORDER BY c.embedding <=> $2::vector, f.item, c.ordinal LIMIT 60`,
-      [generation, JSON.stringify(vector)],
+      [generation, JSON.stringify(vector), filter],
     ),
   ]);
-  return [lexical.rows, semantic.rows];
+  return { lists: [lexical.rows, semantic.rows], recordIds: ids };
 }
 
 // Resolve saved chunk keys without reading page text before delegated access checks.
@@ -183,7 +211,8 @@ export async function savedCandidates(db: SQL, generation: string, ids: string[]
 export async function loadPassages(db: SQL, generation: string, ids: string[]) {
   const { rows } = await db.query<Hit>(
     `
-    SELECT f.item, f.etag, f.revision, f.status='partial' AS partial, c.ordinal, c.page, c.passage
+    SELECT f.item, f.etag, f.revision, f.status='partial' AS partial, c.ordinal, c.page, c.passage,
+           brain_record_ids(c.passage) AS "recordIds"
     FROM brain_files f JOIN brain_chunks c ON c.revision=f.revision
     WHERE f.generation=$1 AND (c.revision::text || ':' || c.ordinal::text)=ANY($2::text[])`,
     [generation, ids],

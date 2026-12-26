@@ -5,10 +5,12 @@ function stream(text: string) {
     const literal = text.replace(/[()\\]/gu, "\\$&");
     return "BT /F1 10 Tf 24 100 Td (" + literal + ") Tj ET";
   }
-  // Only plain RTL prose here. Poppler expects the glyphs in visual order.
-  if (!/^[\p{Script=Arabic} .]+$/u.test(text) || /\p{N}/u.test(text))
+  // Poppler expects visual order. Keep a trailing record code left-to-right.
+  const suffix = text.match(/ [A-Z]+(?:-[0-9٠-٩]+)+$/u)?.[0] ?? "";
+  const rtl = text.slice(0, text.length - suffix.length);
+  if (!/^[\p{Script=Arabic} .]+$/u.test(rtl) || /\p{N}/u.test(rtl))
     throw new Error("Unsupported fixture text");
-  const visual = Array.from(text).reverse().join("");
+  const visual = (suffix ? suffix.trim() + " " : "") + Array.from(rtl).reverse().join("");
   const tag = Buffer.from("\uFEFF" + visual, "utf16le")
     .swap16()
     .toString("hex");

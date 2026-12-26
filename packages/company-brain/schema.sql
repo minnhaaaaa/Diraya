@@ -41,6 +41,24 @@ CREATE TABLE IF NOT EXISTS brain_chunks (
 );
 CREATE INDEX IF NOT EXISTS brain_keywords ON brain_chunks USING gin(keywords);
 
+-- A passage can mention several records. A shared ID is a lookup path only.
+-- The index follows the lifetime of each revision, including existing PDFs.
+-- Fold Arabic and Persian digits, hyphen variants and bidi formatting marks.
+CREATE OR REPLACE FUNCTION brain_record_ids(body text) RETURNS text[]
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT ARRAY(
+    SELECT DISTINCT parts[1] COLLATE "C"
+    FROM regexp_matches(
+      translate(body,
+        U&'٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹\2010\2011\061C\200E\200F\202A\202B\202C\202D\202E\2066\2067\2068\2069',
+        '01234567890123456789--') COLLATE "C",
+      '(?<![a-zA-Z0-9ء-ي_/@=.-])((?:[A-Z]{2,16}|[ء-غف-ي]{2,16})(?:-[0-9]{1,12}){1,3})(?![a-zA-Z0-9ء-ي_/@=-]|\.[a-zA-Z0-9])',
+      'g') AS hits(parts)
+    ORDER BY 1
+  )
+$$;
+CREATE INDEX IF NOT EXISTS brain_record_mentions ON brain_chunks USING gin (brain_record_ids(passage));
+
 -- The most recent revision is the active selection. An empty selection records
 -- a disconnect and keeps a previous worker from re-enabling a removed drive.
 CREATE TABLE IF NOT EXISTS brain_source_changes (

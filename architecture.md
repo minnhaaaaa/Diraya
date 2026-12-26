@@ -72,6 +72,8 @@ An authorised colleague can help resolve conflicting evidence for the current ta
 
 [Company Brain](packages/company-brain/README.md) persists a separate change cursor and versioned index per organisation and SharePoint library. The worker processes changed PDFs outside the request path. For each question, keyword and vector searches run in parallel. Diraya checks the current revision and the read privileges of everyone in the audience, then fuses permitted ranks with reciprocal rank fusion. Only the selected passages enter the generation request.
 
+**[Record relationships](packages/company-brain/README.md#record-relationships).** An index connects passages through exact record codes within the same library generation. A question that names a record searches only its matching passages. Otherwise, the best permitted result can provide a code that leads to supporting evidence in another PDF. Both revisions must be readable by the current audience. Diraya presents the supporting page and identifies the page that led to it. The reference grants no access and makes no claim about which record is authoritative. A source revision, deletion or disconnect breaks the old path.
+
 Diraya maps each cited excerpt to its original page, checks its text and runs a separate support assessment. It withholds an answer if any claim fails or access changes. Each question carries a fixed audience and an assignment revision. The host must check both against the live assignment on each authorisation and again at delivery. Shared citations use only the final title and URL that all readers have in common. Live Teams membership checks, live search during initial indexing, mixed-region OCR and other source connectors remain open.
 
 ### Company Brain sources

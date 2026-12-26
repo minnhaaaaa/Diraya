@@ -112,6 +112,16 @@ Chromium checks used the React panel with the server API, an isolated database a
 
 **Next joint check** — Mount the panel in the hosted admin route. Use real administrator and restricted employee identities to select an approved library and reject an unauthorised edit. Confirm the worker starts, a revised PDF becomes searchable and a scope reduction stops a pending question. Reconnect and confirm that old citations stay unavailable. Compare the source files, Teams replies and change history. Keep all live boxes open until verified.
 
+### Permission-aware record relationships
+
+**26 December 2026 · Partial evidence for checks 02, 04, 05, 06, 07, 09, 10 and 11.** The [relationship suite](packages/company-brain/test/relationships.test.ts) exercised twelve cases using Poppler, PostgreSQL with pgvector, test-only reference codes, controlled permissions and deterministic model responses. The complete offline suite passed 92 tests. No customer documents or live AI services were used.
+
+- In a 68-page test collection, the supporting page was outside both top-60 rankings. Following a shared record ID found it within the six-passage limit. A separate Arabic PDF using Arabic digits linked to the English supporting page. Missing, restricted and similar IDs could not substitute for an explicit reference.
+- A reader losing access on either side stopped use of the link. The tests checked model inputs, final citations, saved work, replacement and deletion, organisation and library isolation, and removal of both saved keys on disconnect.
+- A separate PostgreSQL 18.7 instance with pgvector 0.8.1 indexed two test PDFs using the previous schema. Applying both updated scripts twice made those passages linkable without another embedding call. After restarting PostgreSQL and Node, reopening the assignment restored the link. Withdrawing access to the originating PDF hid the citation.
+
+**Next joint check** — Select two authorised PDFs with a shared record code and different reader permissions. Compare private and shared Teams replies in English and Arabic. Verify the supporting page, originating reference and both versions against SharePoint. Remove access to each end in turn and repeat after restart. Replace the original reference and confirm the old path disappears. Check actual model inputs and delivery without retaining restricted text. Live acceptance remains open.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.

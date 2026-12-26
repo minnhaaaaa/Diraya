@@ -45,4 +45,7 @@ CREATE TABLE IF NOT EXISTS assignment_revisions (
 -- Withdrawing a library stops its dependent question even if a later admin
 -- reconnects the same drive. A fresh question requires a new instruction.
 ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS source_withdrawn boolean NOT NULL DEFAULT false;
+-- Map a cited chunk key to the authorised chunk that led to it. Store no
+-- record identifiers, document metadata or excerpts in assignment history.
+ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS evidence_origins jsonb NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS assignment_source ON assignment_revisions(tenant,drive) WHERE drive IS NOT NULL;

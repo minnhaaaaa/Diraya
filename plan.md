@@ -2,7 +2,7 @@
 
 [Overview](README.md) · [Architecture](architecture.md) · [Technology decisions](tech_stack.md)
 
-**Status · 26 December 2026** — The [Company Brain package](packages/company-brain/README.md) supports private assignment storage and recovery in PostgreSQL. The [test record](TEAM.md#private-assignment-recovery) covers component and restart checks. No production release check is complete.
+**Status · 26 December 2026** — The [Company Brain package](packages/company-brain/README.md) supports private assignments, admin source controls and [links between authorised PDFs](packages/company-brain/README.md#record-relationships). The [test record](TEAM.md#company-brain-build-record) covers offline and restart checks. No production release check is complete.
 
 ## Product direction
 

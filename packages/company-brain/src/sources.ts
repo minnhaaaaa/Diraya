@@ -295,7 +295,7 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
       if (source === "sharepoint") {
         if (removed.length) {
           await tx.query(
-            `UPDATE assignment_revisions SET evidence='{}',attempt=NULL,lease_until=NULL,
+            `UPDATE assignment_revisions SET evidence='{}',evidence_origins='{}',attempt=NULL,lease_until=NULL,
             source_withdrawn=true WHERE tenant=$1 AND drive=ANY($2::text[]) AND NOT source_withdrawn`,
             [tenant, removed],
           );
