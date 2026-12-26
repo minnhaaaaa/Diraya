@@ -1,7 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { GenerationUnavailable, VerificationUnavailable } from "./answers.ts";
-import { applyDelta, current, key, loadPassages, rank, savePassages } from "./db.ts";
-import type { Candidate, Database, FileRow } from "./db.ts";
+import { applyDelta, current, key, loadPassages, rank, savePassages, savedCandidates } from "./db.ts";
+import type { AssignmentMemory, AssignmentRef } from "./assignments.ts";
+import type { Candidate, Database, FileRow, Hit } from "./db.ts";
 import {
   answerProblem,
   contextOrder,
@@ -15,6 +16,8 @@ import { ExpiredCursor } from "./sharepoint.ts";
 import type { Library, Link, Models, Policy, Request, Scope } from "./types.ts";
 
 export { postgres } from "./db.ts";
+export { assignmentMemory } from "./assignments.ts";
+export type * from "./assignments.ts";
 export { runWorker } from "./worker.ts";
 export { sharePoint } from "./sharepoint.ts";
 export { gemini } from "./gemini.ts";
@@ -197,18 +200,52 @@ export function companyBrain({
     );
   }
 
-  async function visible(files: Candidate[], request: Request) {
-    const readers = new Set([request.actor, ...request.audience]);
+  function bindRequest(input: Request, confirm?: () => Promise<void>) {
+    if (!Array.isArray(input?.audience)) throw new Error("Invalid question context");
+    const { actor, assignment, assignmentRevision, purpose } = input;
+    const audience: readonly string[] = Object.freeze([...input.audience]);
+    if (
+      [actor, assignment, assignmentRevision, purpose, ...audience].some(
+        (value) => typeof value !== "string" || !value.trim(),
+      )
+    )
+      throw new Error("Invalid question context");
+
+    // A host may reuse its participant list. Never silently shrink or expand an in-flight request.
+    const request = Object.freeze({ actor, assignment, assignmentRevision, purpose, audience });
+    function assertUnchanged() {
+      if (
+        input.actor !== actor ||
+        input.assignment !== assignment ||
+        input.assignmentRevision !== assignmentRevision ||
+        input.purpose !== purpose ||
+        !Array.isArray(input.audience) ||
+        input.audience.length !== audience.length ||
+        audience.some((reader, i) => input.audience[i] !== reader)
+      )
+        throw new Error("Access denied");
+    }
+    async function check(action: "read" | "generate") {
+      assertUnchanged();
+      await guard(action, request);
+      if (confirm) await confirm();
+      assertUnchanged();
+    }
+    return { readers: new Set([actor, ...audience]), check };
+  }
+
+  async function visible(files: Candidate[], { readers, check }: ReturnType<typeof bindRequest>) {
     const permitted = new Map<string, Link>();
     const unique = [...new Map(files.map((file) => [file.revision, file])).values()];
     for (let start = 0; start < unique.length; start += 5) {
-      await guard("read", request);
+      await check("read");
       await Promise.all(
         unique.slice(start, start + 5).map(async (file) => {
           let link: Link | null = null;
           for (const reader of readers) {
-            link = await library.inspect(file, reader);
-            if (!link) return;
+            const current = await library.inspect(file, reader);
+            if (!current || (link && (link.title !== current.title || link.url !== current.url))) return;
+            link = { title: current.title, url: current.url };
           }
           if (link) permitted.set(file.revision, link);
         }),
@@ -217,26 +254,41 @@ export function companyBrain({
     return permitted;
   }
 
-  async function ask(request: Request, question: string): Promise<Answer> {
-    if (
-      !request.actor ||
-      !request.assignment ||
-      !request.purpose ||
-      !request.audience.every(Boolean) ||
-      !question.trim() ||
-      question.length > 2000
-    )
+  async function recheckLinks(
+    passages: Hit[],
+    context: ReturnType<typeof bindRequest>,
+    generation: string,
+    ids: string[],
+  ) {
+    const links = await visible(passages, context);
+    if (passages.some((p) => !links.has(p.revision))) return null;
+    return (await loadPassages(db, generation, ids)).length === ids.length ? links : null;
+  }
+
+  async function answer(
+    request: Request,
+    question: string,
+    saved?: {
+      check: () => Promise<void>;
+      evidence: string[];
+    },
+  ): Promise<Answer> {
+    if (typeof question !== "string" || !question.trim() || question.length > 2000)
       throw new Error("Invalid question context");
-    await guard("read", request);
+    const context = bindRequest(request, saved?.check);
+    const { check } = context;
+    await check("read");
     const source = await current(db, scope, space);
+    // A missing connection can be restored. Leave a queued question pending.
+    if (!source && saved) throw new Error("Source disconnected");
     if (!source || !(await permittedText(question, "question"))) return withhold("unavailable");
     const originalQuestion = question;
     question = readableText(question);
-    await guard("generate", request);
+    await check("generate");
     const vectors = await models.embed([question], "query");
     validateVectors(vectors, models.dimensions, 1);
     const lists = await rank(db, source.generation, question, vectors[0]!);
-    const allowed = await visible(lists.flat(), request);
+    const allowed = await visible(lists.flat(), context);
     const ranked = reciprocalRankFusion(
       lists.map((list) => list.filter((row) => allowed.has(row.revision)).map(key)),
     );
@@ -248,28 +300,24 @@ export function companyBrain({
     for (const p of passages) {
       if (!(await permittedText(p.passage, "page"))) return withhold("unavailable");
     }
-    const stillVisible = async () => {
-      const links = await visible(passages, request);
-      if (passages.some((p) => !links.has(p.revision))) return false;
-      return (await loadPassages(db, source.generation, ids)).length === ids.length;
-    };
-    if (!(await stillVisible())) return withhold("evidence_changed");
+    const currentLinks = () => recheckLinks(passages, context, source.generation, ids);
+    if (!(await currentLinks())) return withhold("evidence_changed");
     // Repeat only the interrupted stage. A delay can invalidate both the evidence
     // and the authority to send it, even if the first call was authorised.
     async function runModel<T>(operation: () => Promise<T>, retryOn: (new () => Error) | undefined) {
-      await guard("generate", request);
+      await check("generate");
       try {
         return { value: await operation() };
       } catch (error) {
         if (!retryOn || !(error instanceof retryOn)) throw error;
       }
       await delay(1000);
-      if (!(await stillVisible())) return { blocked: "evidence_changed" } as const;
+      if (!(await currentLinks())) return { blocked: "evidence_changed" } as const;
       if (!(await permittedText(originalQuestion, "question"))) return { blocked: "unavailable" } as const;
       for (const p of passages) {
         if (!(await permittedText(p.passage, "page"))) return { blocked: "unavailable" } as const;
       }
-      await guard("generate", request);
+      await check("generate");
       return { value: await operation() };
     }
 
@@ -287,9 +335,9 @@ export function companyBrain({
     if (!claims.length) return withhold("no_answer");
 
     // A membership or source change while the model is running invalidates the full response.
-    if (!(await stillVisible())) return withhold("evidence_changed");
-    await guard("read", request);
-    const cited = [];
+    if (!(await currentLinks())) return withhold("evidence_changed");
+    await check("read");
+    const cited: Array<{ statement: string; quote: string; passage: Hit }> = [];
     for (const claim of claims) {
       if (
         !claim ||
@@ -304,22 +352,13 @@ export function companyBrain({
       if (!p || !p.passage.includes(claim.quote)) return withhold("invalid_citation");
       const problem = answerProblem(question, claim.statement, claim.quote);
       if (problem) return withhold(problem);
-      cited.push({
-        statement: claim.statement,
-        citation: {
-          ...allowed.get(p.revision)!,
-          page: p.page,
-          version: p.etag,
-          quote: claim.quote,
-          partial: p.partial,
-        },
-      });
+      cited.push({ statement: claim.statement, quote: claim.quote, passage: p });
     }
     const review = await runModel(
       () =>
         models.verify(
           question,
-          claims.map(({ statement, quote }) => ({ statement, quote })),
+          cited.map(({ statement, quote }) => ({ statement, quote })),
         ),
       retryVerification === true ? VerificationUnavailable : undefined,
     );
@@ -328,10 +367,66 @@ export function companyBrain({
     // Dropping just a disputed qualifier can invert the meaning of an answer.
     if (!Array.isArray(checks) || checks.length !== cited.length || !checks.every((value) => value === true))
       return withhold("unsupported");
-    if (!(await stillVisible())) return withhold("evidence_changed");
-    await guard("read", request);
-    return { status: "answered", claims: cited };
+    const links = await currentLinks();
+    if (!links) return withhold("evidence_changed");
+    await check("read");
+    if (saved) saved.evidence.push(...new Set(cited.map(({ passage }) => key(passage))));
+    return {
+      status: "answered",
+      claims: cited.map(({ statement, quote, passage }) => ({
+        statement,
+        citation: {
+          ...links.get(passage.revision)!,
+          page: passage.page,
+          version: passage.etag,
+          quote,
+          partial: passage.partial,
+        },
+      })),
+    };
   }
 
-  return { connect, disconnect, syncPage, indexNext, ask };
+  function ask(request: Request, question: string) {
+    return answer(request, question);
+  }
+
+  async function askAssignment(memory: AssignmentMemory, ref: AssignmentRef) {
+    const turn = await memory.begin(scope, ref);
+    try {
+      const evidence: string[] = [];
+      const result = await answer(turn.request, turn.question, { check: turn.check, evidence });
+      await turn.finish(evidence);
+      return result;
+    } catch (error) {
+      await turn.release();
+      throw error;
+    }
+  }
+
+  // A saved reference grants no access. Rebuild the links from the live source.
+  async function assignmentCitations(memory: AssignmentMemory, ref: AssignmentRef) {
+    const { request, keys, check } = await memory.references(scope, ref);
+    const context = bindRequest(request, check);
+    await context.check("read");
+    const source = await current(db, scope, space);
+    if (!source || !keys.length) return [];
+    const candidates = await savedCandidates(db, source.generation, keys);
+    if (candidates.length !== keys.length) return [];
+    const allowed = await visible(candidates, context);
+    if (candidates.some((file) => !allowed.has(file.revision))) return [];
+    const passages = await loadPassages(db, source.generation, keys);
+    if (passages.length !== keys.length) return [];
+    for (const p of passages) if (!(await permittedText(p.passage, "page"))) return [];
+    const links = await recheckLinks(passages, context, source.generation, keys);
+    if (!links) return [];
+    await context.check("read");
+    return passages.map((p) => ({
+      ...links.get(p.revision)!,
+      page: p.page,
+      version: p.etag,
+      partial: p.partial,
+    }));
+  }
+
+  return { connect, disconnect, syncPage, indexNext, ask, askAssignment, assignmentCitations };
 }

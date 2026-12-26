@@ -72,7 +72,7 @@ An authorised colleague can help resolve conflicting evidence for the current ta
 
 [Company Brain](packages/company-brain/README.md) persists a separate change cursor and versioned index per organisation and SharePoint library. The worker processes changed PDFs outside the request path. For each question, keyword and vector searches run in parallel. Diraya checks the current revision and the read privileges of everyone in the audience, then fuses permitted ranks with reciprocal rank fusion. Only the selected passages enter the generation request.
 
-Diraya maps each cited excerpt to its original page, checks its text and runs a separate support assessment. It withholds an answer if any claim fails or access changes. These checks reduce unsupported answers but cannot guarantee accuracy. Live search during initial indexing, mixed-region OCR and other source connectors remain open.
+Diraya maps each cited excerpt to its original page, checks its text and runs a separate support assessment. It withholds an answer if any claim fails or access changes. Each question carries a fixed audience and an assignment revision. The host must check both against the live assignment on each authorisation and again at delivery. Shared citations use only the final title and URL that all readers have in common. Live Teams membership checks, live search during initial indexing, mixed-region OCR and other source connectors remain open.
 
 ### Company Brain sources
 
@@ -132,6 +132,10 @@ A company administrator must allow background monitoring and outbound calls. Onc
 6. On a material change, create a plan revision, cancel affected pending work, invalidate stale approvals and retain still-valid results. Close temporary workers after verification.
 
 ## Persistent records
+
+The [first implementation](packages/company-brain/README.md#private-assignment-memory) covers private assignment intake, revision history and recovery. PostgreSQL binds each assignment to its organisation, employee and personal chat. A unique opening activity prevents duplicate intake. An edit advances the assignment revision and writes the new instructions together in one transaction. An older worker loses authority to finish when the revision changes.
+
+The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Invitations, group state, approvals, dependent steps and destination receipts remain planned.
 
 | Record | Minimum information under retention policy |
 |---|---|

@@ -72,7 +72,9 @@ One enterprise platform subscription per organisation. The company selects an au
 
 ## Project status
 
-Run the [Company Brain checks](packages/company-brain/README.md#run-the-checks) with Node.js 24 and pnpm. They exercise PDF extraction, PostgreSQL, pgvector, access changes and answer validation without connecting to a customer tenant.
+The server now supports [private assignment memory](packages/company-brain/README.md#private-assignment-memory). It can reopen a saved goal, pending question and waiting state after a restart. It rechecks source access before showing saved citations. The Teams host still needs to supply verified identities, conversation membership and delivery checks.
+
+Run the [Company Brain checks](packages/company-brain/README.md#run-the-checks) with Node.js 24 and pnpm. They exercise assignment recovery, PDF extraction, PostgreSQL, pgvector, access changes and answer validation without connecting to a customer tenant.
 
 The first deployment milestone is a hosted service with verified work identities, administrator-controlled connections and assignments that survive interruption. See the [12 release checks](plan.md#release-evidence) for how progress will be assessed.
 

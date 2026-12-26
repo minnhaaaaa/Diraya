@@ -9,7 +9,13 @@ import { ExpiredCursor } from "../src/sharepoint.ts";
 import { terms } from "../src/ranking.ts";
 import { pdf } from "./pdf.ts";
 
-const user: Request = { actor: "a", audience: ["a"], assignment: "one", purpose: "test" };
+const user: Request = {
+  actor: "a",
+  audience: ["a"],
+  assignment: "one",
+  assignmentRevision: "r1",
+  purpose: "test",
+};
 const group = { ...user, audience: ["a", "b"] };
 const noAnswer = { status: "insufficient_evidence" };
 
@@ -164,6 +170,151 @@ test("hybrid retrieval across real PostgreSQL, pgvector and PDF extraction", asy
     assert.deepEqual(await brain.ask(group, "Alpha"), noAnswer);
     revoked = false;
     assert.equal(calls, before);
+  });
+
+  await t.test("reject incomplete assignment or audience data before a model call", async () => {
+    const subject = companyBrain({
+      ...options,
+      models: { ...models, embed: async () => assert.fail("invalid context reached the model") },
+    });
+    for (const request of [
+      { ...user, assignmentRevision: " " },
+      { ...user, assignmentRevision: undefined } as unknown as Request,
+      { ...user, audience: [" "] },
+      { ...user, audience: new Array<string>(1) },
+    ]) {
+      await assert.rejects(subject.ask(request, "Alpha?"), /Invalid question context/);
+    }
+  });
+
+  await t.test(
+    "removing a reader during retrieval cannot expose private evidence to generation",
+    async () => {
+      const input = { ...group, audience: [...group.audience] };
+      const subject = companyBrain({
+        ...options,
+        models: {
+          ...models,
+          async embed(values, kind) {
+            input.audience.pop();
+            return models.embed(values, kind);
+          },
+          generate: async () => assert.fail("changed audience reached generation"),
+        },
+      });
+      await assert.rejects(subject.ask(input, "Beta"), /Access denied/);
+    },
+  );
+
+  await t.test("a private answer cannot follow a changed assignment into a group", async () => {
+    for (const change of ["join", "actor", "assignment", "revision", "purpose"]) {
+      const input = { ...user, audience: [...user.audience] };
+      const subject = companyBrain({
+        ...options,
+        models: {
+          ...models,
+          async verify() {
+            if (change === "join") input.audience.push("b");
+            if (change === "actor") input.actor = "b";
+            if (change === "assignment") input.assignment = "two";
+            if (change === "revision") input.assignmentRevision = "r2";
+            if (change === "purpose") input.purpose = "changed";
+            return [true];
+          },
+        },
+      });
+      await assert.rejects(subject.ask(input, "Beta"), /Access denied/, change);
+    }
+  });
+
+  await t.test("check the authoritative assignment revision before verification and disclosure", async () => {
+    for (const stage of ["generate", "verify"]) {
+      let revision = "r1";
+      let reviews = 0;
+      const subject = companyBrain({
+        ...options,
+        authorize: async (_, __, request) => {
+          assert.ok(request && Object.isFrozen(request) && Object.isFrozen(request.audience));
+          return request.assignmentRevision === revision;
+        },
+        models: {
+          ...models,
+          async generate(q, evidence) {
+            if (stage === "generate") revision = "r2";
+            return models.generate(q, evidence);
+          },
+          async verify() {
+            reviews++;
+            revision = "r2";
+            return [true];
+          },
+        },
+      });
+      await assert.rejects(subject.ask(group, "Alpha?"), /Access denied/);
+      assert.equal(reviews, stage === "generate" ? 0 : 1);
+    }
+  });
+
+  await t.test("a fresh shared question after a join cannot reuse the private answer", async () => {
+    let current = user;
+    const subject = companyBrain({
+      ...options,
+      authorize: async (_, __, request) =>
+        request?.assignment === current.assignment &&
+        request.assignmentRevision === current.assignmentRevision &&
+        request.actor === current.actor &&
+        request.audience.length === current.audience.length &&
+        request.audience.every((reader, i) => reader === current.audience[i]),
+    });
+    const first = await subject.ask(user, "Beta");
+    assert.equal(first.status, "answered");
+    assert.equal(first.claims[0]!.citation.quote, "Beta");
+
+    current = { ...group, assignmentRevision: "r2" };
+    const before = calls;
+    await assert.rejects(subject.ask(user, "Beta"), /Access denied/);
+    assert.equal(calls, before);
+    const shared = await subject.ask(current, "Alpha");
+    assert.deepEqual(seen.at(-1), ["Alpha"]);
+    assert.equal(shared.status, "answered");
+    assert.equal(shared.claims[0]!.citation.quote, "Alpha");
+    assert.equal(shared.claims[0]!.citation.url, "https://example.org/a");
+  });
+
+  await t.test("use only final citation metadata shared by every reader", async () => {
+    for (const mode of ["current", "different-title", "different-link", "revoked"]) {
+      let checked = false;
+      const subject = companyBrain({
+        ...options,
+        library: {
+          ...library,
+          async inspect(file, reader) {
+            const link = await library.inspect(file, reader);
+            if (!checked || !link) return link;
+            if (reader === "b" && mode === "revoked") return null;
+            return {
+              title: reader === "b" && mode === "different-title" ? "restricted" : "current",
+              url: reader === "b" && mode === "different-link" ? link.url : link.url + "/current",
+            };
+          },
+        },
+        models: {
+          ...models,
+          verify: async () => {
+            checked = true;
+            return [true];
+          },
+        },
+      });
+      const result = await subject.ask(group, "Alpha?");
+      assert.ok(checked);
+      if (mode !== "current") assert.deepEqual(result, noAnswer, mode);
+      else {
+        assert.equal(result.status, "answered");
+        assert.equal(result.claims[0]!.citation.title, "current");
+        assert.equal(result.claims[0]!.citation.url, "https://example.org/a/current");
+      }
+    }
   });
 
   await t.test("deny missing policy, forged citation, invented quote and mid-call revocation", async () => {

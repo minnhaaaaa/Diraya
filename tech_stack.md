@@ -13,7 +13,7 @@ The [Company Brain package](packages/company-brain/README.md) is the first imple
 | Knowledge | Gmail, Outlook, Teams, Slack, SharePoint and Entra directory, independently configured | Launch scope |
 | PDF processing | Page-level text extraction and Arabic and English OCR | Poppler and Tesseract for text and scanned pages in the first worker |
 | Runtime | TypeScript on Node.js 24 | Company Brain package and background worker |
-| Persistence | Managed PostgreSQL for assignment state, revisions, pending work and receipts | Proposed |
+| Persistence | PostgreSQL for assignment state, revisions, pending work and receipts | [Private assignments and question recovery](packages/company-brain/README.md#private-assignment-memory) implemented. Managed hosting, wider steps and action receipts remain proposed. |
 | Orchestration | Worker resumes persisted steps and calls typed connector operations | Proposed |
 | Hosting | Azure Container Apps and managed secret storage, evaluating UAE deployment first | Proposed, region unconfirmed |
 | Retrieval | PostgreSQL full-text search and pgvector cosine search combined with RRF | Implemented for one approved library per instance. Relationship traversal remains planned. |

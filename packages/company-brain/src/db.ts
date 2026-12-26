@@ -150,6 +150,17 @@ export async function rank(db: SQL, generation: string, question: string, vector
   return [lexical.rows, semantic.rows];
 }
 
+// Resolve saved chunk keys without reading page text before delegated access checks.
+export async function savedCandidates(db: SQL, generation: string, ids: string[]) {
+  const { rows } = await db.query<Candidate>(
+    `SELECT f.item, f.etag, f.revision, c.ordinal
+     FROM brain_files f JOIN brain_chunks c ON c.revision=f.revision
+     WHERE f.generation=$1 AND (c.revision::text || ':' || c.ordinal::text)=ANY($2::text[])`,
+    [generation, ids],
+  );
+  return rows;
+}
+
 export async function loadPassages(db: SQL, generation: string, ids: string[]) {
   const { rows } = await db.query<Hit>(
     `

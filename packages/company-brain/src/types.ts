@@ -1,10 +1,12 @@
 export type Scope = { tenant: string; drive: string };
-export type Request = {
+export type Request = Readonly<{
   actor: string;
   audience: readonly string[];
   assignment: string;
+  // The host checks this version against the live assignment and its current membership.
+  assignmentRevision: string;
   purpose: string;
-};
+}>;
 export type Policy = (
   scope: Scope,
   action: "connect" | "sync" | "index" | "read" | "generate" | "disconnect",

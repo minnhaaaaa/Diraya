@@ -26,7 +26,7 @@ Both commands use [the same public implementation facts](test/provider-cases.ts)
 
 ## Connect the host
 
-Apply [schema.sql](schema.sql) once to a dedicated PostgreSQL database with pgvector available. Use a migration identity to install the extension. The worker and application need only the appropriate data access. Keep database connections, service grants and model credentials on the server.
+Apply [schema.sql](schema.sql) and [assignments.sql](assignments.sql) to the same PostgreSQL database. Existing Company Brain installations only need the second file for assignment memory. It adds two tables and preserves the existing index. Use a migration identity to install pgvector. The worker and application need only the appropriate data access. Keep database connections, service grants and model credentials on the server.
 
 The example below shows the interface for the Teams and identity workstream. The arguments must come from trusted application services. Never accept identity, audience, grants, provider configuration or callback implementations from an HTTP body.
 
@@ -51,15 +51,55 @@ await brain.connect();
 await runWorker(brain, abortSignal, configuredPollIntervalMs, recordWorkerEvent);
 
 // In the authenticated Teams handler
-const result = await brain.ask({ actor, audience, assignment, purpose }, question);
+const result = await brain.ask({ actor, audience, assignment, assignmentRevision, purpose }, question);
 ```
 
 - Bind one library, tenant, credential broker and provider together. For an organisation using OpenAI, import `openAI` and use `openAI(getOrganisationApiKey, approvedResponsesModel)`. Obtain credentials from the organisation’s server-side broker on each call. Never use the test key in a hosted deployment.
 - [Claude](src/claude.ts) provides `claudeAnswers(getOrganisationApiKey, approvedClaudeModel)` for the generation and verification methods only. Anthropic [does not provide a native embedding model](https://platform.claude.com/docs/en/build-with-claude/embeddings). The host must supply an explicitly approved embedding configuration with its own model space, dimensions and embed method. This adapter never chooses another provider.
 - Scope the background grant to a library approved in full. Do not use this implementation for a folder-only grant. Use a delegated token for each reader, including the acting employee. Missing access never falls back to the service grant.
 - Implement [Policy](src/types.ts) to verify organisation, assignment membership, the complete current audience, allowed operations, enabled connection, approved model usage and spending limits. The content policy must reject restricted material and secrets before storage or transmission. Both checks are required. Treat returned text as untrusted and render citations from the supplied metadata.
+- For the low-level `brain.ask` method, pass the assignment service's current version as `assignmentRevision`. Check that version and the intended recipients against current server records. Advance the version when the assignment or membership changes. The package fixes the reader list at the start of each question and rejects in-place changes to the request. Use the [private assignment API](#private-assignment-memory) below to have the package check the stored revision. The host always verifies live membership and the audience immediately before delivery. Never forward a private reply to a new group.
 - On disconnect, revoke access in the host, stop the worker and call `brain.disconnect()` under the authorised removal policy. This deletes that connection’s local index and cursor. This version changes the passage format. An older index or changed embedding space requires a rebuild. Stop the worker, remove the old derived index with the authorised disconnect action, reconnect the approved library and resynchronise before serving answers. Source documents remain in SharePoint. Reindexing uses the organisation’s embedding budget. Never switch providers silently.
 - The worker reconciles [Graph delta pages](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0) on a timer. Each page commits changes and its cursor together. A new revision withdraws old chunks before fresh extraction. Interrupted indexing can be reclaimed after five minutes. Monitor worker errors and investigate pending revisions with three attempts. Use a sandboxed worker with resource limits for untrusted documents.
+
+## Private assignment memory
+
+Create a [memory service](src/assignments.ts) for each authenticated personal Teams chat. Resolve the organisation, employee, conversation, activity IDs, approved library and retention deadline on the server. The policy callback checks current access to that chat and operation. A lookup by opening message first checks chat access, then checks the resolved assignment. The text callback screens each private field at write and read time.
+
+```ts
+import { assignmentMemory } from "./packages/company-brain/src/index.ts";
+
+const memory = assignmentMemory({
+  db: postgres(pool),
+  chat: { tenant, actor, conversation },
+  authorize: checkPrivateAssignmentAccess,
+  allowText: checkPrivateText,
+});
+
+// Persist the objective and first question together before waiting for a source or provider.
+const task = await memory.start(
+  openingActivityId,
+  { objective, constraints, completionCheck, purpose },
+  expiresAt,
+  { drive, question },
+);
+
+// Run only when this revision has permission to use the selected provider.
+const answer = await brain.askAssignment(memory, task);
+
+// On a later turn, rebuild memory from the verified chat and reopen the referenced work.
+const current = await memory.fromActivity(openingActivityId);
+if (current.checkedAt) {
+  const citations = await brain.assignmentCitations(memory, current);
+}
+```
+
+- `start` deduplicates the opening message within its organisation, employee and chat. The initial question is optional. Use `resume(id)` or `fromActivity(openingActivityId)` after restart. Several assignments can share a chat. Never guess which one to resume.
+- `change(current, activityId, change)` writes a new revision. Use `{ kind: "wait", reason }`, `{ kind: "continue" }`, `{ kind: "revise", brief }` or `{ kind: "ask", drive, question }`. A pause preserves the pending question or its checked references. A revised brief or a new question replaces the working context. Reload after a conflicting edit. Use the returned revision for subsequent work.
+- A question with no `checkedAt` and no `waitingFor` is pending. A failed call or missing connection leaves it available for explicit recovery. An abandoned worker claim can be reclaimed after five minutes. Confirm current authority and budget before trying again. A provider may already have processed an interrupted call.
+- Only the saved question and freshly authorised passages enter the answer flow. Keep the objective, constraints and private history separate from the shared index. The host supplies a self-contained follow-up question. The package does not automatically send chat history to a model.
+- `checkedAt` records a finished answer attempt, including abstention. It never proves delivery or assignment completion. The database keeps opaque passage keys for verified citations. Reopening them rechecks delegated access, revision and content policy without model calls. A missing or revoked source yields no citation. A fresh answer requires a new authorised question. Keep `begin` and `references` internal to the server.
+- Set `expiresAt` from the organisation's retention policy. Pass `null` only when the policy allows retention without a fixed deadline. Expiry blocks reads. An authorised `remove(current)` deletes the assignment and its revisions, including after expiry. Scheduled deletion, backups and offboarding remain deployment responsibilities.
 
 ## Retrieval and answers
 
@@ -67,7 +107,7 @@ const result = await brain.ask({ actor, audience, assignment, purpose }, questio
 2. Search the same library and embedding space in parallel. PostgreSQL ranks matching terms using inverse document frequency and saturating term frequency. [pgvector](https://github.com/pgvector/pgvector) ranks cosine distance exactly. Each list returns up to 60 candidate IDs without passage text.
 3. Check the current Graph revision and delegated access for every recipient. Filter each list before [reciprocal rank fusion](https://learn.microsoft.com/en-us/azure/search/hybrid-search-ranking). Each distinct passage gets one vote per list at its one-based rank. Sum `1 / (60 + rank)` across lists. An absent passage gets no vote. The result is a rank score, never a confidence probability.
 4. Select up to six permitted passages by RRF. Present the strongest hit from each distinct document page first, then any remaining passages in rank order. The Gemini adapter uses [Gemini Embedding 2](https://ai.google.dev/gemini-api/docs/embeddings) with distinct query and passage prefixes, 1,536 dimensions and the selected [structured-output model](https://ai.google.dev/gemini-api/docs/structured-output). The OpenAI adapter uses [text-embedding-3-small](https://developers.openai.com/api/docs/guides/embeddings) and the organisation’s chosen [structured-output model](https://developers.openai.com/api/docs/guides/structured-outputs). All answer adapters request a short, distinctive phrase in the source language and a concise response in the language of the question. A common opening question word takes precedence over script counts when product names or quotations dominate. The server matches the returned text to exactly one passage, ignoring case, PDF bullets and whitespace differences. Ambiguous and invented phrases cannot become citations. The returned quote, URL, version and page come from the original authorised source.
-5. Reject wrong-language answers, malformed mixed-script words and repeated questions before asking the approved model to verify every claim against its quote. Preserve quantities, exceptions and who a rule covers. For direct questions about people, withhold answers that appear to drop explicit universal scope from a single source sentence. The language and scope checks are heuristics and can miss paraphrases. Recheck authorisation and revision before disclosure. Any unsupported claim withholds the entire answer. A model can approve its own mistake. Review the meaning, translation and evidence separately.
+5. Reject wrong-language answers, malformed mixed-script words and repeated questions before asking the approved model to verify every claim against its quote. Preserve quantities, exceptions and who a rule covers. For direct questions about people, withhold answers that appear to drop explicit universal scope from a single source sentence. The language and scope checks are heuristics and can miss paraphrases. Recheck authorisation and revision before disclosure. Use the title and URL from the final delegated checks. If these differ between readers, exclude the file. If the model already used that file, withhold the answer. Any unsupported claim withholds the entire answer. A model can approve its own mistake. Review the meaning, translation and evidence separately.
 6. Return only `insufficient_evidence` to the host for withheld answers. The optional server-side `onAbstention` callback receives a reason code only. Keep these aggregate diagnostics private. Never send the reason to employees or imply that inaccessible content exists. Treat thrown policy, provider and infrastructure errors as unavailable operations.
 
 ### Verification latency and failures

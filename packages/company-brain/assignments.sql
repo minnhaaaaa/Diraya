@@ -1,0 +1,43 @@
+-- Private assignments survive a library disconnect. Only the verified owner and
+-- original personal conversation can resume this first implementation.
+CREATE TABLE IF NOT EXISTS assignments (
+  tenant text NOT NULL,
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  owner_id text NOT NULL,
+  conversation text NOT NULL,
+  start_activity text NOT NULL,
+  revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz,
+  PRIMARY KEY (tenant, id),
+  UNIQUE (tenant, owner_id, conversation, start_activity)
+);
+
+-- One row per accepted instruction. Only the claim and outcome of a pending
+-- question can change. Evidence keys point to the versioned company index.
+CREATE TABLE IF NOT EXISTS assignment_revisions (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  revision bigint NOT NULL,
+  activity text NOT NULL,
+  objective text NOT NULL,
+  constraints text[] NOT NULL,
+  completion_check text NOT NULL,
+  purpose text NOT NULL,
+  waiting_for text,
+  drive text,
+  question text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  attempt uuid,
+  lease_until timestamptz,
+  checked_at timestamptz,
+  evidence text[] NOT NULL DEFAULT '{}',
+  PRIMARY KEY (tenant, assignment, revision),
+  UNIQUE (tenant, assignment, activity),
+  FOREIGN KEY (tenant, assignment) REFERENCES assignments(tenant, id) ON DELETE CASCADE,
+  CHECK ((drive IS NULL) = (question IS NULL)),
+  CHECK (waiting_for IS NULL OR attempt IS NULL),
+  CHECK ((attempt IS NULL) = (lease_until IS NULL)),
+  CHECK (attempt IS NULL OR (question IS NOT NULL AND checked_at IS NULL)),
+  CHECK (checked_at IS NOT NULL OR cardinality(evidence) = 0)
+);

@@ -84,6 +84,24 @@ The isolated run extracted 33 passages from the original 12-page PDF. It indexed
 
 **24 December 2026 · Company Brain, partial evidence for checks 02 and 05.** The Anthropic model list confirmed access to Claude Haiku 5.5 with structured outputs. The [adapter tests](packages/company-brain/test/claude.test.ts) check the generation and verification budgets, evidence matching, verdict counts, refusals and quota errors. The Haiku 5.5 requests disable adaptive thinking. Type checking and all 49 offline tests passed. This check sent no source content and measured no answer latency.
 
+### Before multiplayer
+
+**26 December 2026 · Company Brain, partial evidence for checks 04, 05, 06 and 07.** The server now requires an assignment revision alongside the audience. Type checking and 55 offline tests passed. Six [audience and citation tests](packages/company-brain/test/brain.test.ts) cover incomplete context, membership changes during a question, stale assignment versions, fresh retrieval after a join, access loss and different citation metadata between readers. The tests used controlled identities and provider replies. The live checks below remain open.
+
+Recommended order for the first SharePoint walkthrough
+
+1. **Minha** — Persist the assignment, revision and intended readers. Reject outdated requests after restart or a membership change. Connect the source controls to the approved library and show initial sync, pending changes and extraction gaps without exposing restricted files.
+2. **Teammate** — Supply a hosted Teams build, two verified identities with different permissions, the administrator grant, delegated access for each reader and one approved AI connection.
+3. **Together** — Run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12) and [checkpoint 2](#2-get-a-useful-verifiable-answer-02-05-06-11). Check the same question privately and for both readers, revise the PDF, revoke access during an answer and repeat after restart. Compare model input, final citations and actual Teams delivery. Record the edit and first correct answer times separately. Keep the wider source and provider checks open for launch.
+
+### Private assignment recovery
+
+**26 December 2026 · Partial evidence for checks 01, 02, 05, 06, 07, 08, 09 and 10.** The [server API](packages/company-brain/README.md#private-assignment-memory) now saves private assignments, revisions, questions, waiting reasons and references to checked evidence. Type checking and 69 offline tests passed. The [assignment suite](packages/company-brain/test/assignments.test.ts) reopens an on-disk database, exercises delayed source access, prevents stale edits and checks that revoked citations disappear. It uses controlled Graph and provider responses.
+
+An isolated PostgreSQL 18.7 instance and a separate Node.js process were both restarted. The original assignment ID, revision, constraints, Arabic waiting reason and question survived. Twelve simultaneous opening events produced one assignment. One of twelve competing edits succeeded. Eight identical question events produced one new revision. One of ten workers obtained the claim. An outdated worker could not save its result, and removal deleted all six test revisions.
+
+**Next joint check** — The Teams host supplies the verified employee, tenant, personal conversation and activity IDs. Start a question, delay source consent, restart the service and reopen the original message. Restore consent, verify the cited page in SharePoint, revoke access and reopen the same saved work. Check the original chat, a second identity and a different organisation. The hosted walkthrough, automated retention cleanup and group participation remain open.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.

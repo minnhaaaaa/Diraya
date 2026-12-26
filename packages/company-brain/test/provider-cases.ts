@@ -95,7 +95,13 @@ export async function checkProvider(
   await brain.connect();
   await brain.syncPage();
   for (const item of facts.keys()) assert.equal(await brain.indexNext(), "indexed", item);
-  const context = { actor: "reviewer", assignment: "provider-test", purpose: "evaluation", audience: [] };
+  const context = {
+    actor: "reviewer",
+    assignment: "provider-test",
+    assignmentRevision: "r1",
+    purpose: "evaluation",
+    audience: [],
+  };
   for (const { question, arabic, fact } of cases) {
     if (scope === "access" && fact !== access) continue;
     if (scope === "arabic" && !arabic) continue;
