@@ -1,6 +1,6 @@
 # Diraya Company Brain
 
-Server-side TypeScript for the [first shared goal](../../TEAM.md). One instance serves one customer-approved SharePoint document library. It synchronises PDFs and answers questions from current, permitted passages. There is no upload route, sample dataset or employee-facing web app.
+The [source controls](#source-management) let an administrator configure connections for one organisation. Each Company Brain worker synchronises PDFs from one approved SharePoint library. The server answers from current, permitted passages. There is no upload route, sample dataset or employee-facing web app.
 
 ## Run the checks
 
@@ -26,7 +26,7 @@ Both commands use [the same public implementation facts](test/provider-cases.ts)
 
 ## Connect the host
 
-Apply [schema.sql](schema.sql) and [assignments.sql](assignments.sql) to the same PostgreSQL database. Existing Company Brain installations only need the second file for assignment memory. It adds two tables and preserves the existing index. Use a migration identity to install pgvector. The worker and application need only the appropriate data access. Keep database connections, service grants and model credentials on the server.
+Apply [schema.sql](schema.sql) and then [assignments.sql](assignments.sql) to the same PostgreSQL database before starting the host or workers. Reapply **both** files on existing installations. The additions preserve the current index and assignments. Use a migration identity to install pgvector. The worker and application need only the appropriate data access. Keep database connections, service grants and model credentials on the server.
 
 The example below shows the interface for the Teams and identity workstream. The arguments must come from trusted application services. Never accept identity, audience, grants, provider configuration or callback implementations from an HTTP body.
 
@@ -44,10 +44,7 @@ const brain = companyBrain({
   allowText: checkContentPolicy,
 });
 
-// In the administrator's connect action
-await brain.connect();
-
-// In the separate worker process
+// In the separate worker process for a library saved through source management
 await runWorker(brain, abortSignal, configuredPollIntervalMs, recordWorkerEvent);
 
 // In the authenticated Teams handler
@@ -59,8 +56,42 @@ const result = await brain.ask({ actor, audience, assignment, assignmentRevision
 - Scope the background grant to a library approved in full. Do not use this implementation for a folder-only grant. Use a delegated token for each reader, including the acting employee. Missing access never falls back to the service grant.
 - Implement [Policy](src/types.ts) to verify organisation, assignment membership, the complete current audience, allowed operations, enabled connection, approved model usage and spending limits. The content policy must reject restricted material and secrets before storage or transmission. Both checks are required. Treat returned text as untrusted and render citations from the supplied metadata.
 - For the low-level `brain.ask` method, pass the assignment service's current version as `assignmentRevision`. Check that version and the intended recipients against current server records. Advance the version when the assignment or membership changes. The package fixes the reader list at the start of each question and rejects in-place changes to the request. Use the [private assignment API](#private-assignment-memory) below to have the package check the stored revision. The host always verifies live membership and the audience immediately before delivery. Never forward a private reply to a new group.
-- On disconnect, revoke access in the host, stop the worker and call `brain.disconnect()` under the authorised removal policy. This deletes that connection’s local index and cursor. This version changes the passage format. An older index or changed embedding space requires a rebuild. Stop the worker, remove the old derived index with the authorised disconnect action, reconnect the approved library and resynchronise before serving answers. Source documents remain in SharePoint. Reindexing uses the organisation’s embedding budget. Never switch providers silently.
+- Stop the affected workers and revoke host access on removal. Rebuilding an older passage format or changing embedding space requires an approved removal, reconnection and full resynchronisation before serving answers. Review affected assignments first. Reindexing uses the organisation’s embedding budget. Never switch providers silently.
 - The worker reconciles [Graph delta pages](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0) on a timer. Each page commits changes and its cursor together. A new revision withdraws old chunks before fresh extraction. Interrupted indexing can be reclaimed after five minutes. Monitor worker errors and investigate pending revisions with three attempts. Use a sandboxed worker with resource limits for untrusted documents.
+
+## Source management
+
+Mount the [English and Arabic admin panel](ui/Sources.tsx) in the authenticated Next.js admin area. The host supplies React, session verification, consent routes, scoped credentials, capability checks and worker scheduling. Only the panel and its [styles](ui/sources.css) go to the browser. Keep the package entry point on the server.
+
+The following integration sketch uses host functions for session and service lookup. Bind each server action to the same verified organisation and admin as the initial page. Recheck that binding after account changes, use a fresh page per identity and never share cached responses.
+
+```tsx
+import { Sources } from "./packages/company-brain/ui/Sources.tsx";
+import "./packages/company-brain/ui/sources.css";
+import { sourceManagement, type SourceCommand } from "./packages/company-brain/src/index.ts";
+
+export default async function SourcePage() {
+  const { tenant, actor, language } = await requireAdminSession();
+  async function submitAction(command: SourceCommand) {
+    "use server";
+    const admin = await requireAdminSession();
+    if (admin.tenant !== tenant || admin.actor !== actor) throw new Error("Access denied");
+    const services = await sourceServicesFor(admin);
+    return sourceManagement({ ...services, admin }).run(command);
+  }
+  const initial = await submitAction({ action: "list" });
+  if (initial.kind !== "list") throw new Error("Source settings unavailable");
+  return <Sources initial={initial} language={language} submitAction={submitAction} />;
+}
+```
+
+- `authorize` verifies the current admin role for each request. Supply the same `db` and approved model space and dimensions as the workers. Never take the organisation, actor, authority or provider from a client command.
+- Each [connector](src/sources.ts) implements `inspect(admin)` using a time-limited lookup of the live grant. Return only selectable IDs and safe display labels for fully approved units. For SharePoint use whole drive IDs. Never expose tokens or file lists. A missing connector is unavailable. Optional `begin(admin)` returns a same-origin path to the host consent route. Bind the OAuth round trip to the session and source, then reload the page. Granting consent alone does not start ingestion.
+- `save` rechecks the requested IDs against the grant and matches the last observed revision. The database records the actor, time, source and new selection. Existing library connections appear on first load. After the first managed SharePoint change, direct `brain.connect()` and `brain.disconnect()` calls are rejected for that organisation.
+- A narrower scope or disconnect first returns an impact review. The same administrator must confirm it within ten minutes. Changed scope, affected counts or permissions require a fresh review. A full disconnect remains possible if the provider is unavailable. The transaction removes affected SharePoint indexes and cursors, clears evidence references and cancels dependent questions. Original files and private assignment briefs survive. An old question stays withdrawn after reconnection.
+- `reconcile({ tenant, source, revision })` notifies the host **after** commit. At startup, on notification and after missed notifications, load `selectedResources(db, tenant, source)` and reconcile workers with the latest selection. Abort removed workers and start one `runWorker` per approved library. An interrupted notification leaves the saved selection intact. Monitor and retry reconciliation in the host.
+- The selection limits what a connector can use. Always verify live grants, eligibility, individual reader access and the delivery audience independently. Enforce revocation in the host immediately, even if a worker is offline. Apply the organisation’s retention rules to audit records, expired reviews and backups.
+- SharePoint displays progress, extraction gaps, failed scans and the oldest successful scan across selected libraries in UTC. A scan timestamp describes discovery. Some PDFs may still be pending. Outlook, Teams, Gmail, Slack and Entra have selection controls only. Keep them unavailable until the host supplies approved connectors. Never use this configuration to copy personal mail or chat into the shared index.
 
 ## Private assignment memory
 
@@ -96,7 +127,7 @@ if (current.checkedAt) {
 
 - `start` deduplicates the opening message within its organisation, employee and chat. The initial question is optional. Use `resume(id)` or `fromActivity(openingActivityId)` after restart. Several assignments can share a chat. Never guess which one to resume.
 - `change(current, activityId, change)` writes a new revision. Use `{ kind: "wait", reason }`, `{ kind: "continue" }`, `{ kind: "revise", brief }` or `{ kind: "ask", drive, question }`. A pause preserves the pending question or its checked references. A revised brief or a new question replaces the working context. Reload after a conflicting edit. Use the returned revision for subsequent work.
-- A question with no `checkedAt` and no `waitingFor` is pending. A failed call or missing connection leaves it available for explicit recovery. An abandoned worker claim can be reclaimed after five minutes. Confirm current authority and budget before trying again. A provider may already have processed an interrupted call.
+- A question with no `checkedAt`, no `waitingFor` and `sourceWithdrawn === false` is pending. A temporary failure leaves it available for explicit recovery. A withdrawn question requires a new authorised instruction. An abandoned worker claim can be reclaimed after five minutes. Confirm current authority and budget before trying again. A provider may already have processed an interrupted call.
 - Only the saved question and freshly authorised passages enter the answer flow. Keep the objective, constraints and private history separate from the shared index. The host supplies a self-contained follow-up question. The package does not automatically send chat history to a model.
 - `checkedAt` records a finished answer attempt, including abstention. It never proves delivery or assignment completion. The database keeps opaque passage keys for verified citations. Reopening them rechecks delegated access, revision and content policy without model calls. A missing or revoked source yields no citation. A fresh answer requires a new authorised question. Keep `begin` and `references` internal to the server.
 - Set `expiresAt` from the organisation's retention policy. Pass `null` only when the policy allows retention without a fixed deadline. Expiry blocks reads. An authorised `remove(current)` deletes the assignment and its revisions, including after expiry. Scheduled deletion, backups and offboarding remain deployment responsibilities.
@@ -120,7 +151,7 @@ The full and Arabic public tests exercise recovery within their request caps. Th
 
 ## Limits before rollout
 
-- The Teams host, consent broker, content screening, admin controls, secrets, hosted worker deployment and production tenant are external dependencies. Graph and each AI provider need verification in a customer deployment. Other source and model adapters remain planned.
+- The Teams host, authenticated admin route, consent broker, content screening, secrets, hosted worker deployment and production tenant are external dependencies. Graph and each AI provider need verification in a customer deployment. Other source and model adapters remain planned.
 - New files can lag until the next delta and indexing pass. Stale revisions are refused. Live full-text fallback and push notifications remain open. Multiple delegated Graph checks and exact vector search require load testing. Restricted entries can crowd permitted results out of the bounded candidate lists.
 - PDF limits are 32 MiB and 300 pages. Mixed pages with both a text layer and scanned regions still need region-level OCR. Failed or locked files require operator review. A partial citation indicates that pages were omitted.
 - Exercise [checkpoints 1 and 2](../../TEAM.md#checkpoints) with authorised accounts. Check two identities with different access, a revised PDF, withdrawal, English and Arabic questions, time to first correct citation and cost. An offline pass does not establish live readiness.

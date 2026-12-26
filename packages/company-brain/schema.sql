@@ -13,6 +13,11 @@ CREATE TABLE IF NOT EXISTS brain_sources (
   PRIMARY KEY (tenant, drive)
 );
 
+-- A grant can remain valid while a later scan fails. Keep the timestamp
+-- of the last complete scan and never store raw provider errors.
+ALTER TABLE brain_sources ADD COLUMN IF NOT EXISTS scan_state text NOT NULL DEFAULT 'idle'
+  CHECK (scan_state IN ('idle','syncing','failed'));
+
 CREATE TABLE IF NOT EXISTS brain_files (
   generation uuid NOT NULL REFERENCES brain_sources(generation) ON DELETE CASCADE,
   item text NOT NULL,
@@ -35,3 +40,31 @@ CREATE TABLE IF NOT EXISTS brain_chunks (
   PRIMARY KEY (revision, ordinal)
 );
 CREATE INDEX IF NOT EXISTS brain_keywords ON brain_chunks USING gin(keywords);
+
+-- The most recent revision is the active selection. An empty selection records
+-- a disconnect and keeps a previous worker from re-enabling a removed drive.
+CREATE TABLE IF NOT EXISTS brain_source_changes (
+  sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  tenant text NOT NULL,
+  source text NOT NULL,
+  revision uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  resources text[] NOT NULL,
+  actor text NOT NULL,
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS brain_latest_source_change
+  ON brain_source_changes (tenant,source,sequence DESC);
+
+CREATE TABLE IF NOT EXISTS brain_source_reviews (
+  tenant text NOT NULL,
+  actor text NOT NULL,
+  source text NOT NULL,
+  token uuid NOT NULL DEFAULT gen_random_uuid(),
+  revision text NOT NULL,
+  resources text[] NOT NULL,
+  removed text[] NOT NULL,
+  files integer NOT NULL,
+  assignments integer NOT NULL,
+  expires_at timestamptz NOT NULL DEFAULT now()+interval '10 minutes',
+  PRIMARY KEY (tenant,actor,source)
+);

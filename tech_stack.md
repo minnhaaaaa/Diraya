@@ -8,9 +8,9 @@ The [Company Brain package](packages/company-brain/README.md) is the first imple
 
 | Area | Direction | Status |
 |---|---|---|
-| Application | Next.js for the hosted service and admin controls | Confirmed priority |
+| Application | Next.js for the hosted service and admin controls | English and Arabic React source panel implemented. Authenticated host integration pending. |
 | Employee experience | Teams private and group chats with individual Microsoft Entra identities | Launch scope |
-| Knowledge | Gmail, Outlook, Teams, Slack, SharePoint and Entra directory, independently configured | Launch scope |
+| Knowledge | Gmail, Outlook, Teams, Slack, SharePoint and Entra directory, independently configured | [Source settings](packages/company-brain/README.md#source-management) persist in PostgreSQL. Only SharePoint has a retrieval adapter. |
 | PDF processing | Page-level text extraction and Arabic and English OCR | Poppler and Tesseract for text and scanned pages in the first worker |
 | Runtime | TypeScript on Node.js 24 | Company Brain package and background worker |
 | Persistence | PostgreSQL for assignment state, revisions, pending work and receipts | [Private assignments and question recovery](packages/company-brain/README.md#private-assignment-memory) implemented. Managed hosting, wider steps and action receipts remain proposed. |

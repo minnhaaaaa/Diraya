@@ -90,7 +90,7 @@ The isolated run extracted 33 passages from the original 12-page PDF. It indexed
 
 Recommended order for the first SharePoint walkthrough
 
-1. **Minha** — Persist the assignment, revision and intended readers. Reject outdated requests after restart or a membership change. Connect the source controls to the approved library and show initial sync, pending changes and extraction gaps without exposing restricted files.
+1. **Minha** — Wire the source controls and persistent assignment API into the authenticated host with your teammate. Verify the approved library, initial scan, pending changes and extraction gaps without exposing restricted files.
 2. **Teammate** — Supply a hosted Teams build, two verified identities with different permissions, the administrator grant, delegated access for each reader and one approved AI connection.
 3. **Together** — Run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12) and [checkpoint 2](#2-get-a-useful-verifiable-answer-02-05-06-11). Check the same question privately and for both readers, revise the PDF, revoke access during an answer and repeat after restart. Compare model input, final citations and actual Teams delivery. Record the edit and first correct answer times separately. Keep the wider source and provider checks open for launch.
 
@@ -101,6 +101,16 @@ Recommended order for the first SharePoint walkthrough
 An isolated PostgreSQL 18.7 instance and a separate Node.js process were both restarted. The original assignment ID, revision, constraints, Arabic waiting reason and question survived. Twelve simultaneous opening events produced one assignment. One of twelve competing edits succeeded. Eight identical question events produced one new revision. One of ten workers obtained the claim. An outdated worker could not save its result, and removal deleted all six test revisions.
 
 **Next joint check** — The Teams host supplies the verified employee, tenant, personal conversation and activity IDs. Start a question, delay source consent, restart the service and reopen the original message. Restore consent, verify the cited page in SharePoint, revoke access and reopen the same saved work. Check the original chat, a second identity and a different organisation. The hosted walkthrough, automated retention cleanup and group participation remain open.
+
+### Source management
+
+**26 December 2026 · Partial evidence for checks 01, 05, 06, 07, 08, 09, 10 and 12.** The [source controls](packages/company-brain/README.md#source-management) save independent selections for each organisation. The frozen install, type check and all 79 offline tests passed. The [source tests](packages/company-brain/test/sources.test.ts) cover admin access, mailbox combinations, stale consent and confirmation, lost notifications, failed scans, assignment withdrawal and a reconnect during model authorisation. They use controlled grants and provider responses.
+
+With PostgreSQL 18.7 and pgvector 0.8.1 in an isolated instance, one of twelve competing initial saves succeeded. After restarting the database and the Node process, the two libraries, scan status and private assignment survived. One of ten competing reductions applied. The retained library, stopped question and two change records matched the confirmed actions.
+
+Chromium checks used the React panel with the server API, an isolated database and controlled consent responses. English and right-to-left Arabic passed at widths from 320 to 1440 pixels. The walkthrough checked keyboard opening and dismissal, unavailable controls, scope changes, failed scan and recovery, cancellation, confirmation, narrow dark layouts and access errors.
+
+**Next joint check** — Mount the panel in the hosted admin route. Use real administrator and restricted employee identities to select an approved library and reject an unauthorised edit. Confirm the worker starts, a revised PDF becomes searchable and a scope reduction stops a pending question. Reconnect and confirm that old citations stay unavailable. Compare the source files, Teams replies and change history. Keep all live boxes open until verified.
 
 ## Checkpoints
 

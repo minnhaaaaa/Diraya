@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "ES2023",
     "module": "NodeNext",
+    "jsx": "react-jsx",
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "strict": true,
@@ -11,5 +12,5 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "ui"]
 }

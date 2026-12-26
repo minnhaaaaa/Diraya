@@ -72,6 +72,8 @@ One enterprise platform subscription per organisation. The company selects an au
 
 ## Project status
 
+The [source management panel and API](packages/company-brain/README.md#source-management) support English and Arabic. Admins can choose approved resources separately for six services, check SharePoint scan progress and review what a removal will affect. SharePoint is the first retrieval adapter. The hosted admin route, consent broker, live tenant checks and remaining adapters are pending.
+
 The server now supports [private assignment memory](packages/company-brain/README.md#private-assignment-memory). It can reopen a saved goal, pending question and waiting state after a restart. It rechecks source access before showing saved citations. The Teams host still needs to supply verified identities, conversation membership and delivery checks.
 
 Run the [Company Brain checks](packages/company-brain/README.md#run-the-checks) with Node.js 24 and pnpm. They exercise assignment recovery, PDF extraction, PostgreSQL, pgvector, access changes and answer validation without connecting to a customer tenant.

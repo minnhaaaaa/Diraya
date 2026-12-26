@@ -1,12 +1,30 @@
 import type { Pool } from "pg";
-import type { Delta, FileRef, Scope } from "./types.ts";
+import type { Delta, FileRef, Scope, Models } from "./types.ts";
 import { keywords, type Passage } from "./ranking.ts";
 
-interface SQL {
+export interface SQL {
   query<T extends Record<string, unknown>>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
 }
 export interface Database extends SQL {
   transaction<T>(run: (tx: SQL) => Promise<T>): Promise<T>;
+}
+
+export function embeddingSpace(models: Pick<Models, "space" | "dimensions">) {
+  if (
+    !models.space ||
+    !Number.isInteger(models.dimensions) ||
+    models.dimensions < 1 ||
+    models.dimensions > 16000
+  )
+    throw new Error("Invalid Company Brain configuration");
+  return JSON.stringify([models.space, models.dimensions, "paragraph-v2"]);
+}
+
+// Coordinate the first admin save with legacy library setup and assignment
+// writes. Shared locks allow unrelated questions in the same tenant to proceed.
+export async function sourceLock(tx: SQL, tenant: string, shared = false) {
+  const lock = shared ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
+  await tx.query(`SELECT ${lock}(hashtextextended($1,0))`, ["diraya:sources:" + tenant]);
 }
 
 export function postgres(pool: Pool): Database {
@@ -48,7 +66,8 @@ export async function applyDelta(db: Database, source: Source, delta: Delta) {
   await db.transaction(async (tx) => {
     const updated = await tx.query(
       `UPDATE brain_sources SET cursor_url=$1, sync_revision=sync_revision+1,
-          synced_at=CASE WHEN $2 THEN synced_at ELSE now() END
+          synced_at=CASE WHEN $2 THEN synced_at ELSE now() END,
+          scan_state=CASE WHEN $2 THEN 'syncing' ELSE 'idle' END
        WHERE generation=$3 AND sync_revision=$4 RETURNING generation`,
       [delta.cursor, delta.more, source.generation, source.sync_revision],
     );

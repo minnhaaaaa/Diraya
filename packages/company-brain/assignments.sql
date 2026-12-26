@@ -41,3 +41,8 @@ CREATE TABLE IF NOT EXISTS assignment_revisions (
   CHECK (attempt IS NULL OR (question IS NOT NULL AND checked_at IS NULL)),
   CHECK (checked_at IS NOT NULL OR cardinality(evidence) = 0)
 );
+
+-- Withdrawing a library stops its dependent question even if a later admin
+-- reconnects the same drive. A fresh question requires a new instruction.
+ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS source_withdrawn boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS assignment_source ON assignment_revisions(tenant,drive) WHERE drive IS NOT NULL;

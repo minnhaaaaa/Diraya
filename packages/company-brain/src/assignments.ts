@@ -1,4 +1,5 @@
 import type { Database } from "./db.ts";
+import { sourceLock } from "./db.ts";
 import { readableText } from "./ranking.ts";
 import type { Request, Scope } from "./types.ts";
 
@@ -26,7 +27,7 @@ type Settings = {
 };
 
 type Instruction = Brief & { waitingFor: string | null; drive: string | null; question: string | null };
-export type Assignment = AssignmentRef & Instruction & { checkedAt: Date | null };
+export type Assignment = AssignmentRef & Instruction & { checkedAt: Date | null; sourceWithdrawn: boolean };
 type RecordRow = Assignment & { activity: string };
 export type AssignmentMemory = ReturnType<typeof assignmentMemory>;
 
@@ -35,7 +36,8 @@ const live = "AND (a.expires_at IS NULL OR a.expires_at > clock_timestamp())";
 const latest = `FROM assignments a JOIN assignment_revisions r
   ON r.tenant=a.tenant AND r.assignment=a.id AND r.revision=a.revision`;
 const fields = `a.id, a.revision::text, r.objective, r.constraints, r.completion_check AS "completionCheck",
-  r.purpose, r.waiting_for AS "waitingFor", r.drive, r.question, r.checked_at AS "checkedAt", r.activity`;
+  r.purpose, r.waiting_for AS "waitingFor", r.drive, r.question, r.checked_at AS "checkedAt",
+  r.source_withdrawn AS "sourceWithdrawn", r.activity`;
 const unavailable = "Assignment unavailable";
 
 function text(value: unknown): asserts value is string {
@@ -129,7 +131,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     const row = rows[0];
     if (!row) throw new Error(unavailable);
     await screen(row);
-    await confirm(id, row.revision);
+    await confirm(id, row.revision, row.sourceWithdrawn);
     return row;
   }
 
@@ -160,6 +162,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     await screen(input);
     await guard("start");
     const id = await db.transaction(async (tx) => {
+      if (input.drive) await sourceLock(tx, tenant, true);
       const result = await tx.query<AssignmentRef>(
         `INSERT INTO assignments (tenant,owner_id,conversation,start_activity,expires_at)
          SELECT $1,$2,$3,$4,$5::timestamptz WHERE $5::timestamptz IS NULL OR $5 > clock_timestamp()
@@ -188,7 +191,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       edit.kind === "ask" ? edit : undefined,
     );
     const carry = edit.kind === "wait" || edit.kind === "continue";
-    if (carry) {
+    if (carry && !state.sourceWithdrawn) {
       input.question = state.question;
       input.drive = state.drive;
     }
@@ -209,6 +212,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     await screen(input);
     await guard("change", id);
     await db.transaction(async (tx) => {
+      if (state.drive || input.drive) await sourceLock(tx, tenant, true);
       const head = await tx.query<AssignmentRef>(
         `UPDATE assignments a SET revision=a.revision+1 WHERE ${owned} AND a.revision=$5 ${live}
          AND NOT EXISTS (SELECT 1 FROM assignment_revisions r
@@ -219,9 +223,10 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       if (head.rows[0]) {
         await insert(tx, tenant, head.rows[0], activity, input);
         // Pausing changes the revision, but preserves a confirmed check. Never copy a worker lease.
-        if (carry && state.checkedAt) {
+        if (carry && input.drive) {
           await tx.query(
-            `UPDATE assignment_revisions r SET checked_at=prior.checked_at, evidence=prior.evidence
+            `UPDATE assignment_revisions r SET checked_at=prior.checked_at, evidence=prior.evidence,
+               source_withdrawn=prior.source_withdrawn
              FROM assignment_revisions prior
              WHERE r.tenant=$1 AND r.assignment=$2 AND r.revision=$3
                AND prior.tenant=r.tenant AND prior.assignment=r.assignment AND prior.revision=$4`,
@@ -258,7 +263,12 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
   async function question(scope: Scope, { id, revision }: AssignmentRef) {
     if (scope.tenant !== tenant) throw new Error(unavailable);
     const state = await resume(id);
-    if (state.revision !== revision || state.drive !== scope.drive || !state.question)
+    if (
+      state.revision !== revision ||
+      state.drive !== scope.drive ||
+      !state.question ||
+      state.sourceWithdrawn
+    )
       throw new Error(unavailable);
     const request: Request = Object.freeze({
       actor,
@@ -275,7 +285,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     };
   }
 
-  const match = `${owned} ${live} AND a.revision=$5 AND r.tenant=a.tenant
+  const match = `${owned} ${live} AND a.revision=$5 AND r.tenant=a.tenant AND NOT r.source_withdrawn
     AND r.assignment=a.id AND r.revision=a.revision`;
   const leased = "AND r.attempt=$6 AND r.lease_until > clock_timestamp()";
 
@@ -319,13 +329,12 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     return { request: turn.request, question: turn.question, check, finish, release };
   }
 
-  async function confirm(id: string, revision: string) {
+  async function confirm(id: string, revision: string, withdrawn = false) {
     await guard("read", id);
-    const found = await db.query(`SELECT 1 FROM assignments a WHERE ${owned} ${live} AND a.revision=$5`, [
-      ...owner,
-      id,
-      revision,
-    ]);
+    const found = await db.query(
+      `SELECT 1 ${latest} WHERE ${owned} ${live} AND a.revision=$5 AND r.source_withdrawn=$6`,
+      [...owner, id, revision, withdrawn],
+    );
     if (!found.rows.length) throw new Error(unavailable);
   }
 

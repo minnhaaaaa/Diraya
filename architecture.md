@@ -76,7 +76,7 @@ Diraya maps each cited excerpt to its original page, checks its text and runs a 
 
 ### Company Brain sources
 
-In **Company Brain → Sources**, an authorised company administrator selects **Configure sources**. The screen shows each source, its status and its own **Connect**, **Configure** or **Disconnect** button. Only the selected company is affected. AI provider selection is independent of source selection.
+In **Company Brain → Sources**, an authorised company administrator can connect each source independently. **Configure** opens the approved resources and the **Disconnect** action. Only the selected company is affected. AI provider selection is independent of source selection.
 
 | Launch source | What admins configure |
 |---|---|
@@ -87,7 +87,9 @@ In **Company Brain → Sources**, an authorised company administrator selects **
 | SharePoint | Approved sites and document libraries, subject to each reader’s existing permissions. |
 | Entra directory | Permitted people and responsibility lookups. Signing in remains separate from directory retrieval. |
 
-**Connect** starts provider authorisation. **Configure** lets admins choose eligible groups, permitted resources and operations within the available grant. **Save changes** validates the selection, records who changed it and shows the resulting status (ready, pending consent, restricted, unavailable or disconnected). An enabled source can still require an individual employee’s consent.
+**Connect** starts provider authorisation or shows an existing grant. **Configure** lets admins choose eligible groups, permitted resources and operations within the available grant. **Save changes** validates the selection, records who changed it and shows the resulting status. An enabled source can still require an individual employee’s consent.
+
+The [current implementation](packages/company-brain/README.md#source-management) stores a separate revision history for each organisation and source. The host resolves live consent and supplies selectable resources. A committed SharePoint selection controls the library rows used by the PDF worker. Scan failures, pending files and incomplete extraction remain visible independently of consent. The host must reconcile running workers after a configuration change and on restart. Other services have configuration support only.
 
 **Disconnect** previews the affected work and asks for confirmation. Stop new retrieval, synchronisation and dependent actions, invalidate cached access and apply retention rules. Preserve independent work. Enforce the same limits when an administrator narrows access. Check authority on the server for every change.
 
