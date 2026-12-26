@@ -135,7 +135,7 @@ if (current.checkedAt) {
 ## Retrieval and answers
 
 1. Extract page text with Poppler. OCR pages without readable text. Preserve page numbers and original text when normalising Arabic and English for keyword search. Keep paragraphs with their short headings and lists. Long blocks split at sentence or word boundaries with a bounded overlap. Passages stay within a page and at most 900 UTF-16 units. Normalise Arabic display forms and direction controls for model input, screen both representations and retain the original passage for quotes. Index Arabic words with and without the definite article.
-2. Search the same library and embedding space in parallel. Explicit record IDs limit both rankings to matching passages before the candidate cutoff. PostgreSQL ranks matching terms using inverse document frequency and saturating term frequency. [pgvector](https://github.com/pgvector/pgvector) ranks cosine distance exactly. Each list returns up to 60 candidate IDs without passage text.
+2. Search the same library and embedding space in parallel. Explicit record IDs limit all rankings to matching passages before the candidate cutoff. PostgreSQL ranks matching terms using inverse document frequency and saturating term frequency. [pgvector](https://github.com/pgvector/pgvector) ranks cosine distance exactly. The optional [knowledge graph](#knowledge-graph) contributes a third ranking. Each list returns up to 60 candidate IDs without passage text.
 3. Check the current Graph revision and delegated access for every recipient. Filter each list before [reciprocal rank fusion](https://learn.microsoft.com/en-us/azure/search/hybrid-search-ranking). Each distinct passage gets one vote per list at its one-based rank. Sum `1 / (60 + rank)` across lists. An absent passage gets no vote. The result is a rank score, never a confidence probability.
 4. Start with the top six permitted RRF results. A [shared record reference](#record-relationships) can bring in up to two more relevant passages within that same limit. Present the strongest hit from each distinct document page first, then any remaining passages in rank order. The Gemini adapter uses [Gemini Embedding 2](https://ai.google.dev/gemini-api/docs/embeddings) with distinct query and passage prefixes, 1,536 dimensions and the selected [structured-output model](https://ai.google.dev/gemini-api/docs/structured-output). The OpenAI adapter uses [text-embedding-3-small](https://developers.openai.com/api/docs/guides/embeddings) and the organisation’s chosen [structured-output model](https://developers.openai.com/api/docs/guides/structured-outputs). All answer adapters request a short, distinctive phrase in the source language and a concise response in the language of the question. A common opening question word takes precedence over script counts when product names or quotations dominate. The server matches the returned text to exactly one passage, ignoring case, PDF bullets and whitespace differences. Ambiguous and invented phrases cannot become citations. The returned quote, URL, version and page come from the original authorised source.
 5. Reject wrong-language answers, malformed mixed-script words and repeated questions before asking the approved model to verify every claim against its quote. Preserve quantities, exceptions and who a rule covers. For direct questions about people, withhold answers that appear to drop explicit universal scope from a single source sentence. The language and scope checks are heuristics and can miss paraphrases. Recheck authorisation and revision before disclosure. Use the title and URL from the final delegated checks. If these differ between readers, exclude the file. If the model already used that file, withhold the answer. Any unsupported claim withholds the entire answer. A model can approve its own mistake. Review the meaning, translation and evidence separately.
@@ -152,7 +152,34 @@ A PDF can point to a record that another PDF explains. Diraya indexes each passa
 - A linked citation includes `via.recordId` and `via.source` with the originating title, URL, page, version and partial-extraction flag. The main citation still points at the page supporting the claim. Direct answers retain their previous shape. Treat the origin as a navigation aid. Never display it outside the checked audience.
 - Private assignments retain opaque passage keys for both ends. Reopening repeats the access checks and reconstructs the reference from those passages. A revised or deleted PDF invalidates links to the old version. Withdrawing the library clears both keys. No source history or inferred facts are copied into the shared index.
 
-See the [relationship tests](test/relationships.test.ts) and [hosted walkthrough](../../TEAM.md#permission-aware-record-relationships). Cross-library links, resolution of people and decisions, conflict detection and inference remain open.
+See the [relationship tests](test/relationships.test.ts) and [hosted walkthrough](../../TEAM.md#permission-aware-record-relationships).
+
+### Knowledge graph
+
+With the graph enabled, the worker extracts relationships automatically from current PDF passages in one approved SharePoint library. A person can own a project, a decision can apply to it, and a procedure can implement that decision. A separate model call checks each candidate against the same passage. The server checks the types and requires both labels to appear verbatim. The [supported relationships](src/graph.ts) are `owns`, `works_on`, `made`, `approved`, `applies_to`, `implements` and `supersedes`. Treat these as claims made by a source. They cannot authorise actions or resolve disagreements between sources.
+
+**Enablement and cost.** Reapply the [database scripts](#connect-the-host) and set `knowledgeGraph: true` in the server configuration for the worker and reader only after the organisation approves processing and cost. The default is off. Supply a model with `graph` support. Gemini, OpenAI and the Claude answer adapter expose it. The host must approve `index` and `extract` for this library and enforce its spending limit. Each attempt uses one extraction request per passage and, for up to eight candidates together, at most one verification request. Three attempts can use up to six requests per passage. There is no extra embedding cost to process existing indexed text.
+
+The worker prioritises pending PDFs, then claims one passage at a time. A hold on `extract` pauses new claims. The worker rechecks policy, permitted text and the live source version before sending text or saving a result. A successful check emits `graph_checked` even if the passage has no relationships. Investigate `index_error` and passages where `graph_checked_at IS NULL` and `graph_attempts = 3`. The five-minute lease lets a worker reclaim interrupted work. An idle worker can still have deferred or exhausted work.
+
+**Server lookup.** Use the assignment's current request and a record code from the approved source.
+
+```ts
+const edges = await brain.relationships(request, { kind: "project", id: projectCode });
+const decision = edges.find(edge =>
+  edge.predicate === "applies_to" && edge.subject.kind === "decision"
+)?.subject;
+if (decision?.id) {
+  const related = await brain.relationships(request, { kind: "decision", id: decision.id });
+  // Inspect each related edge's evidence before using it.
+}
+```
+
+- Supply a kind (`person`, `project`, `decision` or `procedure`) and either an ID or an exact label. Each call follows one step in either direction and considers up to 60 candidate passages. Repeat with a returned ID for the next step. A label without a [record code](#record-relationships) identifies a mention within one passage only. Equal names alone cannot identify the same person.
+- The server checks the actor and every recipient before combining evidence and again before returning results. A missing or inaccessible relationship returns an empty list. Each edge includes `subject`, `predicate`, `object` and `evidence`. Each piece of evidence carries the original passage, title, URL, page, version and partial-extraction flag. Do not reuse the result for another audience.
+- In `ask`, an explicit record code or a question containing an endpoint label can give the supporting passage an additional RRF vote. The answering model receives permitted source passages. It never receives a generated relationship as evidence. Replacing, deleting or disconnecting a source removes its associated edges. Disabling the feature stops its use while leaving data attached to the indexed source.
+
+See the [graph tests](test/graph.test.ts) and [live checkpoint](../../TEAM.md#typed-knowledge-graph). Directory identity matching, cross-library links, conflict resolution and live accuracy are open.
 
 ### Verification latency and failures
 

@@ -23,6 +23,7 @@ import {
   validateVectors,
 } from "./ranking.ts";
 import { extractPages } from "./pdf.ts";
+import { indexGraph, findRelationships, type EntityLookup, type Relationship } from "./graph.ts";
 import { ExpiredCursor } from "./sharepoint.ts";
 import type { Library, Link, Models, Policy, Request, Scope } from "./types.ts";
 
@@ -38,6 +39,7 @@ export { claudeAnswers } from "./claude.ts";
 export { openAI } from "./openai.ts";
 export type { Database } from "./db.ts";
 export type * from "./types.ts";
+export type { EntityLookup, Relationship, GraphModel } from "./graph.ts";
 
 export type Abstention =
   | "unavailable"
@@ -56,6 +58,8 @@ type Configuration = {
   // The host must approve the cost of an additional call per stage. Both default to off.
   retryGeneration?: boolean;
   retryVerification?: boolean;
+  // Enable only after the organisation approves background extraction and its cost.
+  knowledgeGraph?: boolean;
   db: Database;
   library: Library;
   models: Models;
@@ -104,10 +108,13 @@ export function companyBrain({
   onAbstention,
   retryGeneration,
   retryVerification,
+  knowledgeGraph,
 }: Configuration) {
   const scope = { tenant: library.tenant, drive: library.drive };
   if (!scope.tenant || !scope.drive) throw new Error("Invalid Company Brain configuration");
   const space = embeddingSpace(models);
+  const graph = knowledgeGraph === true ? models.graph : undefined;
+  if (knowledgeGraph === true && !graph) throw new Error("Relationship model unavailable");
 
   function withhold(reason: Abstention) {
     onAbstention?.(reason);
@@ -208,7 +215,18 @@ export function companyBrain({
       [source.generation],
     );
     const file = rows[0];
-    if (!file) return "idle" as const;
+    if (!file) {
+      // Pausing extraction (e.g. a budget hold) must not exhaust pending work.
+      if (!graph || (await authorize(scope, "extract")) !== true) return "idle" as const;
+      return indexGraph(db, source.generation, graph, async (hit) => {
+        await guard("index");
+        await guard("extract");
+        return (
+          (await permittedText(hit.passage, "page")) &&
+          (await library.isCurrent({ item: hit.item, etag: hit.etag }))
+        );
+      });
+    }
     const bytes = await library.download(file);
     if (!bytes) {
       await db.query("DELETE FROM brain_files WHERE revision=$1", [file.revision]);
@@ -356,7 +374,7 @@ export function companyBrain({
     if (!(await stillConnected("generate"))) return withhold("evidence_changed");
     const vectors = await models.embed([question], "query");
     validateVectors(vectors, models.dimensions, 1);
-    const { lists, recordIds } = await rank(db, source.generation, question, vectors[0]!);
+    const { lists, recordIds } = await rank(db, source.generation, question, vectors[0]!, !!graph);
     const allowed = await visible(lists.flat(), context);
     const ranked = reciprocalRankFusion(
       lists.map((list) => list.filter((row) => allowed.has(row.revision)).map(key)),
@@ -463,6 +481,29 @@ export function companyBrain({
     return answer(request, question);
   }
 
+  async function relationships(request: Request, lookup: EntityLookup): Promise<Relationship[]> {
+    const context = bindRequest(request);
+    const find = structuredClone(lookup);
+    await context.check("read");
+    if (!graph) return [];
+    const source = await current(db, scope, space);
+    if (!source) return [];
+    if (!find || typeof find !== "object") throw new Error("Invalid graph lookup");
+    const value = "id" in find ? find.id : find.label;
+    if (typeof value !== "string" || value.length > 160 || !(await permittedText(value, "question")))
+      return [];
+    const { rows, resolve } = await findRelationships(db, source.generation, find);
+    const permitted = await visible(rows, context);
+    const selected = rows.filter((row) => permitted.has(row.revision)).map(key);
+    if (!selected.length) return [];
+    const hits: Hit[] = [];
+    for (const p of await loadPassages(db, source.generation, selected)) {
+      if (await permittedText(p.passage, "page")) hits.push(p);
+    }
+    if (!hits.length) return [];
+    return resolve(hits, () => recheckLinks(hits, context, source.generation));
+  }
+
   async function askAssignment(memory: AssignmentMemory, ref: AssignmentRef) {
     const turn = await memory.begin(scope, ref);
     try {
@@ -500,5 +541,5 @@ export function companyBrain({
     );
   }
 
-  return { connect, disconnect, syncPage, indexNext, ask, askAssignment, assignmentCitations };
+  return { connect, disconnect, syncPage, indexNext, ask, askAssignment, assignmentCitations, relationships };
 }

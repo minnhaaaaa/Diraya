@@ -16,7 +16,8 @@ The [Company Brain package](packages/company-brain/README.md) is the first imple
 | Persistence | PostgreSQL for assignment state, revisions, pending work and receipts | [Private assignments and question recovery](packages/company-brain/README.md#private-assignment-memory) implemented. Managed hosting, wider steps and action receipts remain proposed. |
 | Orchestration | Worker resumes persisted steps and calls typed connector operations | Proposed |
 | Hosting | Azure Container Apps and managed secret storage, evaluating UAE deployment first | Proposed, region unconfirmed |
-| Retrieval | PostgreSQL full-text search and pgvector cosine search combined with RRF | Exact record lookup and [one-hop traversal](packages/company-brain/README.md#record-relationships) use a PostgreSQL GIN index within one approved library. Wider entity resolution remains planned. |
+| Retrieval | PostgreSQL full-text search and pgvector cosine search combined with RRF | Exact record lookup and [one-hop traversal](packages/company-brain/README.md#record-relationships) use a PostgreSQL GIN index within one approved library. |
+| [Knowledge graph](packages/company-brain/README.md#knowledge-graph) | PostgreSQL relationships tied to PDF passages, extracted and checked with the organisation’s approved model | Optional. Typed IDs link records within one library. Readers need current access to each supporting page. Cross-library identity resolution and conflict handling remain open. |
 
 Choose the minimum infrastructure that passes the [release checks](plan.md#release-evidence). Keep policies, evidence references, procedures and assignment history portable. Verify hosting, backups, logs, OCR and model processing locations separately.
 

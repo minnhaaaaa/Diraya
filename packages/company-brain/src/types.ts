@@ -9,7 +9,7 @@ export type Request = Readonly<{
 }>;
 export type Policy = (
   scope: Scope,
-  action: "connect" | "sync" | "index" | "read" | "generate" | "disconnect",
+  action: "connect" | "sync" | "index" | "extract" | "read" | "generate" | "disconnect",
   request?: Request,
 ) => Promise<boolean>;
 
@@ -29,6 +29,8 @@ export interface Library extends Scope {
 export type Evidence = { id: number; text: string };
 export type Claim = { statement: string; evidence: number; quote: string };
 export interface Models {
+  // Optional structured extraction uses this organisation's answer provider.
+  graph?: import("./graph.ts").GraphModel;
   // Stable embedding model + revision, never the provider credential.
   space: string;
   dimensions: number;

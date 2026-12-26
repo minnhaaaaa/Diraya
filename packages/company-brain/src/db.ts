@@ -153,7 +153,7 @@ export async function recordMatches(db: SQL, generation: string, vector: number[
   return rows;
 }
 
-export async function rank(db: SQL, generation: string, question: string, vector: number[]) {
+export async function rank(db: SQL, generation: string, question: string, vector: number[], graph = false) {
   const words = [...new Set(keywords(question))].slice(0, 64);
   // Apply an explicit record filter to both rankings before LIMIT. A missing
   // or inaccessible record must not silently fall back to a similar number.
@@ -164,7 +164,7 @@ export async function rank(db: SQL, generation: string, question: string, vector
   const base = `SELECT f.item, f.etag, f.revision, c.ordinal
       FROM brain_files f JOIN brain_chunks c ON c.revision=f.revision
       WHERE f.generation=$1 AND ($3::text[] IS NULL OR brain_record_ids(c.passage) && $3)`;
-  const [lexical, semantic] = await Promise.all([
+  const [lexical, semantic, relationships] = await Promise.all([
     // Inverse document frequency keeps common terms from dominating a specific one.
     words.length
       ? db.query<Candidate>(
@@ -193,8 +193,23 @@ export async function rank(db: SQL, generation: string, question: string, vector
       ORDER BY c.embedding <=> $2::vector, f.item, c.ordinal LIMIT 60`,
       [generation, JSON.stringify(vector), filter],
     ),
+    // A verified relationship can vote for its source passage. No extracted
+    // assertion, name or relationship is sent to the answering model.
+    graph
+      ? db.query<Candidate>(
+          `SELECT f.item,f.etag,c.revision,c.ordinal
+       FROM brain_files f JOIN brain_chunks c USING(revision)
+       WHERE f.generation=$1 AND EXISTS (
+         SELECT 1 FROM brain_relationships r WHERE r.revision=c.revision AND r.ordinal=c.ordinal
+         AND (r.subject_id=ANY($3::text[]) OR r.object_id=ANY($3::text[])
+           OR ($3 IS NULL AND (strpos(lower($4),lower(r.subject_label))>0
+                           OR strpos(lower($4),lower(r.object_label))>0))))
+       ORDER BY c.embedding <=> $2::vector, f.item,c.ordinal LIMIT 60`,
+          [generation, JSON.stringify(vector), filter, question],
+        )
+      : { rows: [] },
   ]);
-  return { lists: [lexical.rows, semantic.rows], recordIds: ids };
+  return { lists: [lexical.rows, semantic.rows, relationships.rows], recordIds: ids };
 }
 
 // Resolve saved chunk keys without reading page text before delegated access checks.

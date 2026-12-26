@@ -1,5 +1,6 @@
 import type { Models } from "./types.ts";
 import { answerLanguage, readableText } from "./ranking.ts";
+import { graphModel, type GraphModel } from "./graph.ts";
 
 // Only transient transport failures can be retried. A refusal or negative verdict is final.
 export class GenerationUnavailable extends Error {}
@@ -22,18 +23,19 @@ function locator(text: string) {
     .trim();
 }
 
-type Structured = (
+export type Structured = (
   prompt: string,
   input: object,
   name: string,
   schema: object,
-) => Promise<{ evidence?: unknown; answer?: unknown; verdicts?: unknown } | null>;
+) => Promise<{ evidence?: unknown; answer?: unknown; verdicts?: unknown; relationships?: unknown } | null>;
 
 export function groundedAnswers(
   structured: Structured,
   { fixedLengthArrays = true } = {},
-): Pick<Models, "generate" | "verify"> {
+): Pick<Models, "generate" | "verify"> & { graph: GraphModel } {
   return {
+    graph: graphModel(structured),
     async generate(question, passages) {
       if (!passages.length) return [];
       const language = answerLanguage(question);

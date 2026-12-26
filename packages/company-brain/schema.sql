@@ -59,6 +59,32 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
 $$;
 CREATE INDEX IF NOT EXISTS brain_record_mentions ON brain_chunks USING gin (brain_record_ids(passage));
 
+-- Graph work is independent of PDF indexing. Old chunks enter this queue
+-- automatically when the organisation enables extraction for the library.
+ALTER TABLE brain_chunks ADD COLUMN IF NOT EXISTS graph_checked_at timestamptz;
+ALTER TABLE brain_chunks ADD COLUMN IF NOT EXISTS graph_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE brain_chunks ADD COLUMN IF NOT EXISTS graph_retry_at timestamptz NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS brain_graph_pending ON brain_chunks (graph_retry_at,revision,ordinal)
+  WHERE graph_checked_at IS NULL AND graph_attempts<3;
+
+-- Each edge has a source passage. Node IDs are local to a kind and a
+-- library generation. An endpoint without an ID is a passage-local mention.
+CREATE TABLE IF NOT EXISTS brain_relationships (
+  revision uuid NOT NULL,
+  ordinal integer NOT NULL,
+  subject_kind text NOT NULL,
+  subject_label text NOT NULL,
+  subject_id text,
+  predicate text NOT NULL,
+  object_kind text NOT NULL,
+  object_label text NOT NULL,
+  object_id text,
+  PRIMARY KEY (revision,ordinal,subject_kind,subject_label,predicate,object_kind,object_label),
+  FOREIGN KEY (revision,ordinal) REFERENCES brain_chunks(revision,ordinal) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS brain_graph_outgoing ON brain_relationships (subject_kind,subject_id);
+CREATE INDEX IF NOT EXISTS brain_graph_incoming ON brain_relationships (object_kind,object_id);
+
 -- The most recent revision is the active selection. An empty selection records
 -- a disconnect and keeps a previous worker from re-enabling a removed drive.
 CREATE TABLE IF NOT EXISTS brain_source_changes (

@@ -122,6 +122,16 @@ Chromium checks used the React panel with the server API, an isolated database a
 
 **Next joint check** — Select two authorised PDFs with a shared record code and different reader permissions. Compare private and shared Teams replies in English and Arabic. Verify the supporting page, originating reference and both versions against SharePoint. Remove access to each end in turn and repeat after restart. Replace the original reference and confirm the old path disappears. Check actual model inputs and delivery without retaining restricted text. Live acceptance remains open.
 
+### Typed knowledge graph
+
+**26 December 2026 · Partial evidence for checks 02, 04, 05, 06, 07, 08, 09, 10 and 11.** The locked install, TypeScript check and all 106 offline tests passed. The [graph tests](packages/company-brain/test/graph.test.ts) used controlled model and permission responses. No live AI requests or customer documents were used.
+
+- Starting with a project, two lookups found a related decision, the person who made it and the implementing procedure. Each result retained its source page and version. Arabic names without stable IDs stayed separate. A matching record code in a different organisation or library revealed nothing.
+- Changing the audience, withdrawing access and replacing or deleting a page removed the affected evidence. The tests inspected the passages reaching the answer model. A spending hold preserved pending work. A malformed verification response published nothing and a later attempt recovered.
+- A separate PostgreSQL 18.7 instance with pgvector 0.8.1 indexed eight test PDFs on the previous schema. After applying both updated scripts twice, 12 concurrent workers processed the eight passages once each with no new embeddings. One relationship retained all eight citations across a database and Node restart. Revoking one reader's access to one PDF left seven citations. Disconnecting the library removed all stored relationships.
+
+**Next joint check** — With the organisation's approved model and budget, identify a real project, decision and procedure in the same permitted library. Compare each returned link and citation to SharePoint. Ask in English and Arabic in Teams, add a colleague who lacks access to one record and verify that private information stays out of the shared response. Revise the procedure, revoke access and repeat after restart. Record accuracy, update delay, cost and evidence of delivery. Live acceptance remains open.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.
