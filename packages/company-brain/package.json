@@ -9,7 +9,8 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --test --test-isolation=none test/*.test.ts",
-    "test:provider": "node --test --test-isolation=none test/provider.live.ts"
+    "test:provider": "node test/provider.live.ts openai",
+    "test:gemini": "node --env-file-if-exists=.env.test.local test/provider.live.ts gemini"
   },
   "exports": "./src/index.ts",
   "dependencies": {

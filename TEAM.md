@@ -44,6 +44,46 @@ Both paths use the [tool result contract](architecture.md#how-an-assignment-earn
 - **Minha** — Verify a real library sync, citation quality, scanned Arabic PDFs, permission changes and retrieval latency with the approved organisation model. Review false abstentions separately from retrieval misses.
 - **Teammate** — Supply the verified tenant, assignment and audience, scoped Graph grants, content policy and approved model connection. Run the joint acceptance checks below on a hosted build.
 
+**24 December 2026 · Gemini API evaluation.** This covers parts of checks 02, 05, 06, 07 and 10. The [public test](packages/company-brain/test/provider-cases.ts) runs separately from customer acceptance.
+
+- The live Gemini Developer API run used `gemini-embedding-2` and `gemini-3.1-flash-lite`. Two in-memory PDFs contained eight pages of public implementation facts. Poppler extracted English and tagged Arabic text. A controlled library supplied the files. No customer record, private reference PDF or Microsoft tenant was involved.
+- The first two answers cited the correct English page in English and Arabic. Verification of the third answer timed out. The continuation batched the four outstanding question embeddings and completed the initial evaluation within 20 total requests. Both questions with missing evidence were withheld. Three of four answerable questions passed. The English answer based on Arabic text cited the right passage at rank 3. The Arabic answer lost the meaning of “every reader” even though the supporting Arabic page ranked first. The model verifier missed that omission.
+- The prompt and verifier now require the answer to preserve who is covered. A separate language check flags an apparent loss of universal scope in direct questions about people when the source is one sentence. The [regression test](packages/company-brain/test/ranking.test.ts) covers both languages. The provider test allows 90 seconds per Gemini request. The server keeps its 60-second timeout.
+- The focused live run (`pnpm test:gemini --access`) used eight further requests. English preserved “every reader” and cited page 3. Its phrase “validity of every reader” needs clearer wording. The Arabic response reached verification, which timed out after 90 seconds. No answer was released. The Arabic fix still needs live confirmation. The ranking and missing-evidence questions were not repeated after the prompt change.
+- Type checking and 37 offline tests passed, including both full and focused tests with controlled responses, quota failure, withheld drafts on verifier timeout, citations, revoked access and isolation. A Gemini comparison on the original four reference-PDF questions, scanned Arabic, multi-sentence policies and a hosted Teams and SharePoint walkthrough still need approved evaluation. These small public cases do not measure production accuracy.
+
+### Arabic verification retest
+
+**24 December 2026 · Company Brain, checks 02, 05, 06, 07 and 09.** The approved Gemini free-tier project handled 18 requests across diagnostics and the live Arabic test. Only public implementation facts were used.
+
+- An isolated Arabic verification sent the entire request in 182 ms and timed out before response headers at 60 seconds. Changing the verdict format alone also timed out. Reducing the output budget to 128 tokens produced a valid check in 785 ms on the same input, but another request still stalled. We observed HTTP 503 responses. The exact reason for the upstream delays is unknown.
+- [The verifier](packages/company-brain/README.md#verification-latency-and-failures) now uses a 10-second deadline and can retry once after a new permission check when the host permits it. The previous 90-second test override is gone.
+- **All three live Arabic cases passed** with `gemini-3.1-flash-lite` and `gemini-embedding-2`. Both supporting passages ranked first. The mixed-language RRF question returned 60 with English page 2. Verification received a 503 after 279 ms and succeeded on the authorised retry with headers in 687 ms. The Arabic source question preserved “كل قارئ” and cited page 3. Its verifier returned headers in 564 ms. The question about a founding date was withheld. A separate negative control rejected an Arabic claim that one reader’s access would suffice.
+- The 11-request test took 78.25 seconds, including 46.09 seconds of intentional test pacing. One answer generation took 19.79 seconds to return headers. These are individual observations. A broader latency and wording review remains open.
+- Type checking and 44 offline tests passed, including partial response timeouts, retry limits, refusal, changes to source version, budget, screening and reader access. A separate local OCR check on a two-page public fixture recovered the exact Arabic access sentence from a rasterised page, ranked it first, cited page 2 and withheld the shared answer after one reader lost access. The standalone heading was missing. Models and library access were controlled for this OCR check.
+- The original reference PDF, customer deployment, real scans and the joint Teams and SharePoint walkthrough still need separate evaluation. Keep the live release boxes open.
+
+### Original four-question retest
+
+**24 December 2026 · Company Brain, checks 02, 05, 06, 07 and 09.** All four original questions produced verified answers on Gemini 3.1 Flash-Lite with Gemini Embedding 2. Each citation matched the expected PDF page and revision. Both Arabic answers explained the mechanism in Arabic. This small evaluation covers one technical guide and a controlled library. Live tenant acceptance remains open.
+
+The isolated run extracted 33 passages from the original 12-page PDF. It indexed 32 technical passages after excluding group notes and editorial instructions. Keyword search, pgvector and RRF supplied the permitted shortlist. The document, raw answers, vectors and credentials stay outside the repository. Earlier runs used different models and 22 or 33 passages. The results do not isolate the effect of the model or the prompt.
+
+| Question | Cited page | Generation | Verification |
+|---|---:|---:|---|
+| Earlier system states, English | 9 | 1.206 s | 1.234 s |
+| Hybrid retrieval, English | 10 | 4.722 s | 10-second timeout, then 2.567 s |
+| Historical reconstruction, Arabic | 9 | 2.845 s | HTTP 503 after 1.061 s, then 9.704 s |
+| Semantic search, Arabic | 8 | 1.006 s | 0.898 s |
+
+- Median generation time was 2.03 seconds with no generation retries. These figures measure API request and body time. The user also waits for retrieval, policy checks, verification and any recovery.
+- In a separate comparison on the same public Arabic question and six passages, the old generator took 42.34 seconds and the revised one took 1.13 seconds. One pair cannot distinguish service variability from prompt or output changes. The reference run used 15 requests and the comparison used two.
+- The [generation and verification controls](packages/company-brain/README.md#verification-latency-and-failures) have separate retry permissions. Type checking and 48 offline tests passed. Claude was checked with controlled responses only.
+
+### Claude answer checks
+
+**24 December 2026 · Company Brain, partial evidence for checks 02 and 05.** The Anthropic model list confirmed access to Claude Haiku 5.5 with structured outputs. The [adapter tests](packages/company-brain/test/claude.test.ts) check the generation and verification budgets, evidence matching, verdict counts, refusals and quota errors. The Haiku 5.5 requests disable adaptive thinking. Type checking and all 49 offline tests passed. This check sent no source content and measured no answer latency.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.

@@ -4,7 +4,7 @@
 
 Diraya is a bilingual company agent designed for UAE teams. The company adds Diraya to Microsoft Teams once. Every eligible employee gets a private chat where they can ask for help with any task in English, Arabic or both.
 
-> **In development** · The first [Company Brain package](packages/company-brain/README.md) includes SharePoint PDF indexing, hybrid retrieval, reciprocal rank fusion and cited answers. The Teams application and hosted integrations are still pending.
+> **In development** · The first [Company Brain package](packages/company-brain/README.md) includes SharePoint PDF indexing, hybrid retrieval, reciprocal rank fusion and cited answers through Gemini or OpenAI. A Claude answer adapter is covered by offline tests. See the [test record](TEAM.md#company-brain-build-record) for verification status. The Teams application and hosted integrations are still pending.
 
 [Product plan](plan.md) · [Architecture](architecture.md) · [Technology choices](tech_stack.md) · [Team checkpoints](TEAM.md) · [Contributor guide](agents.md)
 

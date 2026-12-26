@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { GenerationUnavailable, VerificationUnavailable } from "./answers.ts";
 import { applyDelta, current, key, loadPassages, rank, savePassages } from "./db.ts";
 import type { Candidate, Database, FileRow } from "./db.ts";
 import {
@@ -15,6 +17,8 @@ import type { Library, Link, Models, Policy, Request, Scope } from "./types.ts";
 export { postgres } from "./db.ts";
 export { runWorker } from "./worker.ts";
 export { sharePoint } from "./sharepoint.ts";
+export { gemini } from "./gemini.ts";
+export { claudeAnswers } from "./claude.ts";
 export { openAI } from "./openai.ts";
 export type { Database } from "./db.ts";
 export type * from "./types.ts";
@@ -33,6 +37,9 @@ export type Abstention =
 type Configuration = {
   // Server-only counters. Never disclose a reason, question or source to the caller.
   onAbstention?: (reason: Abstention) => void;
+  // The host must approve the cost of an additional call per stage. Both default to off.
+  retryGeneration?: boolean;
+  retryVerification?: boolean;
   db: Database;
   library: Library;
   models: Models;
@@ -54,7 +61,16 @@ export type Answer =
 const insufficient = { status: "insufficient_evidence" } as const;
 
 // Construct server-side from one organisation's approved library and model configuration.
-export function companyBrain({ db, library, models, authorize, allowText, onAbstention }: Configuration) {
+export function companyBrain({
+  db,
+  library,
+  models,
+  authorize,
+  allowText,
+  onAbstention,
+  retryGeneration,
+  retryVerification,
+}: Configuration) {
   const scope = { tenant: library.tenant, drive: library.drive };
   if (
     !scope.tenant ||
@@ -214,6 +230,7 @@ export function companyBrain({ db, library, models, authorize, allowText, onAbst
     await guard("read", request);
     const source = await current(db, scope, space);
     if (!source || !(await permittedText(question, "question"))) return withhold("unavailable");
+    const originalQuestion = question;
     question = readableText(question);
     await guard("generate", request);
     const vectors = await models.embed([question], "query");
@@ -237,11 +254,35 @@ export function companyBrain({ db, library, models, authorize, allowText, onAbst
       return (await loadPassages(db, source.generation, ids)).length === ids.length;
     };
     if (!(await stillVisible())) return withhold("evidence_changed");
-    await guard("generate", request);
-    const claims = await models.generate(
-      question,
-      passages.map((p, i) => ({ id: i + 1, text: p.passage })),
+    // Repeat only the interrupted stage. A delay can invalidate both the evidence
+    // and the authority to send it, even if the first call was authorised.
+    async function runModel<T>(operation: () => Promise<T>, retryOn: (new () => Error) | undefined) {
+      await guard("generate", request);
+      try {
+        return { value: await operation() };
+      } catch (error) {
+        if (!retryOn || !(error instanceof retryOn)) throw error;
+      }
+      await delay(1000);
+      if (!(await stillVisible())) return { blocked: "evidence_changed" } as const;
+      if (!(await permittedText(originalQuestion, "question"))) return { blocked: "unavailable" } as const;
+      for (const p of passages) {
+        if (!(await permittedText(p.passage, "page"))) return { blocked: "unavailable" } as const;
+      }
+      await guard("generate", request);
+      return { value: await operation() };
+    }
+
+    const draft = await runModel(
+      () =>
+        models.generate(
+          question,
+          passages.map((p, i) => ({ id: i + 1, text: p.passage })),
+        ),
+      retryGeneration === true ? GenerationUnavailable : undefined,
     );
+    if (draft.blocked) return withhold(draft.blocked);
+    const claims = draft.value;
     if (!Array.isArray(claims) || claims.length > 8) return withhold("invalid_claim");
     if (!claims.length) return withhold("no_answer");
 
@@ -274,11 +315,16 @@ export function companyBrain({ db, library, models, authorize, allowText, onAbst
         },
       });
     }
-    await guard("generate", request);
-    const checks = await models.verify(
-      question,
-      claims.map(({ statement, quote }) => ({ statement, quote })),
+    const review = await runModel(
+      () =>
+        models.verify(
+          question,
+          claims.map(({ statement, quote }) => ({ statement, quote })),
+        ),
+      retryVerification === true ? VerificationUnavailable : undefined,
     );
+    if (review.blocked) return withhold(review.blocked);
+    const checks = review.value;
     // Dropping just a disputed qualifier can invert the meaning of an answer.
     if (!Array.isArray(checks) || checks.length !== cited.length || !checks.every((value) => value === true))
       return withhold("unsupported");

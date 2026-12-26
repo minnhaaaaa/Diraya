@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { companyBrain, type Library, type Models, type Request } from "../src/index.ts";
+import { GenerationUnavailable, VerificationUnavailable } from "../src/answers.ts";
 import { ExpiredCursor } from "../src/sharepoint.ts";
 import { terms } from "../src/ranking.ts";
 import { pdf } from "./pdf.ts";
@@ -222,6 +223,149 @@ test("hybrid retrieval across real PostgreSQL, pgvector and PDF extraction", asy
       revoked = false;
     },
   );
+  await t.test(
+    "a timeout with default settings never discloses the draft or retries the provider",
+    async () => {
+      let attempts = 0;
+      const subject = companyBrain({
+        ...options,
+        models: {
+          ...models,
+          async verify() {
+            attempts++;
+            throw new DOMException("Verification timed out", "TimeoutError");
+          },
+        },
+      });
+      await assert.rejects(subject.ask(user, "Alpha?"), { name: "TimeoutError" });
+      assert.equal(attempts, 1);
+    },
+  );
+
+  await t.test(
+    "a transient verifier failure gets only one authorised retry with fresh access and budget",
+    async () => {
+      let attempts = 0;
+      let grants = 0;
+      let inspections = 0;
+      const subject = companyBrain({
+        ...options,
+        retryVerification: true,
+        library: {
+          ...library,
+          async inspect(file, reader) {
+            if (attempts) inspections++;
+            return library.inspect(file, reader);
+          },
+        },
+        authorize: async (_, action) => {
+          if (action === "generate") grants++;
+          return true;
+        },
+        models: {
+          ...models,
+          async verify() {
+            if (++attempts === 1) throw new VerificationUnavailable();
+            assert.ok(inspections > 0);
+            assert.equal(grants, 4);
+            return [true];
+          },
+        },
+      });
+      assert.equal((await subject.ask(group, "Alpha?")).status, "answered");
+      assert.equal(attempts, 2);
+    },
+  );
+
+  await t.test("refuse a second provider call after access changes or an explicit rejection", async () => {
+    for (const failure of ["off", "denied", "revoked", "revised", "screened", "budget", "repeated"]) {
+      let attempts = 0;
+      const subject = companyBrain({
+        ...options,
+        retryVerification: failure !== "off",
+        library: {
+          ...library,
+          async inspect(file, reader) {
+            if (attempts && failure === "revoked" && reader === "b") return null;
+            if (attempts && failure === "revised")
+              return library.inspect({ ...file, etag: "changed" }, reader);
+            return library.inspect(file, reader);
+          },
+        },
+        allowText: async (_, __, kind) => !(attempts && failure === "screened" && kind === "page"),
+        authorize: async (_, action) => !(attempts && failure === "budget" && action === "generate"),
+        models: {
+          ...models,
+          async verify() {
+            attempts++;
+            if (failure === "denied") return [false];
+            throw new VerificationUnavailable();
+          },
+        },
+      });
+      const result = subject.ask(group, "Alpha?");
+      if (failure === "off" || failure === "repeated") await assert.rejects(result, VerificationUnavailable);
+      else if (failure === "budget") await assert.rejects(result, /Access denied/);
+      else assert.deepEqual(await result, noAnswer);
+      assert.equal(attempts, failure === "repeated" ? 2 : 1);
+    }
+  });
+
+  await t.test(
+    "recover one interrupted draft without repeating retrieval or accepting a stale answer",
+    async () => {
+      for (const mode of ["allowed", "off", "access", "blocked", "repeat", "refusal"]) {
+        let drafts = 0,
+          queries = 0,
+          reviews = 0,
+          grants = 0;
+        const subject = companyBrain({
+          ...options,
+          retryGeneration: mode !== "off",
+          retryVerification: true,
+          authorize: async (_, action) => {
+            if (action === "generate") grants++;
+            return true;
+          },
+          library: {
+            ...library,
+            async inspect(file, reader) {
+              if (drafts && mode === "access" && reader === "b") return null;
+              return library.inspect(file, reader);
+            },
+          },
+          allowText: async (_, __, kind) => !(mode === "blocked" && drafts && kind === "question"),
+          models: {
+            ...models,
+            async embed(input, kind) {
+              queries++;
+              return models.embed(input, kind);
+            },
+            async generate(q, passages) {
+              drafts++;
+              if (mode === "refusal") return [];
+              if (drafts === 1 || mode === "repeat") throw new GenerationUnavailable();
+              return models.generate(q, passages);
+            },
+            async verify(q, claims) {
+              reviews++;
+              return models.verify(q, claims);
+            },
+          },
+        });
+        const result = subject.ask(group, "Alpha?");
+        if (mode === "off" || mode === "repeat") await assert.rejects(result, GenerationUnavailable);
+        else if (mode === "allowed") {
+          assert.equal((await result).status, "answered");
+          assert.equal(grants, 4);
+        } else assert.deepEqual(await result, noAnswer);
+        assert.equal(queries, 1);
+        assert.equal(reviews, mode === "allowed" ? 1 : 0);
+        assert.equal(drafts, ["allowed", "repeat"].includes(mode) ? 2 : 1);
+      }
+    },
+  );
+
   await t.test("isolate identical drive and item IDs across organisations and embedding spaces", async () => {
     const other = companyBrain({ ...options, library: { ...library, tenant: "second" } });
     await other.connect();

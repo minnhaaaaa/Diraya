@@ -126,12 +126,28 @@ function script(text: string) {
   if (latin) return "English";
 }
 
+const arabicOpeners = new Set(terms("ما ماذا كيف لماذا متى أين كم هل اشرح"));
+
+// A short question can contain a longer product name or a quoted phrase in the other script.
+function questionLanguage(question: string) {
+  const first = terms(question)[0] ?? "";
+  if (arabicOpeners.has(first)) return "Arabic";
+  if (/^(?:what|how|why|when|where|who|which|explain)$/u.test(first)) return "English";
+  return script(question);
+}
+
 export function answerLanguage(question: string) {
-  return script(question) ?? "English";
+  return questionLanguage(question) ?? "English";
+}
+
+function universal(text: string) {
+  return terms(text).some((term) =>
+    /^(?:each|every|everyone|everybody|all|[وفبلك]?(?:كل|جميع|كافة|الجميع))$/u.test(term),
+  );
 }
 
 export function answerProblem(question: string, statement: string, quote: string) {
-  const expected = script(question);
+  const expected = questionLanguage(question);
   if (expected && script(statement) !== expected && /\p{L}/u.test(statement)) return "wrong_language";
   // Catch corrupted translations while allowing standalone product names, acronyms and identifiers.
   if (expected === "Arabic") {
@@ -143,4 +159,13 @@ export function answerProblem(question: string, statement: string, quote: string
   }
   if (/[?؟]\s*$/u.test(statement) || terms(question).join(" ") === terms(statement).join(" "))
     return "question_echo";
+
+  // A generic singular can silently narrow a rule. Restrict this check to direct
+  // questions about people and one sentence so an unrelated rule cannot veto an answer.
+  const who =
+    /\bwho(?:m|se)?\b/iu.test(question) ||
+    readableText(question)
+      .split(/[،,:؟]/u)
+      .some((part) => terms(part)[0] === "من");
+  if (who && !/[.!?؟]\s+\S/u.test(quote) && universal(quote) && !universal(statement)) return "unsupported";
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   keywords,
   answerLanguage,
+  answerProblem,
   readableText,
   chunkPages,
   contextOrder,
@@ -71,6 +72,41 @@ test("Arabic PDF presentation forms and mixed-language questions", () => {
   assert.deepEqual(keywords("وَالْمُسْتَنَدَات"), ["والمستندات", "مستندات"]);
   assert.equal(answerLanguage("ما هو RRF في ٢٠٢٦؟"), "Arabic");
   assert.equal(answerLanguage("How does البحث work?"), "English");
+  const mixed = "ما هو Microsoft Teams Copilot؟";
+  assert.equal(answerLanguage(mixed), "Arabic");
+  assert.equal(answerLanguage("متى يبدأ Microsoft Teams Town Hall؟"), "Arabic");
+  assert.equal(answerProblem(mixed, "هذه إجابة بالعربية.", "source"), undefined);
+  assert.equal(answerProblem(mixed, "This is an English answer.", "source"), "wrong_language");
+  assert.equal(answerLanguage("Explain «دليل الوصول إلى المستندات»"), "English");
+});
+
+test("a verified answer must preserve explicit scope across languages", () => {
+  const question = "قبل مشاركة الإجابة، مَن يجب أن تتأكد دراية من قدرته على فتح الملف؟";
+  const quote = "تتحقق دراية من صلاحية كل قارئ لفتح الملف قبل مشاركة الإجابة.";
+  const incomplete =
+    "تقوم دراية بالتأكد من أن القارئ لديه الصلاحية اللازمة لفتح الملف والاطلاع عليه قبل أن تشارك معه أي إجابة.";
+  assert.equal(answerProblem(question, incomplete, quote), "unsupported");
+  assert.equal(answerProblem(question, "تتحقق دراية من صلاحية جميع القراء.", quote), undefined);
+  assert.equal(
+    answerProblem("Whose access is checked?", "The reader's access is checked.", quote),
+    "unsupported",
+  );
+  assert.equal(
+    answerProblem("Whose access is checked?", "Each reader's access is checked.", quote),
+    undefined,
+  );
+  assert.equal(
+    answerProblem("من يراجع الطلب؟", "يراجعه الموظف.", "Every employee reviews the request."),
+    "unsupported",
+  );
+  assert.equal(
+    answerProblem("Who reviews it?", "The author.", "The author reviews it. Every file is versioned."),
+    undefined,
+  );
+  assert.equal(
+    answerProblem("When is the review?", "On Monday.", "Every reviewer meets on Monday."),
+    undefined,
+  );
 });
 
 test("reject missing, invalid, zero and wrong-dimension embeddings", () => {

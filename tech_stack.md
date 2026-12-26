@@ -4,7 +4,7 @@
 
 ## Decision register
 
-The [Company Brain package](packages/company-brain/README.md) is the first implementation. Live integrations, hosting and customer credentials remain unprovisioned.
+The [Company Brain package](packages/company-brain/README.md) is the first implementation. It includes Gemini and OpenAI adapters plus Claude answer generation and verification. Claude needs a separately approved embedding service. See the [test record](TEAM.md#company-brain-build-record) for verification status. Hosting, production identity and customer connections remain open.
 
 | Area | Direction | Status |
 |---|---|---|
