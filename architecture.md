@@ -159,11 +159,19 @@ A company administrator must allow background monitoring and outbound calls. Onc
 5. Allow authorised people to pause, resume, correct, approve, reject, take over, hand off or cancel. Pause only conflicting work. A human takeover stops competing automated actions. When a participant leaves, suspend steps that depended on their authority.
 6. On a material change, create a plan revision, cancel affected pending work, invalidate stale approvals and retain still-valid results. Close temporary workers after verification.
 
+### Current evidence workers
+
+The [read-only runner](packages/company-brain/README.md#dynamic-agent-orchestration) asks the organisation’s planner for a short dependency graph. A private assignment supplies its screened brief. An active group supplies a single eligible work item and its decision, or the shared goal if no work exists. The host supplies the available operations and limits. The server validates the graph before running any step.
+
+Search workers can run concurrently. A reviewer can examine only the authorised source passages cited by its prerequisites. Each model call requires current permission and an atomic reservation against the plan’s allowance. A blocked dependency holds its reviewers while unrelated work can proceed. The host checks delivery to the original audience.
+
+PostgreSQL binds a run to the organisation, assignment revision, group version, selected item, initiating actor and policy. A lease excludes simultaneous retries. Each step saves its own result so recovery can reopen confirmed evidence independently. Changing a brief or group version invalidates the run. A fresh invocation plans from current instructions. Automatic replanning across versions and external actions remain open.
+
 ## Persistent records
 
 The [first implementation](packages/company-brain/README.md#private-assignment-memory) covers private assignment intake, revision history and recovery. PostgreSQL binds each assignment to its organisation, employee and personal chat. A unique opening activity prevents duplicate intake. An edit advances the assignment revision and writes the new instructions together in one transaction. An older worker loses authority to finish when the revision changes.
 
-The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Group state and passage approvals use separate tables under the same assignment. Approvals for external actions, automated execution of dependent steps and destination receipts remain planned.
+The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Group state and passage approvals use separate tables under the same assignment. The runner stores its questions, dependencies, timing, status, request count and source references under the same retention boundary. Approvals for external actions and destination receipts remain planned.
 
 | Record | Minimum information under retention policy |
 |---|---|

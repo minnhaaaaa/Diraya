@@ -178,7 +178,7 @@ Apply [assignments.sql](assignments.sql) after [schema.sql](schema.sql), includi
 | `{ kind: "decide", item, text }` | Record a decision and reopen the item for work. The organisation selects who may decide. |
 | `{ kind: "redirect", text }` | Replace the group goal and reopen all work except outstanding disputes. Private assignment memory stays unchanged. |
 
-Updates stay in assignment storage. Never add private messages, copied source text or unapproved details to a title, note, goal or decision. Bind source-dependent work to the published finding. Access loss hides the item and descendants from the summary, controls, counts and history. Withdrawing the finding or disconnecting its source removes that branch. A changed audience, destination or private revision clears the previous group projection on confirmation. No update enters retrieval or model context.
+Updates stay in assignment storage. Never add private messages, copied source text or unapproved details to a title, note, goal or decision. Bind source-dependent work to the published finding. Access loss hides the item and descendants from the summary, controls, counts and history. Withdrawing the finding or disconnecting its source removes that branch. A changed audience, destination or private revision clears the previous group projection on confirmation. Updates never enter the Company Brain index. An explicit [orchestration request](#dynamic-agent-orchestration) can use the selected visible title and decision.
 
 Each commit advances the group version, stops answers based on the previous version and expires unconfirmed passage previews. During a pause, corrections, decisions and goal changes leave the pause in place. Only the current state and the five latest visible changes appear in the [card](src/cards.ts). The counts reflect participant reports. They do not establish that an external operation succeeded.
 
@@ -193,6 +193,41 @@ if ("work" in result) {
 ```
 
 The [card actions](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/cards-actions) return a fresh group view on refresh and after each successful work edit. For a chat command, use `session.change` followed by `session.summary(ref.id)`. The authenticated host supplies the message binding and checks delivery. If the view cannot be refreshed after a write, recover from the current summary or retry the identical activity. Never replay a stale correction against a newer version automatically. See the [progress tests](test/progress.test.ts) and [live checkpoint](../../TEAM.md#shared-progress-and-corrections).
+
+## Dynamic agent orchestration
+
+The [planner](src/planning.ts) can propose one search, independent searches or a review of earlier results. The [runner](src/orchestration.ts) can read evidence only. A request to send mail, change a record or use another unavailable operation leaves that step and its dependents blocked. Independent searches can still return useful evidence.
+
+Apply [schema.sql](schema.sql) then [assignments.sql](assignments.sql) on the same database, including upgrades. Supply the organisation’s approved model with `plan` and a server-side `orchestration(scope, request)` callback. Omit either to leave orchestration disabled. The Gemini, OpenAI and Claude adapters support planning. Claude still requires a separately approved embedder.
+
+The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests per plan, including planning, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
+
+```ts
+const brain = companyBrain({ ...approvedConfiguration, orchestration: currentLimits });
+const cards = collaborationCards(locale, verifiedLabels, organisationTimeZone);
+
+// In the authenticated personal chat, start a brief without a saved question.
+const task = await memory.start(openingActivityId, brief, expiresAt);
+const report = await brain.orchestrate(memory, task);
+const personalAttachment = cards.evidence(report);
+```
+
+The private planner receives the screened objective, constraints and completion check. Use [askAssignment](#private-assignment-memory) for a saved single question. The private policy must authorise `read`, `answer` and `orchestrate`.
+
+```ts
+// In a separate authenticated group activity, build the session for that group.
+const group = brain.collaborate(verifiedGroupOptions);
+const sharedReport = await group.orchestrate(currentRef, item.id);
+const sharedAttachment = cards.evidence(sharedReport);
+```
+
+The group policy must authorise `read`, `ask` and `orchestrate`. Select a visible, unblocked item in state `open` or `working`. Only its title and any decision enter the planner’s brief. Omit the item ID to plan from the shared goal only when the group has no work items. Both planners also receive the tool list and step limit. Private history, other items and source passages stay out of the planning request.
+
+1. The server validates the proposed questions and rejects duplicate steps, cycles, forward references and oversized plans. Independent searches use the existing permission-filtered retrieval. Reviews use only freshly authorised citations from their declared inputs. A generated answer never becomes another worker’s source.
+2. Call the same method with the same authorised actor, scope, reference and policy to resume interrupted work. A five-minute database lease excludes competing attempts. Each model reservation renews it. The database stores the plan, timing, status, request count and evidence references. On replay, successful steps reopen the original pages without regenerating prose. A changed assignment or group version stops stale work. Reload the current state and request a new plan explicitly.
+3. Inspect `report.mode` (`direct` or `delegated`), `status` (`verified`, `partial` or `blocked`), `calls` and `steps`. Verification covers the proposed questions only. The English or Arabic attachment leaves participant reports and completion unchanged. Recheck the original chat, version, recipients and permissions before delivery. Verify the resulting message in Teams separately.
+
+See the [runner tests](test/orchestration.test.ts) and [live checkpoint](../../TEAM.md#dynamic-agent-orchestration).
 
 ## Retrieval and answers
 

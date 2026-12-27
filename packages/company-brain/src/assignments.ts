@@ -18,7 +18,7 @@ export type AssignmentChange =
   | { kind: "continue" }
   | ({ kind: "ask" } & Question);
 
-type Access = "start" | "read" | "change" | "answer" | "remove";
+type Access = "start" | "read" | "change" | "answer" | "remove" | "orchestrate";
 type Settings = {
   db: Database;
   chat: PrivateChat;
@@ -369,5 +369,35 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     };
   }
 
-  return { start, resume, fromActivity, change, remove, begin, references };
+  async function orchestration(scope: Scope, { id, revision }: AssignmentRef) {
+    if (scope.tenant !== tenant) throw new Error(unavailable);
+    const state = await resume(id);
+    // A saved single question already has its own claim and recovery path.
+    if (state.revision !== revision || state.waitingFor || state.sourceWithdrawn || state.question)
+      throw new Error(unavailable);
+    const { objective, constraints, completionCheck, purpose } = state;
+    const request: Request = Object.freeze({
+      actor,
+      audience: Object.freeze([actor]),
+      assignment: id,
+      assignmentRevision: revision,
+      purpose,
+    });
+    async function check() {
+      await guard("orchestrate", id);
+      await guard("answer", id);
+      await confirm(id, revision);
+    }
+    await check();
+    return {
+      request,
+      brief: { objective, constraints, completionCheck },
+      groupVersion: "0",
+      subject: "",
+      check,
+      checkAudience: check,
+      allowed: (value: string) => allowText(identity, value),
+    };
+  }
+  return { start, resume, fromActivity, change, remove, begin, references, orchestration };
 }

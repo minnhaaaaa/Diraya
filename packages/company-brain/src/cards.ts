@@ -1,6 +1,7 @@
 import type { collaboration } from "./collaboration.ts";
 import type { WorkChange } from "./progress.ts";
 import type { Citation } from "./index.ts";
+import type { RunReport } from "./orchestration.ts";
 import { readableText } from "./ranking.ts";
 
 type Session = ReturnType<typeof collaboration>;
@@ -299,7 +300,50 @@ export function collaborationCards(
       forms.goal,
     );
   }
-  return { invitation, contribution, summary };
+  // This attachment has no submit action. Showing an evidence report can
+  // neither spend the organisation's budget nor mark a work item done.
+  function evidence(report: RunReport) {
+    const labels = {
+      pending: local("Pending", "قيد الانتظار"),
+      verified: local("Evidence verified", "تم التحقق من الدليل"),
+      unavailable: local("Capability unavailable", "الإمكانية غير متاحة"),
+      conflict: local("Sources disagree. A decision is needed.", "تختلف المصادر. يلزم اتخاذ قرار."),
+      insufficient_evidence: local("Insufficient evidence", "الأدلة غير كافية"),
+      waiting: local("Waiting for evidence", "بانتظار الدليل"),
+      budget: local("Model allowance reached", "تم بلوغ حد استخدام النموذج"),
+      interrupted: local(
+        "Interrupted. Check access before retrying.",
+        "توقف التنفيذ. تحقق من الصلاحية قبل إعادة المحاولة.",
+      ),
+      evidence_changed: local("Evidence needs a new check", "تحتاج الأدلة إلى مراجعة جديدة"),
+    };
+    const total = report.steps.length,
+      count = report.steps.filter((s) => s.status === "verified").length;
+    const body = [
+      line(
+        local(
+          `Evidence verified for ${count} of ${total} questions`,
+          `تم التحقق من الأدلة لـ ${count} من أصل ${total} أسئلة`,
+        ),
+        true,
+      ),
+    ];
+    for (const [i, step] of report.steps.entries()) {
+      body.push(line(`${i + 1}. ${step.question}`, true), line(labels[step.status]));
+      if (step.status !== "verified") continue;
+      for (const claim of step.claims ?? []) body.push(line(claim.statement));
+      for (const page of step.citations) {
+        if (!step.claims?.length) body.push(line(page.quote));
+        body.push(source(page));
+        if (page.via) body.push(source(page.via.source));
+      }
+    }
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
+    };
+  }
+  return { invitation, contribution, summary, evidence };
 }
 
 // The activity ID and session are supplied by the authenticated host.

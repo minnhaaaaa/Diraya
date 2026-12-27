@@ -148,3 +148,23 @@ CREATE TABLE IF NOT EXISTS assignment_work (
   CHECK (depends_on <> id),
   CHECK (state NOT IN ('blocked','disputed') OR note IS NOT NULL)
 );
+
+-- One executor per assignment, audience version and work item. Store
+-- screened questions and opaque evidence keys, never generated answers.
+CREATE TABLE IF NOT EXISTS assignment_runs (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  revision bigint NOT NULL,
+  group_version bigint NOT NULL CHECK(group_version >= 0),
+  subject text NOT NULL,
+  actor text NOT NULL,
+  policy_revision text NOT NULL,
+  signature text NOT NULL,
+  steps jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(steps) = 'array'),
+  calls integer NOT NULL DEFAULT 0 CHECK (calls >= 0),
+  attempt uuid,
+  lease_until timestamptz,
+  PRIMARY KEY (tenant,assignment,revision,group_version,subject,policy_revision),
+  FOREIGN KEY (tenant,assignment,revision) REFERENCES assignment_revisions ON DELETE CASCADE,
+  CHECK ((attempt IS NULL) = (lease_until IS NULL))
+);

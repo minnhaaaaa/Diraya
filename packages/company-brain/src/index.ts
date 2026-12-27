@@ -39,6 +39,10 @@ import type { Library, Link, Models, Policy, Request } from "./types.ts";
 import { permittedText as screen, sourceReader, type ContentPolicy, type ReadView } from "./reading.ts";
 import { comparePlan, type AuthorityLookup } from "./conflicts.ts";
 import { linkPeople, type Directory } from "./directory.ts";
+import { orchestrator } from "./orchestration.ts";
+import type { OrchestrationPolicy } from "./planning.ts";
+export type { OrchestrationPolicy, Planner, Limits as OrchestrationLimits, Capability } from "./planning.ts";
+export type { RunReport } from "./orchestration.ts";
 
 export { entraDirectory } from "./directory.ts";
 export type { Directory, DirectoryPerson } from "./directory.ts";
@@ -71,6 +75,7 @@ export type Abstention =
   | "unsupported";
 
 type Configuration = {
+  orchestration?: OrchestrationPolicy;
   // Server-only counters. Never disclose a reason, question or source to the caller.
   onAbstention?: (reason: Abstention) => void;
   // The host must approve the cost of an additional call per stage. Both default to off.
@@ -125,6 +130,7 @@ const relatedLimit = 2;
 
 // Construct server-side from one organisation's approved library and model configuration.
 export function companyBrain({
+  orchestration,
   db,
   library,
   models,
@@ -323,9 +329,10 @@ export function companyBrain({
     let ids: string[], recordIds: string[];
     let queryVector: number[] | undefined;
     if (focus) {
-      ids = [focus.passage];
+      ids = [...focus.keys()];
       const matches = await savedCandidates(db, generations, ids);
-      if (!matches.length || !(await view.visible(matches)).has(matches[0]!.revision))
+      const visible = await view.visible(matches);
+      if (!ids.length || matches.length !== ids.length || matches.some((file) => !visible.has(file.revision)))
         return withhold("evidence_changed");
       recordIds = (await db.query<{ ids: string[] }>("SELECT brain_record_ids($1) AS ids", [question]))
         .rows[0]!.ids;
@@ -487,7 +494,10 @@ export function companyBrain({
         : {}),
       claims: cited.map(({ statement, quote, passage }) => ({
         statement,
-        citation: { ...(focus?.citation ?? citation(passage, links, origins.get(key(passage)))), quote },
+        citation: {
+          ...(focus?.get(key(passage)) ?? citation(passage, links, origins.get(key(passage)))),
+          quote,
+        },
       })),
     };
   }
@@ -571,8 +581,20 @@ export function companyBrain({
     }));
   }
 
+  const execute = orchestrator(
+    db,
+    scope,
+    { answer, reopen },
+    models.plan,
+    orchestration,
+    (text) => permittedText(text, "question"),
+    guard,
+  );
   const collaborate = (options: CollaborationOptions) =>
-    collaboration(db, scope.tenant, { answer, reopen }, options);
+    collaboration(db, scope.tenant, { answer, reopen, orchestrate: execute }, options);
+  async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef) {
+    return execute(await memory.orchestration(scope, ref));
+  }
   return {
     connect,
     disconnect,
@@ -583,5 +605,6 @@ export function companyBrain({
     assignmentCitations,
     relationships,
     collaborate,
+    orchestrate,
   };
 }

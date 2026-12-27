@@ -2,6 +2,7 @@ import type { Models } from "./types.ts";
 import { answerLanguage, readableText } from "./ranking.ts";
 import { graphModel, type GraphModel } from "./graph.ts";
 import { compareEvidence, type Comparison } from "./conflicts.ts";
+import { planner, type Planner } from "./planning.ts";
 
 // Only transient transport failures can be retried. A refusal or negative verdict is final.
 export class GenerationUnavailable extends Error {}
@@ -29,13 +30,20 @@ export type Structured = (
   input: object,
   name: string,
   schema: object,
-) => Promise<{ evidence?: unknown; answer?: unknown; verdicts?: unknown; relationships?: unknown } | null>;
+) => Promise<{
+  evidence?: unknown;
+  answer?: unknown;
+  verdicts?: unknown;
+  relationships?: unknown;
+  steps?: unknown;
+} | null>;
 
 export function groundedAnswers(
   structured: Structured,
   { fixedLengthArrays = true } = {},
-): Pick<Models, "generate" | "verify"> & { graph: GraphModel; compare: Comparison } {
+): Pick<Models, "generate" | "verify"> & { graph: GraphModel; compare: Comparison; plan: Planner } {
   return {
+    plan: planner(structured),
     compare: compareEvidence(structured),
     graph: graphModel(structured),
     async generate(question, passages) {

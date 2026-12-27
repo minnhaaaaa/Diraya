@@ -14,7 +14,7 @@ The [Company Brain package](packages/company-brain/README.md) is the first imple
 | PDF processing | Page-level text extraction and Arabic and English OCR | Poppler and Tesseract for text and scanned pages in the first worker |
 | Runtime | TypeScript on Node.js 24 | Company Brain package and background worker |
 | Persistence | PostgreSQL for assignment state, revisions, group membership, findings, work dependencies and activity | [Private recovery](packages/company-brain/README.md#private-assignment-memory) and [shared recovery](TEAM.md#shared-progress-and-corrections) tested. Managed hosting, automated steps and action receipts remain proposed. |
-| Orchestration | Worker resumes persisted steps and calls typed connector operations | Proposed |
+| Orchestration | Organisation-selected planner, TypeScript search and review workers, PostgreSQL checkpoints | [Read-only orchestration](packages/company-brain/README.md#dynamic-agent-orchestration) tested offline and across database restart. Live provider evaluation and external actions pending. |
 | Hosting | Azure Container Apps and managed secret storage, evaluating UAE deployment first | Proposed, region unconfirmed |
 | Retrieval | PostgreSQL full-text search and pgvector cosine search combined with RRF | Exact record lookup and [one-hop traversal](packages/company-brain/README.md#record-relationships) use a PostgreSQL GIN index across linked, approved libraries. |
 | [Knowledge graph](packages/company-brain/README.md#knowledge-graph) | PostgreSQL relationships tied to current PDF passages | Typed IDs can link records across approved libraries in one organisation. Every reader must retain access. |

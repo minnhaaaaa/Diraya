@@ -163,6 +163,15 @@ Chromium checks used the React panel with the server API, an isolated database a
 
 **Next joint check** — Use the hosted Teams app with two authorised work identities. Update one existing group card after each change and verify delivery from both accounts. Correct a prerequisite after marking two steps done, keep an independent item intact, flag a conflict and confirm only the designated person can resolve it. Compare each view after retry, handoff, source revocation and restart. Record arrival times, the message ID and any disclosure or duplicate. Live acceptance remains open.
 
+### Dynamic agent orchestration
+
+**27 December 2026 · Partial evidence for checks 02, 03, 04, 05, 06, 07, 08 and 09.** The [read-only runner](packages/company-brain/README.md#dynamic-agent-orchestration) passed the frozen install, type check and all 152 offline tests, including 12 in the [orchestration test file](packages/company-brain/test/orchestration.test.ts). The first type check rejected a test helper that required a newer JavaScript target. Replacing it with a standard Promise fixed the failure. Both focused and full reruns passed. Identity, policy, source access and provider responses were controlled. The three adapter checks exercised outgoing request payloads without sending live requests.
+
+- A direct question consumed four simulated requests including planning. Two concurrent searches and one dependent review consumed nine. The review received only the two verified passages. Revoking access withheld the affected evidence. A four-request allowance held across competing workers and restart. Other checks covered duplicate attempts, unsupported operations, private and shared corrections, a changed policy and English and Arabic result cards.
+- On an isolated PostgreSQL 18.7 instance, applying the assignment migration twice preserved an existing assignment. Two independent connections competed and one planner ran. One branch succeeded and the other was deliberately interrupted. After restarting PostgreSQL and Node, only the interrupted branch and its review ran. Replaying the result made zero further model calls. Deleting the assignment also removed its run.
+
+**Next joint check** — Minha tests a simple objective and a new multi-part objective against approved PDFs with the organisation’s provider. The teammate verifies the two identities, delivery and receipts in Teams. Compare both employees’ citations with the original pages, inspect which searches overlap and confirm the review waits for its inputs. Correct an instruction mid-run, remove access to one source and retry after a restart. Record actual usage, timing, blocked steps and delivery separately. Live acceptance remains open.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.

@@ -13,6 +13,7 @@ import {
   type WorkChange,
 } from "./progress.ts";
 import type { Request } from "./types.ts";
+import type { Orchestrate } from "./orchestration.ts";
 
 type Chat = PrivateChat & { kind: "personal" | "group" };
 export type Roster = (
@@ -34,7 +35,7 @@ type Access = SharedRef &
   Audience &
   Readonly<{
     chat: Chat;
-    action: "invite" | "read" | "ask" | "propose" | SharedChange["kind"];
+    action: "invite" | "read" | "ask" | "propose" | "orchestrate" | SharedChange["kind"];
     lead: string;
     target?: string;
     report?: "working" | "blocked" | "done";
@@ -56,10 +57,11 @@ export type EvidenceKeys = {
 export type AnswerReceipt = EvidenceKeys & {
   check: () => Promise<void>;
   checkAudience?: () => Promise<void>;
-  focus?: { passage: string; citation: Passage };
+  focus?: Map<string, Passage>;
 };
-type Passage = Citation & { quote: string };
-type Reader = {
+export type Passage = Citation & { quote: string };
+export type Reader = {
+  orchestrate?: Orchestrate;
   answer: (request: Request, question: string, receipt: AnswerReceipt) => Promise<Answer>;
   reopen: (
     request: Request,
@@ -295,7 +297,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     const a = access(group, action, target, report);
     const check = async () => {
       await guard(a);
-      if (action === "propose") await guard(access(group, "ask"));
+      if (action === "propose" || action === "orchestrate") await guard(access(group, "ask"));
       const current = await db.query(
         `SELECT 1 FROM ${currentGroup} WHERE a.tenant=$1 AND a.id=$2
         AND a.revision=$3 AND g.version=$4 AND ${live}`,
@@ -370,7 +372,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       if (!finding) return;
       const citation = await disclose(s, finding);
       requireAccess(citation && fingerprint(citation) === finding.fingerprint);
-      return { passage: finding.passage, citation };
+      return new Map([[finding.passage, citation]]);
     }
     const receipt: AnswerReceipt = {
       evidence: [],
@@ -609,5 +611,37 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     });
   }
 
-  return { preview, confirm, summary, ask, previewFinding, change };
+  async function orchestrate(ref: SharedRef, item?: string) {
+    requireAccess(kind === "group" && reader.orchestrate);
+    if (item !== undefined) valid(item);
+    const s = await session(ref.id, "orchestrate", refOf(ref), item);
+    requireAccess(s.group.status === "active");
+    async function brief() {
+      await s.checkAudience();
+      if (item === undefined) {
+        // The general goal cannot bypass an outstanding decision or dependency.
+        const { rows } = await db.query(
+          "SELECT 1 FROM assignment_work WHERE tenant=$1 AND assignment=$2 LIMIT 1",
+          [tenant, s.group.id],
+        );
+        requireAccess(!rows.length);
+        return { objective: s.group.objective, constraints: [] };
+      }
+      const work = (await sharedWork(s)).items.get(item);
+      requireAccess(work && !work.waiting && (work.state === "open" || work.state === "working"));
+      return { objective: work.title, constraints: work.decision ? [work.decision] : [] };
+    }
+    return reader.orchestrate({
+      request: s.request(true),
+      brief: await brief(),
+      groupVersion: s.group.version,
+      subject: item ?? "",
+      check: s.check,
+      checkAudience: async () => {
+        await brief();
+      },
+      allowed: (value) => screened(s.a, value),
+    });
+  }
+  return { preview, confirm, summary, ask, previewFinding, change, orchestrate };
 }
