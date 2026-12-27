@@ -227,6 +227,8 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
           await tx.query(
             `UPDATE assignment_revisions r SET checked_at=prior.checked_at, evidence=prior.evidence,
                evidence_origins=prior.evidence_origins,
+               evidence_drives=prior.evidence_drives,
+               evidence_preferred=prior.evidence_preferred,
                source_withdrawn=prior.source_withdrawn
              FROM assignment_revisions prior
              WHERE r.tenant=$1 AND r.assignment=$2 AND r.revision=$3
@@ -309,15 +311,33 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       const found = await db.query(`SELECT 1 ${latest} WHERE ${match} ${leased}`, values);
       if (!found.rows.length) throw new Error(unavailable);
     }
-    async function finish(keys: string[], origins: Record<string, string> = {}) {
+    async function finish(keys: string[], origins: Record<string, string> = {}, preferred: string[] = []) {
       await guard("read", id);
       await guard("answer", id);
-      const saved = await db.query(
-        `UPDATE assignment_revisions r SET checked_at=clock_timestamp(),evidence=$7,evidence_origins=$8,
-          attempt=NULL,lease_until=NULL
+      const saved = await db.transaction(async (tx) => {
+        // Serialise the final dependency check with the admin's removal preview/commit.
+        await sourceLock(tx, tenant, true);
+        const ids = [...new Set([...keys, ...Object.values(origins), ...preferred])];
+        const drives = new Set<string>();
+        if (ids.length) {
+          const { rows } = await tx.query<{ drive: string }>(
+            `
+            SELECT s.drive FROM brain_sources s JOIN brain_files f USING(generation)
+            JOIN brain_chunks c USING(revision)
+            WHERE s.tenant=$1 AND (c.revision::text||':'||c.ordinal::text)=ANY($2::text[])
+            FOR SHARE OF f`,
+            [tenant, ids],
+          );
+          if (rows.length !== ids.length) throw new Error(unavailable);
+          for (const row of rows) drives.add(row.drive);
+        }
+        return tx.query(
+          `UPDATE assignment_revisions r SET checked_at=clock_timestamp(),evidence=$7,evidence_origins=$8,evidence_drives=$9,
+          evidence_preferred=$10,attempt=NULL,lease_until=NULL
           FROM assignments a WHERE ${match} ${leased} RETURNING r.revision`,
-        [...values, keys, JSON.stringify(origins)],
-      );
+          [...values, keys, JSON.stringify(origins), [...drives], preferred],
+        );
+      });
       if (!saved.rows.length) throw new Error(unavailable);
       await confirm(id, revision);
     }
@@ -342,13 +362,24 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
 
   async function references(scope: Scope, { id, revision }: AssignmentRef) {
     const turn = await question(scope, { id, revision });
-    const result = await db.query<{ evidence: string[]; origins: Record<string, string> }>(
-      `SELECT r.evidence, r.evidence_origins AS origins ${latest} WHERE ${match} AND r.checked_at IS NOT NULL`,
+    const result = await db.query<{
+      evidence: string[];
+      origins: Record<string, string>;
+      preferred: string[];
+    }>(
+      `SELECT r.evidence, r.evidence_origins AS origins,r.evidence_preferred AS preferred ${latest} WHERE ${match} AND r.checked_at IS NOT NULL`,
       [...owner, id, revision],
     );
     if (!result.rows[0]) throw new Error(unavailable);
-    const { evidence: keys, origins } = result.rows[0];
-    return { request: turn.request, keys, origins, check: () => confirm(id, revision) };
+    const { evidence: keys, origins, preferred } = result.rows[0];
+    return {
+      request: turn.request,
+      question: turn.question,
+      keys,
+      origins,
+      preferred,
+      check: () => confirm(id, revision),
+    };
   }
 
   return { start, resume, fromActivity, change, remove, begin, references };

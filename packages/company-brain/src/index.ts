@@ -15,6 +15,7 @@ import {
 import type { AssignmentMemory, AssignmentRef } from "./assignments.ts";
 import type { Candidate, Database, FileRow, Hit } from "./db.ts";
 import {
+  answerLanguage,
   answerProblem,
   contextOrder,
   chunkPages,
@@ -25,7 +26,14 @@ import {
 import { extractPages } from "./pdf.ts";
 import { indexGraph, findRelationships, type EntityLookup, type Relationship } from "./graph.ts";
 import { ExpiredCursor } from "./sharepoint.ts";
-import type { Library, Link, Models, Policy, Request, Scope } from "./types.ts";
+import type { Library, Link, Models, Policy, Request } from "./types.ts";
+import { permittedText as screen, sourceReader, type ContentPolicy, type ReadView } from "./reading.ts";
+import { comparePlan, type AuthorityLookup } from "./conflicts.ts";
+import { linkPeople, type Directory } from "./directory.ts";
+
+export { entraDirectory } from "./directory.ts";
+export type { Directory, DirectoryPerson } from "./directory.ts";
+export type { Authority, AuthorityLookup, Comparison } from "./conflicts.ts";
 
 export { postgres } from "./db.ts";
 export { sourceManagement, sourceNames, selectedResources } from "./sources.ts";
@@ -50,6 +58,7 @@ export type Abstention =
   | "invalid_citation"
   | "wrong_language"
   | "question_echo"
+  | "comparison_unavailable"
   | "unsupported";
 
 type Configuration = {
@@ -62,10 +71,15 @@ type Configuration = {
   knowledgeGraph?: boolean;
   db: Database;
   library: Library;
+  // Explicitly linked libraries share a tenant and the same record code namespace.
+  linkedLibraries?: readonly Library[];
+  directory?: Directory;
+  // Linking libraries also enables comparison. A single library can opt in.
+  conflictResolution?: { authority?: AuthorityLookup };
   models: Models;
   authorize: Policy;
   // The host applies its content policy before indexing or sending text off-platform.
-  allowText: (scope: Scope, text: string, kind: "question" | "page") => Promise<boolean>;
+  allowText: ContentPolicy;
 };
 
 type Page = Link & { page: number; version: string; partial: boolean };
@@ -86,8 +100,10 @@ function citation(hit: Hit, links: Map<string, Link>, origin?: Hit): Citation {
 
 export type Answer =
   | { status: "insufficient_evidence" }
+  | { status: "conflict"; message: string; citations: Array<Citation & { quote: string }> }
   | {
       status: "answered";
+      resolution?: { reason: "authoritative_source"; preferred: Citation[] };
       claims: Array<{
         statement: string;
         citation: Citation & { quote: string };
@@ -109,10 +125,24 @@ export function companyBrain({
   retryGeneration,
   retryVerification,
   knowledgeGraph,
+  linkedLibraries = [],
+  conflictResolution,
+  directory,
 }: Configuration) {
   const scope = { tenant: library.tenant, drive: library.drive };
   if (!scope.tenant || !scope.drive) throw new Error("Invalid Company Brain configuration");
   const space = embeddingSpace(models);
+  const open = sourceReader(
+    db,
+    space,
+    library,
+    linkedLibraries,
+    authorize,
+    allowText,
+    conflictResolution?.authority,
+  );
+  if (directory && directory.tenant !== scope.tenant) throw new Error("Invalid directory scope");
+  const compare = linkedLibraries.length > 0 || conflictResolution !== undefined;
   const graph = knowledgeGraph === true ? models.graph : undefined;
   if (knowledgeGraph === true && !graph) throw new Error("Relationship model unavailable");
 
@@ -121,11 +151,7 @@ export function companyBrain({
     return insufficient;
   }
 
-  async function permittedText(text: string, kind: "question" | "page") {
-    if ((await allowText(scope, text, kind)) !== true) return false;
-    const readable = readableText(text);
-    return readable === text || (await allowText(scope, readable, kind)) === true;
-  }
+  const permittedText = (text: string, kind: "page" | "question") => screen(allowText, scope, text, kind);
 
   async function guard(action: Parameters<Policy>[1], request?: Request) {
     if ((await authorize(scope, action, request)) !== true) throw new Error("Access denied");
@@ -257,87 +283,17 @@ export function companyBrain({
     );
   }
 
-  function bindRequest(input: Request, confirm?: () => Promise<void>) {
-    if (!Array.isArray(input?.audience)) throw new Error("Invalid question context");
-    const { actor, assignment, assignmentRevision, purpose } = input;
-    const audience: readonly string[] = Object.freeze([...input.audience]);
-    if (
-      [actor, assignment, assignmentRevision, purpose, ...audience].some(
-        (value) => typeof value !== "string" || !value.trim(),
-      )
-    )
-      throw new Error("Invalid question context");
-
-    // A host may reuse its participant list. Never silently shrink or expand an in-flight request.
-    const request = Object.freeze({ actor, assignment, assignmentRevision, purpose, audience });
-    function assertUnchanged() {
-      if (
-        input.actor !== actor ||
-        input.assignment !== assignment ||
-        input.assignmentRevision !== assignmentRevision ||
-        input.purpose !== purpose ||
-        !Array.isArray(input.audience) ||
-        input.audience.length !== audience.length ||
-        audience.some((reader, i) => input.audience[i] !== reader)
-      )
-        throw new Error("Access denied");
-    }
-    async function check(action: "read" | "generate") {
-      assertUnchanged();
-      await guard(action, request);
-      if (confirm) await confirm();
-      assertUnchanged();
-    }
-    return { readers: new Set([actor, ...audience]), check };
-  }
-
-  async function visible(files: Candidate[], { readers, check }: ReturnType<typeof bindRequest>) {
-    const permitted = new Map<string, Link>();
-    const unique = [...new Map(files.map((file) => [file.revision, file])).values()];
-    for (let start = 0; start < unique.length; start += 5) {
-      await check("read");
-      await Promise.all(
-        unique.slice(start, start + 5).map(async (file) => {
-          let link: Link | null = null;
-          for (const reader of readers) {
-            const current = await library.inspect(file, reader);
-            if (!current || (link && (link.title !== current.title || link.url !== current.url))) return;
-            link = { title: current.title, url: current.url };
-          }
-          if (link) permitted.set(file.revision, link);
-        }),
-      );
-    }
-    return permitted;
-  }
-
-  async function recheckLinks(passages: Hit[], context: ReturnType<typeof bindRequest>, generation: string) {
-    const links = await visible(passages, context);
-    if (passages.some((p) => !links.has(p.revision))) return null;
-    for (const p of passages) if (!(await permittedText(p.passage, "page"))) return null;
-    await context.check("read");
-    const current = await savedCandidates(db, generation, passages.map(key));
-    return current.length === passages.length ? links : null;
-  }
-
   // A mention can find a supporting page, never establish a claim. Follow
   // one hop from the best permitted passage and keep the six-passage budget.
-  async function expand(
-    generation: string,
-    vector: number[],
-    direct: Hit[],
-    context: ReturnType<typeof bindRequest>,
-  ) {
+  async function expand(view: ReadView, vector: number[], direct: Hit[]) {
     const origin = direct[0]!;
-    const candidates = await recordMatches(db, generation, vector, origin);
-    const allowed = await visible(candidates, context);
-    const ids = candidates
-      .filter((row) => allowed.has(row.revision))
-      .map(key)
-      .slice(0, relatedLimit);
+    const candidates = await recordMatches(db, view.generations, vector, origin);
+    const allowed = await view.visible(candidates);
+    const ids = candidates.filter((row) => allowed.has(row.revision)).map(key);
     const related: Hit[] = [];
-    for (const match of ids.length ? await loadPassages(db, generation, ids) : []) {
-      if (await permittedText(match.passage, "page")) related.push(match);
+    for (const match of ids.length ? await loadPassages(db, view.generations, ids) : []) {
+      if ((await view.permitted(match)) && (await view.active(match))) related.push(match);
+      if (related.length === relatedLimit) break;
     }
     const combined = [...direct];
     combined.splice(passageLimit - relatedLimit, 0, ...related);
@@ -352,50 +308,82 @@ export function companyBrain({
       check: () => Promise<void>;
       evidence: string[];
       origins: Record<string, string>;
+      preferred: string[];
     },
   ): Promise<Answer> {
     if (typeof question !== "string" || !question.trim() || question.length > 2000)
       throw new Error("Invalid question context");
-    const context = bindRequest(request, saved?.check);
-    const { check } = context;
-    await check("read");
-    const source = await current(db, scope, space);
-    // A missing connection can be restored. Leave a queued question pending.
-    if (!source && saved) throw new Error("Source disconnected");
-    if (!source || !(await permittedText(question, "question"))) return withhold("unavailable");
+    const view = await open(request, question, saved?.check);
+    if (!view && saved) throw new Error("Source disconnected");
+    if (!view || !(await permittedText(question, "question"))) return withhold("unavailable");
     const originalQuestion = question;
     question = readableText(question);
-    // Consent and membership checks can take time. A reconnect at the same drive
-    // must not authorise a previous generation's evidence, even on a retry.
-    const stillConnected = async (action: "read" | "generate") => {
-      await check(action);
-      return (await current(db, scope, space))?.generation === source.generation;
-    };
+    const { generations, check, connected: stillConnected } = view;
     if (!(await stillConnected("generate"))) return withhold("evidence_changed");
     const vectors = await models.embed([question], "query");
     validateVectors(vectors, models.dimensions, 1);
-    const { lists, recordIds } = await rank(db, source.generation, question, vectors[0]!, !!graph);
-    const allowed = await visible(lists.flat(), context);
+    const { lists, recordIds } = await rank(db, generations, question, vectors[0]!, !!graph);
+    const allowed = await view.visible(lists.flat());
     const ranked = reciprocalRankFusion(
       lists.map((list) => list.filter((row) => allowed.has(row.revision)).map(key)),
+      // On a tie preserve the incoming order (keyword match first).
+      // Random revision UUIDs must never decide which reference we follow.
+      60,
+      "input",
     );
     if (!ranked.length) return withhold("no_permitted_evidence");
 
     const ids = ranked.slice(0, passageLimit).map((r) => r.id);
-    const direct = await loadPassages(db, source.generation, ids);
-    if (direct.length !== ids.length) return withhold("evidence_changed");
-    for (const p of direct) {
-      if (!(await permittedText(p.passage, "page"))) return withhold("unavailable");
+    const initial = await loadPassages(db, generations, ids);
+    if (initial.length !== ids.length) return withhold("evidence_changed");
+    const direct: Hit[] = [];
+    for (const p of initial) {
+      if (!(await view.permitted(p))) return withhold("unavailable");
+      if (await view.active(p)) direct.push(p);
     }
+    if (!direct.length) return withhold("no_permitted_evidence");
     if (recordIds.some((id) => !direct.some((p) => p.recordIds.includes(id))))
       return withhold("no_permitted_evidence");
     // An explicit ID in the question needs no document to act as a bridge.
     const { hits, origins } =
       recordIds.length || !direct[0]!.recordIds.length
         ? { hits: direct, origins: new Map<string, Hit>() }
-        : await expand(source.generation, vectors[0]!, direct, context);
-    const passages = contextOrder(hits);
-    const currentLinks = () => recheckLinks(passages, context, source.generation);
+        : await expand(view, vectors[0]!, direct);
+    const evidence = contextOrder(hits);
+    let passages = evidence;
+    let preferred: Hit[] = [];
+    const currentLinks = () => view.recheck(evidence);
+    if (compare) {
+      const plan = comparePlan(evidence, view.governs);
+      let verdicts: unknown = [];
+      if (plan.pairs.length) {
+        if (!models.compare) return withhold("comparison_unavailable");
+        await check("generate");
+        if (!(await stillConnected("compare")) || !(await currentLinks()))
+          return withhold("evidence_changed");
+        verdicts = await models.compare(question, plan.sources, structuredClone(plan.pairs));
+      }
+      const resolution = plan.resolve(verdicts);
+      if (!resolution) return withhold("comparison_unavailable");
+      if (resolution.disputed.length) {
+        const links = await currentLinks();
+        if (!links) return withhold("evidence_changed");
+        return {
+          status: "conflict",
+          message:
+            answerLanguage(question) === "Arabic"
+              ? "تختلف المصادر. أيّها ينبغي اعتماده لهذه المهمة؟"
+              : "The sources disagree. Which should apply to this assignment?",
+          citations: resolution.disputed.map((p) => ({ ...citation(p, links), quote: p.passage })),
+        };
+      }
+      preferred = resolution.preferred;
+      passages = resolution.pages;
+      if (!passages.length || recordIds.some((id) => !passages.some((p) => p.recordIds.includes(id))))
+        return withhold("no_permitted_evidence");
+      // A discarded page can no longer be used as a bridge to another record.
+      for (const [id, origin] of origins) if (!passages.includes(origin)) origins.delete(id);
+    }
     // Repeat only the interrupted stage. A delay can invalidate both the evidence
     // and the authority to send it, even if the first call was authorised.
     async function runModel<T>(operation: () => Promise<T>, retryOn: (new () => Error) | undefined) {
@@ -462,6 +450,7 @@ export function companyBrain({
     const links = await currentLinks();
     if (!links) return withhold("evidence_changed");
     if (saved) {
+      saved.preferred.push(...preferred.map(key));
       saved.evidence.push(...new Set(cited.map(({ passage }) => key(passage))));
       for (const id of saved.evidence) {
         const origin = origins.get(id);
@@ -470,6 +459,14 @@ export function companyBrain({
     }
     return {
       status: "answered",
+      ...(preferred.length
+        ? {
+            resolution: {
+              reason: "authoritative_source" as const,
+              preferred: preferred.map((p) => citation(p, links)),
+            },
+          }
+        : {}),
       claims: cited.map(({ statement, quote, passage }) => ({
         statement,
         citation: { ...citation(passage, links, origins.get(key(passage))), quote },
@@ -482,26 +479,23 @@ export function companyBrain({
   }
 
   async function relationships(request: Request, lookup: EntityLookup): Promise<Relationship[]> {
-    const context = bindRequest(request);
     const find = structuredClone(lookup);
-    await context.check("read");
-    if (!graph) return [];
-    const source = await current(db, scope, space);
-    if (!source) return [];
     if (!find || typeof find !== "object") throw new Error("Invalid graph lookup");
     const value = "id" in find ? find.id : find.label;
-    if (typeof value !== "string" || value.length > 160 || !(await permittedText(value, "question")))
-      return [];
-    const { rows, resolve } = await findRelationships(db, source.generation, find);
-    const permitted = await visible(rows, context);
+    if (typeof value !== "string" || value.length > 160) return [];
+    const view = await open(request, value);
+    if (!graph || !view || !(await permittedText(value, "question"))) return [];
+    const { rows, resolve } = await findRelationships(db, view.generations, find);
+    const permitted = await view.visible(rows);
     const selected = rows.filter((row) => permitted.has(row.revision)).map(key);
     if (!selected.length) return [];
     const hits: Hit[] = [];
-    for (const p of await loadPassages(db, source.generation, selected)) {
-      if (await permittedText(p.passage, "page")) hits.push(p);
+    for (const hit of await loadPassages(db, view.generations, selected)) {
+      if ((await view.permitted(hit)) && (await view.active(hit))) hits.push(hit);
     }
     if (!hits.length) return [];
-    return resolve(hits, () => recheckLinks(hits, context, source.generation));
+    const edges = await resolve(hits, () => view.recheck(hits));
+    return directory ? linkPeople(db, directory, view, hits, edges) : edges;
   }
 
   async function askAssignment(memory: AssignmentMemory, ref: AssignmentRef) {
@@ -509,8 +503,15 @@ export function companyBrain({
     try {
       const evidence: string[] = [];
       const origins: Record<string, string> = {};
-      const result = await answer(turn.request, turn.question, { check: turn.check, evidence, origins });
-      await turn.finish(evidence, origins);
+      const preferred: string[] = [];
+      const result = await answer(turn.request, turn.question, {
+        check: turn.check,
+        evidence,
+        origins,
+        preferred,
+      });
+      if (result.status === "conflict") await turn.release();
+      else await turn.finish(evidence, origins, preferred);
       return result;
     } catch (error) {
       await turn.release();
@@ -520,21 +521,21 @@ export function companyBrain({
 
   // A saved reference grants no access. Rebuild the links from the live source.
   async function assignmentCitations(memory: AssignmentMemory, ref: AssignmentRef) {
-    const { request, keys: cited, origins, check } = await memory.references(scope, ref);
-    const keys = [...new Set([...cited, ...Object.values(origins)])];
-    const context = bindRequest(request, check);
-    await context.check("read");
-    const source = await current(db, scope, space);
-    if (!source || !keys.length) return [];
-    const candidates = await savedCandidates(db, source.generation, keys);
+    const { request, question, keys: cited, origins, preferred, check } = await memory.references(scope, ref);
+    const keys = [...new Set([...cited, ...Object.values(origins), ...preferred])];
+    const view = await open(request, question, check);
+    if (!view || !keys.length) return [];
+    const candidates = await savedCandidates(db, view.generations, keys);
     if (candidates.length !== keys.length) return [];
-    const allowed = await visible(candidates, context);
+    const allowed = await view.visible(candidates);
     if (candidates.some((file) => !allowed.has(file.revision))) return [];
-    const passages = await loadPassages(db, source.generation, keys);
+    const passages = await loadPassages(db, view.generations, keys);
     if (passages.length !== keys.length) return [];
-    const links = await recheckLinks(passages, context, source.generation);
+    for (const hit of passages) {
+      if (!(await view.active(hit)) || (preferred.includes(key(hit)) && !view.governs(hit))) return [];
+    }
+    const links = await view.recheck(passages);
     if (!links) return [];
-    if ((await current(db, scope, space))?.generation !== source.generation) return [];
     const byKey = new Map(passages.map((p) => [key(p), p]));
     return cited.map((id) =>
       citation(byKey.get(id)!, links, origins[id] ? byKey.get(origins[id]) : undefined),

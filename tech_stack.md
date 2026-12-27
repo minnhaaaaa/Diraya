@@ -10,14 +10,15 @@ The [Company Brain package](packages/company-brain/README.md) is the first imple
 |---|---|---|
 | Application | Next.js for the hosted service and admin controls | English and Arabic React source panel implemented. Authenticated host integration pending. |
 | Employee experience | Teams private and group chats with individual Microsoft Entra identities | Launch scope |
-| Knowledge | Gmail, Outlook, Teams, Slack, SharePoint and Entra directory, independently configured | [Source settings](packages/company-brain/README.md#source-management) persist in PostgreSQL. Only SharePoint has a retrieval adapter. |
+| Knowledge | Gmail, Outlook, Teams, Slack, SharePoint and Entra directory, independently configured | [Source settings](packages/company-brain/README.md#source-management) persist in PostgreSQL. SharePoint PDF indexing and [delegated Entra employee lookup](packages/company-brain/README.md#directory-links) have offline coverage. Other retrieval adapters remain open. |
 | PDF processing | Page-level text extraction and Arabic and English OCR | Poppler and Tesseract for text and scanned pages in the first worker |
 | Runtime | TypeScript on Node.js 24 | Company Brain package and background worker |
 | Persistence | PostgreSQL for assignment state, revisions, pending work and receipts | [Private assignments and question recovery](packages/company-brain/README.md#private-assignment-memory) implemented. Managed hosting, wider steps and action receipts remain proposed. |
 | Orchestration | Worker resumes persisted steps and calls typed connector operations | Proposed |
 | Hosting | Azure Container Apps and managed secret storage, evaluating UAE deployment first | Proposed, region unconfirmed |
-| Retrieval | PostgreSQL full-text search and pgvector cosine search combined with RRF | Exact record lookup and [one-hop traversal](packages/company-brain/README.md#record-relationships) use a PostgreSQL GIN index within one approved library. |
-| [Knowledge graph](packages/company-brain/README.md#knowledge-graph) | PostgreSQL relationships tied to PDF passages, extracted and checked with the organisation’s approved model | Optional. Typed IDs link records within one library. Readers need current access to each supporting page. Cross-library identity resolution and conflict handling remain open. |
+| Retrieval | PostgreSQL full-text search and pgvector cosine search combined with RRF | Exact record lookup and [one-hop traversal](packages/company-brain/README.md#record-relationships) use a PostgreSQL GIN index across linked, approved libraries. |
+| [Knowledge graph](packages/company-brain/README.md#knowledge-graph) | PostgreSQL relationships tied to current PDF passages | Typed IDs can link records across approved libraries in one organisation. Every reader must retain access. |
+| [Conflict handling](packages/company-brain/README.md#linked-sources-and-conflicts) | Question-specific comparison through the organisation’s selected model and an independent authority lookup | Gemini, OpenAI and Claude request formats tested offline. Live accuracy, cost and each organisation’s policy integration remain open. |
 
 Choose the minimum infrastructure that passes the [release checks](plan.md#release-evidence). Keep policies, evidence references, procedures and assignment history portable. Verify hosting, backups, logs, OCR and model processing locations separately.
 

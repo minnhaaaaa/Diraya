@@ -25,6 +25,10 @@ test("RRF gives a chunk common to both lists two independent votes, starting at 
   ]);
   assert.deepEqual(reciprocalRankFusion([[], ["one"]]), [{ id: "one", score: 1 / 61 }]);
   assert.deepEqual(reciprocalRankFusion([[], []]), []);
+  assert.deepEqual(
+    reciprocalRankFusion([["z"], ["a"]], 60, "input").map((hit) => hit.id),
+    ["z", "a"],
+  );
 });
 
 test("put distinct pages first without losing a hit or merging documents with the same page number", () => {

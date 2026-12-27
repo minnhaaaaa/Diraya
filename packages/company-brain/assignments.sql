@@ -48,4 +48,9 @@ ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS source_withdrawn boole
 -- Map a cited chunk key to the authorised chunk that led to it. Store no
 -- record identifiers, document metadata or excerpts in assignment history.
 ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS evidence_origins jsonb NOT NULL DEFAULT '{}';
+-- A saved answer can depend on a second library, including a reference
+-- that led to the cited document. Preserve this even after a PDF is deleted.
+ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS evidence_drives text[] NOT NULL DEFAULT '{}';
+-- Opaque citations whose authority, as well as readability, must still hold.
+ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS evidence_preferred text[] NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS assignment_source ON assignment_revisions(tenant,drive) WHERE drive IS NOT NULL;

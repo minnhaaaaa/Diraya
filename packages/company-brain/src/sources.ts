@@ -74,7 +74,7 @@ function nonempty(id: unknown): id is string {
   return typeof id === "string" && !!id.trim() && !id.includes("\0");
 }
 
-async function selection(db: SQL, tenant: string, source: SourceName): Promise<Selection> {
+export async function selection(db: SQL, tenant: string, source: SourceName): Promise<Selection> {
   const { rows } = await db.query<Selection>(
     "SELECT revision,resources FROM brain_source_changes WHERE tenant=$1 AND source=$2 ORDER BY sequence DESC LIMIT 1",
     [tenant, source],
@@ -125,7 +125,8 @@ async function impact(db: SQL, tenant: string, removed: string[]): Promise<Impac
       WHERE s.tenant=$1 AND s.drive=ANY($2::text[])) AS files,
     (SELECT count(*)::int FROM assignments a JOIN assignment_revisions r
       ON a.tenant=r.tenant AND a.id=r.assignment AND a.revision=r.revision
-      WHERE a.tenant=$1 AND r.drive=ANY($2::text[]) AND NOT r.source_withdrawn) AS assignments`,
+      WHERE a.tenant=$1 AND (r.drive=ANY($2::text[]) OR r.evidence_drives && $2::text[])
+        AND NOT r.source_withdrawn) AS assignments`,
     [tenant, removed],
   );
   return rows[0]!;
@@ -296,7 +297,8 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
         if (removed.length) {
           await tx.query(
             `UPDATE assignment_revisions SET evidence='{}',evidence_origins='{}',attempt=NULL,lease_until=NULL,
-            source_withdrawn=true WHERE tenant=$1 AND drive=ANY($2::text[]) AND NOT source_withdrawn`,
+            evidence_drives='{}',evidence_preferred='{}',source_withdrawn=true WHERE tenant=$1
+            AND (drive=ANY($2::text[]) OR evidence_drives && $2::text[]) AND NOT source_withdrawn`,
             [tenant, removed],
           );
           await tx.query("DELETE FROM brain_sources WHERE tenant=$1 AND drive=ANY($2::text[])", [

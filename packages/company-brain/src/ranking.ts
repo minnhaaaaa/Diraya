@@ -1,5 +1,9 @@
 // Ranks are one-based. Each retrieval channel gets at most one vote per chunk.
-export function reciprocalRankFusion(lists: readonly (readonly string[])[], k = 60) {
+export function reciprocalRankFusion(
+  lists: readonly (readonly string[])[],
+  k = 60,
+  ties: "id" | "input" = "id",
+) {
   if (!Number.isFinite(k) || k < 0) throw new RangeError("Invalid RRF constant");
   const scores = new Map<string, number>();
   for (const list of lists) {
@@ -9,7 +13,7 @@ export function reciprocalRankFusion(lists: readonly (readonly string[])[], k = 
     }
   }
   return Array.from(scores, ([id, score]) => ({ id, score })).sort(
-    (a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    (a, b) => b.score - a.score || (ties === "input" ? 0 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 }
 

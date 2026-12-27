@@ -1,6 +1,6 @@
 import type { Structured } from "./answers.ts";
 import type { Candidate, Database, Hit } from "./db.ts";
-import { key, loadPassages } from "./db.ts";
+import { key, loadPassages, generationIds, type Generations } from "./db.ts";
 import { readableText } from "./ranking.ts";
 import type { Link } from "./types.ts";
 
@@ -25,7 +25,12 @@ type Fact = {
   object: string;
 };
 export type EntityLookup = { kind: Kind } & ({ id: string } | { label: string });
-type Node = { kind: Kind; id: string | null; label: string };
+type Node = {
+  kind: Kind;
+  id: string | null;
+  label: string;
+  directory?: import("./directory.ts").DirectoryPerson;
+};
 export type Relationship = {
   subject: Node;
   predicate: Predicate;
@@ -161,7 +166,7 @@ export async function indexGraph(
        ORDER BY c.graph_retry_at,c.revision,c.ordinal LIMIT 1 FOR UPDATE OF c SKIP LOCKED
      ) UPDATE brain_chunks c SET graph_attempts=c.graph_attempts+1,graph_retry_at=now()+interval '5 minutes'
        FROM next WHERE c.revision=next.revision AND c.ordinal=next.ordinal
-       RETURNING next.revision,next.ordinal,next.item,next.etag,c.graph_attempts AS attempt`,
+       RETURNING $1::uuid AS generation,next.revision,next.ordinal,next.item,next.etag,c.graph_attempts AS attempt`,
     [generation],
   );
   const work = rows[0];
@@ -216,7 +221,7 @@ export async function indexGraph(
 }
 
 // Only opaque file references are returned until every recipient has access.
-export async function findRelationships(db: Database, generation: string, find: EntityLookup) {
+export async function findRelationships(db: Database, generation: Generations, find: EntityLookup) {
   const byId = "id" in find;
   const byLabel = "label" in find;
   if (!kinds.includes(find.kind) || byId === byLabel) throw new Error("Invalid graph lookup");
@@ -228,23 +233,23 @@ export async function findRelationships(db: Database, generation: string, find: 
   const term = byId
     ? normalized.replace(/[٠-٩۰-۹]/gu, (d) => String(d.charCodeAt(0) % 16)).replace(/[‐‑]/gu, "-")
     : normalized;
-  const where = `f.generation=$1 AND ((r.subject_kind=$2 AND r.subject_${field}=$3)
+  const where = `f.generation=ANY($1::uuid[]) AND ((r.subject_kind=$2 AND r.subject_${field}=$3)
     OR (r.object_kind=$2 AND r.object_${field}=$3))`;
-  const args = [generation, find.kind, term];
+  const args = [generationIds(generation), find.kind, term];
   const { rows } = await db.query<Candidate>(
-    `SELECT DISTINCT f.item,f.etag,r.revision,r.ordinal
+    `SELECT DISTINCT f.generation,f.item,f.etag,r.revision,r.ordinal,array_position($1::uuid[],f.generation) AS priority
        FROM brain_relationships r JOIN brain_files f USING(revision) WHERE ${where}
-       ORDER BY f.item,r.ordinal LIMIT 60`,
+       ORDER BY f.item,r.ordinal,priority LIMIT 60`,
     args,
   );
   async function resolve(hits: Hit[], recheck: () => Promise<Map<string, Link> | null>) {
     const byKey = new Map(hits.map((h) => [key(h), h]));
     const result = await db.query<Fact & Candidate & { subjectId: string | null; objectId: string | null }>(
-      `SELECT r.revision,r.ordinal,r.subject_kind AS "subjectKind",r.subject_label AS subject,r.subject_id AS "subjectId",
+      `SELECT f.generation,r.revision,r.ordinal,r.subject_kind AS "subjectKind",r.subject_label AS subject,r.subject_id AS "subjectId",
        r.predicate,r.object_kind AS "objectKind",r.object_label AS object,r.object_id AS "objectId"
        FROM brain_relationships r JOIN brain_files f USING(revision)
        WHERE ${where} AND (r.revision::text||':'||r.ordinal::text)=ANY($4::text[])
-       ORDER BY f.item,r.ordinal,r.predicate,r.subject_label,r.object_label`,
+       ORDER BY f.item,r.ordinal,array_position($1::uuid[],f.generation),r.predicate,r.subject_label,r.object_label`,
       [...args, [...byKey.keys()]],
     );
     const links = await recheck();
@@ -261,7 +266,12 @@ export async function findRelationships(db: Database, generation: string, find: 
       const support = id + key(hit);
       if (seen.has(support)) continue;
       seen.add(support);
-      const existing = merged.get(id) ?? { subject, predicate: edge.predicate, object, evidence: [] };
+      const existing: Relationship = merged.get(id) ?? {
+        subject,
+        predicate: edge.predicate,
+        object,
+        evidence: [],
+      };
       existing.evidence.push({
         ...links.get(hit.revision)!,
         version: hit.etag,

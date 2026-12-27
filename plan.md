@@ -2,7 +2,7 @@
 
 [Overview](README.md) · [Architecture](architecture.md) · [Technology decisions](tech_stack.md)
 
-**Status · 26 December 2026** — The [Company Brain package](packages/company-brain/README.md) supports private assignments, admin source controls, [links between authorised PDFs](packages/company-brain/README.md#record-relationships) and an optional [knowledge graph](packages/company-brain/README.md#knowledge-graph) within each library. The [test record](TEAM.md#company-brain-build-record) covers offline and restart checks. No production release check is complete.
+**Status · 27 December 2026** — The Company Brain supports private assignments, admin source controls, a [knowledge graph](packages/company-brain/README.md#knowledge-graph) and [conflict handling across linked sources](packages/company-brain/README.md#linked-sources-and-conflicts). The [test record](TEAM.md#linked-sources-and-conflicts) covers offline checks, database upgrade and restart. Production release checks remain open.
 
 ## Product direction
 
