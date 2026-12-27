@@ -68,3 +68,28 @@ five-test suite passed on 3227. With the folding fan added, all five Chromium
 tests passed again on 3211 in 46.4 seconds, including audio playback and all
 four automatic landings. Visually checked the flight at 1280 and 390 pixels.
 Release checks 01, 04, 05 and 09 remain limited to the preview here.
+
+### Continuous paper fan and opening replay
+
+Draft 2 now moves the same nine sheets through all four stops. An explicit
+Replay with sound opts into motion for that run. Normal reduced-motion visits
+remain manual. Unanchored reloads return to the cover.
+
+The first run caught an inherited 50% positioning offset and a test that
+scrolled before hydration. Reset the fan origin, waited for checkpoint zero,
+and separated the fan from the first and third headings. Rechecked those
+landings at 1280×800 and 390×800. Type check, build and six Chromium tests
+passed (45.8s), including replay from checkpoint four with reduced motion.
+Preview checks only. No change to live checks 01, 04, 05 or 09.
+
+### Blue cover and first-visit playback
+
+Draft 2 uses a sky blue accent and a continuous nine-sheet fan from the
+cover onwards. The first intro waits for hydration and a visible tab.
+Reduced-motion visitors see the opening and then use manual chapters.
+Fresh visits start muted. Anchored links skip the intro.
+
+Type check and production build passed. All seven Chromium tests passed
+in 48.3s, including initial playback, live line changes, pointer tracking,
+and the full replay with audio. Inspected the cover and four chapter
+transitions at 1280×800 and 390×800. Preview only, no live service tests.

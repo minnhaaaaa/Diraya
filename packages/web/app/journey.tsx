@@ -12,7 +12,14 @@ export function Journey({ folio }: { folio: boolean }) {
   return (
     <div className="world" aria-hidden>
       {folio ? (
-        <div className="architecture" />
+        <>
+          <div className="architecture" />
+          <svg className="currents" aria-hidden>
+            <path strokeWidth="1.65" />
+            <path />
+            <path strokeWidth="1.35" />
+          </svg>
+        </>
       ) : (
         <div className="poster">
           {lines.map((line) => (
@@ -148,6 +155,8 @@ export function animate(
     progress = 0,
     target = 0,
     mouse = 0,
+    mouseY = 0,
+    pitch = 0,
     tilt = 0,
     frame = 0,
     last = 0;
@@ -164,12 +173,15 @@ export function animate(
     if (!frame) frame = requestAnimationFrame(draw);
   }
   function point(e: PointerEvent) {
-    if (e.pointerType === "mouse") mouse = e.clientX / width - 0.5;
+    if (flight || e.pointerType === "mouse") {
+      mouse = e.clientX / width - 0.5;
+      mouseY = e.clientY / height - 0.5;
+    }
   }
   function draw(now: number) {
     const dt = Math.min(80, now - last);
     last = now;
-    const still = motion.matches;
+    const still = motion.matches && !stage.closest(".motion-enabled");
     progress = still
       ? target
       : progress + (target - progress) * (1 - Math.exp(-dt / 72));
@@ -178,7 +190,9 @@ export function animate(
     const scene = Math.max(0, Math.round(p) - 1);
     changed(scene, progress > 4.2);
     const time = still ? 0 : now * 0.001;
-    tilt = still ? 0 : tilt + (mouse - tilt) * 0.07;
+    const follow = 1 - Math.exp(-dt / 135);
+    tilt = still ? 0 : tilt + (mouse - tilt) * follow;
+    pitch = still ? 0 : pitch + (mouseY - pitch) * follow;
     const mobile = width < 768;
     const unfold = smooth(p);
     const a = 0.059 + 0.014 * Math.sin(time * 0.84) + tilt * 0.034;
@@ -199,19 +213,15 @@ export function animate(
     if (poster)
       poster.style.transform = "translateY(" + -p * height * 0.92 + "px)";
     if (cover && architecture) {
-      flight?.draw(p, time, tilt, still);
       cover.style.transform = "translateY(" + -Math.min(1, p) * height + "px)";
-      cover.style.setProperty("--drift", tilt * 26 + Math.sin(time) * 5 + "px");
-      cover.style.setProperty(
-        "--lift",
-        Math.sin(time * 1.5) * 5 - p * height * 0.09 + "px",
-      );
       architecture.style.transform =
         "translateY(" +
         (1 - unfold) * height * 0.35 +
         "px) scale(" +
         (1.02 + p * 0.12 + ")");
-      architecture.style.opacity = String(1 - smooth((p - 1) / 0.6));
+      architecture.style.opacity = String(
+        smooth((p - 0.28) / 0.65) * (1 - smooth((p - 1) / 0.6)),
+      );
       const front = p < 0.91;
       if (cover.inert !== !front) cover.inert = !front;
       stage.classList.toggle("at-cover", front);
@@ -280,41 +290,38 @@ export function animate(
       portrait.style.opacity = String(1 - distance);
       portrait.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) rotate(${side * distance * 12}deg) scale(${1 - distance * 0.28})`;
     });
-    const appear = smooth((p - 1.08) / 0.78);
-    const fan = (1 - pair) * (flight ? smooth((p - 1.44) / 0.5) : 1);
-    const lift = flight ? Math.sin(Math.PI * appear) : 0;
-    const anchor = mobile ? 0 : width * 0.237;
-    paper.style.transform =
-      "translate(-50%,-50%) translate(" +
-      anchor * (1 - pair * 2 + finish * 2) +
-      "px," +
-      ((mobile ? -height * 0.23 : 0) +
-        (1 - appear) * height * 0.6 -
-        lift * height * 0.21 +
-        Math.sin(time) * 6) +
-      "px) scale(" +
-      appear *
-        (1 - pair + finish + 0.28 * Math.sin(Math.PI * (pair - finish))) +
-      ") rotate(" +
-      lift * -28 +
-      "deg) rotateY(" +
-      (tilt * 15 + fan * 12) +
-      "deg)";
+    const travel = flight?.draw(p, time, tilt, pitch);
+    const fan = travel?.fan ?? 1 - pair;
+    const foldIntoEnvelope = travel?.finish ?? finish;
+    if (!travel) {
+      const appear = smooth((p - 1.08) / 0.78);
+      const x = (mobile ? 0 : width * 0.237) * (1 - pair * 2 + finish * 2);
+      const y =
+        (mobile ? -height * 0.23 : 0) +
+        (1 - appear) * height * 0.6 +
+        Math.sin(time) * 6;
+      const scale =
+        appear *
+        (1 - pair + finish + 0.28 * Math.sin(Math.PI * (pair - finish)));
+      paper.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) scale(${scale}) rotateY(${tilt * 15 + fan * 12}deg)`;
+    }
     leaves.forEach((leaf, i) => {
       const turn =
-        (i - 4) * (fan * 9 + finish * 0.36) +
-        fan * 3 * Math.sin(time * 1.3 + i * 0.45);
+        (i - 4) * (fan * 9 + foldIntoEnvelope * 0.36) +
+        (travel?.bank ?? 0) * 5 * Math.sin(i * 0.65 + time * 2) +
+        fan * (travel ? 5 : 3) * Math.sin(time * 1.3 + i * 0.45);
       leaf.style.transform =
         "rotate(" +
         turn +
         "deg) translateY(" +
-        ((8 - i) * -1.2 + finish * 7) +
+        ((8 - i) * -1.2 + foldIntoEnvelope * 7) +
         "%) rotateX(" +
-        finish * 12 +
+        foldIntoEnvelope * 12 +
         "deg)";
     });
-    envelope.style.transform = "translateY(" + (1 - finish) * 95 + "%)";
-    envelope.style.opacity = String(finish);
+    envelope.style.transform =
+      "translateY(" + (1 - foldIntoEnvelope) * 95 + "%)";
+    envelope.style.opacity = String(foldIntoEnvelope);
     seal.style.transform = "scale(" + smooth((p - 3.55) * 3) + ")";
     seal.querySelector("path")!.style.strokeDashoffset = String(
       1 - smooth((p - 3.77) * 5),
@@ -328,10 +335,12 @@ export function animate(
       "translate(-50%,-50%) translateY(" + -distance * height * 0.24 + "px)";
     copy.style.top =
       p <= 1.5
-        ? (mobile ? 74 : 79) - (mobile ? 24 : 29) * unfold + "%"
+        ? (mobile ? 74 : 79) - (mobile ? 24 : flight ? 19 : 29) * unfold + "%"
         : mobile
           ? "68%"
-          : "49%";
+          : flight && scene === 2
+            ? "60%"
+            : "49%";
     copy.style.left = !mobile && (scene === 1 || scene === 3) ? "26%" : "50%";
     stage.style.setProperty("--travel", String(0.03 + (0.97 * p) / 4));
     frame = 0;

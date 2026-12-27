@@ -560,7 +560,7 @@ details p {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  *,
+  *:not(.motion-enabled *),
   *::before,
   *::after {
     animation: none !important;
@@ -812,7 +812,7 @@ header {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .opening {
+  :not(.motion-enabled) > .opening {
     display: none;
   }
 }

@@ -68,7 +68,7 @@ const links = [
   ["FAQ", "#faq"],
 ];
 
-import { Cover, Flight } from "./cover";
+import { Cover } from "./cover";
 import { Journey, animate, Sound } from "./journey";
 // The first stroke of public/diraya.svg, in the original logo coordinates.
 function Opening({ finish }: { finish: () => void }) {
@@ -105,6 +105,7 @@ export default function Experience({
   edition: "gallery" | "folio";
 }) {
   const folio = edition === "folio";
+  const [paused, setPaused] = useState(folio);
   const [scene, setScene] = useState(0);
   const [menu, setMenu] = useState(false);
   const [past, setPast] = useState(false);
@@ -118,6 +119,8 @@ export default function Experience({
   useEffect(() => {
     const area = stage.current!;
 
+    if (folio && !location.hash && !take)
+      window.scrollTo({ top: 0, behavior: "instant" });
     let active = -1,
       previous = false;
     const cleanup = animate(area, (current, beyond) => {
@@ -135,7 +138,10 @@ export default function Experience({
       setPhase("manual");
     }
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-    if (reduced.matches || (!take && (location.hash || window.scrollY > 0)))
+    if (
+      !take &&
+      (location.hash || (!folio && (reduced.matches || window.scrollY > 0)))
+    )
       cancel();
     reduced.addEventListener("change", cancel);
     function key(e: KeyboardEvent) {
@@ -168,7 +174,40 @@ export default function Experience({
       window.removeEventListener("touchmove", cancel);
       window.removeEventListener("keydown", key);
     };
-  }, [take]);
+  }, [take, folio]);
+  // Hold the first frame until the tab is actually visible and hydrated.
+  useEffect(() => {
+    if (phase !== "opening" || !folio) return;
+    let frame = 0;
+    function sync() {
+      cancelAnimationFrame(frame);
+      if (document.hidden) {
+        setPaused(true);
+        return;
+      }
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => setPaused(false));
+      });
+    }
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [phase, folio, take]);
+  function finishOpening() {
+    const manual =
+      !take && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setPhase((state) =>
+      state === "opening" ? (manual ? "manual" : "tour") : state,
+    );
+  }
+  useEffect(() => {
+    if (phase !== "opening" || paused) return;
+    const timer = window.setTimeout(finishOpening, 5100);
+    return () => window.clearTimeout(timer);
+  }, [phase, paused, take]);
   function jump(index: number) {
     window.scrollTo({
       top: (index === 0 ? 0 : index + 1) * stage.current!.offsetHeight,
@@ -187,7 +226,7 @@ export default function Experience({
       }
     }
     document.addEventListener("visibilitychange", visibility);
-    const from = window.scrollY / stage.current!.offsetHeight;
+    const from = folio ? 0 : window.scrollY / stage.current!.offsetHeight;
     function play(now: number) {
       const time = Math.max(0, (now - start - 2200) / 1000);
       const first = Math.min(1, Math.max(0, (time - 1.8) / 4.2));
@@ -219,14 +258,16 @@ export default function Experience({
     setPhase("manual");
   };
   return (
-    <div className={edition}>
-      {phase === "opening" && (
-        <Opening
-          finish={() =>
-            setPhase((state) => (state === "opening" ? "tour" : state))
-          }
-        />
-      )}
+    <div
+      className={
+        edition +
+        ((take && phase !== "manual") || (folio && phase === "opening")
+          ? " motion-enabled"
+          : "") +
+        (phase === "opening" && paused ? " intro-paused" : "")
+      }
+    >
+      {phase === "opening" && <Opening key={take} finish={finishOpening} />}
       <a
         href="#faq"
         className="sr-only focus:not-sr-only fixed top-0 z-50 bg-black"
@@ -279,8 +320,7 @@ export default function Experience({
                   window.scrollTo({ top: 0, behavior: "instant" });
                   setMenu(false);
                   setTake((n) => n + 1);
-                  if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
-                    setPhase("opening");
+                  setPhase("opening");
                   replayAudio.current?.();
                   menuButton.current?.focus({ preventScroll: true });
                 }}
@@ -339,7 +379,7 @@ export default function Experience({
                 }}
               />
             )}
-            {folio && <Flight key={"plane-" + take} />}
+
             <div className="copy">
               <div aria-live="polite" aria-atomic="true">
                 <div className="reveal">

@@ -16,14 +16,16 @@ test("story plays through, with independent opt-in sound", async ({ page }) => {
     .poll(() => audio.evaluate((a) => (a as HTMLAudioElement).currentTime))
     .toBeGreaterThan(0);
   await expect(page.getByText("Play story")).toHaveCount(0);
-  const plane = page.locator(".aircraft");
-  await expect(plane).toHaveAttribute("data-checkpoint", "1", {
+  const fan = page.locator(".paper");
+  await expect(fan.locator(".leaf")).toHaveCount(9);
+  await expect(fan).toHaveAttribute("data-checkpoint", "1", {
     timeout: 17000,
   });
   for (const [i, text] of ["source.", "a colleague.", "result."].entries()) {
-    await expect(plane).toHaveAttribute("data-checkpoint", String(i + 2), {
+    await expect(fan).toHaveAttribute("data-checkpoint", String(i + 2), {
       timeout: 12000,
     });
+    await expect(fan).toBeInViewport({ ratio: 0.95 });
     await expect(page.locator("h1")).toContainText(text, { timeout: 17000 });
   }
   await expect(page.getByText("Explore FAQ")).toBeVisible({ timeout: 17000 });
@@ -124,4 +126,56 @@ test("folio opening, menu, story and first draft link", async ({ page }) => {
   await page.getByLabel("Menu").click();
   await page.getByText("Draft 1").click();
   await expect(page.locator(".poster")).toBeVisible();
+});
+
+test("replay explicitly starts the intro from the final chapter even with reduced motion", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await expect(page.locator(".paper")).toHaveAttribute("data-checkpoint", "0");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => scrollTo(0, 4 * innerHeight));
+  await expect(page.locator(".paper")).toHaveAttribute("data-checkpoint", "4");
+  await page.getByLabel("Menu").click();
+  await page.getByRole("button", { name: "Replay with sound" }).click();
+  await expect(page.locator(".opening")).toHaveCSS(
+    "animation-name",
+    "open-stage",
+  );
+  await expect(page.locator(".mark img")).toHaveCSS("animation-name", "unfurl");
+  await expect(page.locator(".paper")).toHaveAttribute(
+    "data-checkpoint",
+    "flight",
+    { timeout: 12000 },
+  );
+  await expect(page.locator(".paper")).toHaveAttribute("data-checkpoint", "1", {
+    timeout: 6500,
+  });
+});
+
+test("fresh Draft 2 shows the intro before the moving fan and continuous ink", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.locator(".curtain")).toHaveCSS(
+    "animation-play-state",
+    "running",
+  );
+  await expect(page.locator(".opening")).toBeVisible();
+  await expect(page.locator(".opening")).toHaveCount(0, { timeout: 6500 });
+  const paper = page.locator(".paper");
+  await expect(paper).toBeInViewport({ ratio: 0.95 });
+  const line = page.locator(".currents path").first();
+  const start = await line.getAttribute("d");
+  await expect.poll(() => line.getAttribute("d")).not.toBe(start);
+  await page.mouse.move(5, 90);
+  const left = () => paper.evaluate((el) => el.getBoundingClientRect().x);
+  const x = await left();
+  await expect.poll(left).toBeLessThan(x - 20);
+  await page.mouse.move(1250, 600);
+  await expect.poll(left).toBeGreaterThan(x + 20);
+  await expect(paper).toHaveAttribute("data-checkpoint", "flight", {
+    timeout: 8000,
+  });
 });

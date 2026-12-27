@@ -1,5 +1,7 @@
 .folio {
   --edge: 2.4vw;
+  --violet: #76d6ff;
+  background: #04121f;
 }
 body:has(.folio)::after {
   opacity: 0.22;
@@ -24,7 +26,7 @@ body:has(.folio)::after {
 .folio .architecture {
   position: absolute;
   inset: 0;
-  filter: hue-rotate(225deg) saturate(0.85);
+  filter: hue-rotate(185deg) saturate(1.15);
   background:
     linear-gradient(#0004, #0006),
     url(/office.webp) 52% 45% / cover;
@@ -33,7 +35,7 @@ body:has(.folio)::after {
   position: absolute;
   inset: 0;
   z-index: 6;
-  background-color: #000;
+
   color: var(--paper);
   overflow: hidden;
 }
@@ -69,21 +71,6 @@ body:has(.folio)::after {
     serif;
   letter-spacing: -0.066em;
   text-wrap: balance;
-}
-.flight {
-  position: absolute;
-  left: 0;
-  top: 9%;
-  width: 62%;
-  height: 36%;
-  overflow: visible;
-}
-.flight .plane {
-  transform-origin: 70% 50%;
-  transform: translate(var(--drift), var(--lift)) rotate(-4deg);
-}
-.flight .trace {
-  transform: translate(calc(var(--drift) * 0.48), calc(var(--lift) * 0.45));
 }
 .read-on,
 .folio header button {
@@ -149,7 +136,7 @@ body:has(.folio)::after {
 }
 .folio nav a:hover,
 .folio nav a[aria-current] {
-  color: #a499ff;
+  color: var(--violet);
 }
 .folio nav a:before {
   display: none;
@@ -176,27 +163,6 @@ body:has(.folio)::after {
 .folio .opening ~ main .standfirst,
 .folio .opening ~ main .read-on {
   animation: arrive 0.62s 3.7s both;
-}
-.folio .trace path {
-  stroke-dasharray: 1;
-  animation: ink 2.4s 3.65s both;
-}
-.folio .trace path:nth-child(2) {
-  animation-delay: 4.1s;
-}
-.folio .trace path:nth-child(3) {
-  animation-delay: 4.3s;
-}
-.folio .plane {
-  animation: arrive 0.68s 4.2s both;
-}
-@keyframes ink {
-  from {
-    stroke-dashoffset: 1;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
 }
 @keyframes rise-type {
   from {
@@ -230,11 +196,6 @@ body:has(.folio)::after {
     width: 95%;
     left: 2%;
   }
-  .folio .flight {
-    width: 88%;
-    top: 9%;
-    height: 29%;
-  }
   .folio .standfirst {
     width: 62%;
     font-size: clamp(21px, min(5.5vw, 3.8svh), 33px);
@@ -260,10 +221,6 @@ body:has(.folio)::after {
   }
 }
 @media (max-height: 620px) and (min-width: 768px) {
-  .folio .flight {
-    top: 12%;
-    height: 30%;
-  }
   .folio .standfirst {
     font-size: 3.2vw;
   }
@@ -271,65 +228,29 @@ body:has(.folio)::after {
 .folio [data-scene="0"] .copy {
   width: 80%;
 }
-.folio .flight {
-  top: 8%;
-}
 @media (max-width: 767px) {
-  .folio .flight {
-    top: 12%;
-    width: 96%;
-    height: 30%;
-  }
   .folio [data-scene="0"] .copy {
     width: 94%;
   }
 }
 @media (max-width: 480px) and (min-height: 720px) {
-  .folio .flight {
-    top: 14%;
-    width: 104%;
-  }
   .folio .standfirst {
     font-size: 6.1vw;
   }
 }
 
-.folio .flight {
-  pointer-events: none;
-}
-.folio .trace {
-  color: #998cff;
-}
 .folio header:not(.solid) {
-  background: linear-gradient(#000, #000b 48%, transparent);
+  background: linear-gradient(#04121f, #04121fb0 48%, transparent);
 }
 .folio .read-on {
   z-index: 1;
 }
-.folio .airspace {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
+.folio .paper {
+  top: 0;
+  left: 0;
   z-index: 7;
-  color: white;
-}
-.folio .aircraft {
-  filter: drop-shadow(0 2px 3px #0006);
-}
-.folio .landing circle:last-child {
-  animation: touch-down 2.2s ease-out infinite;
-}
-@keyframes touch-down {
-  from {
-    transform: scale(0.35);
-    opacity: 1;
-  }
-  to {
-    transform: scale(1.6);
-    opacity: 0;
-  }
+  opacity: 0;
+  pointer-events: none;
 }
 .folio nav.open {
   max-height: calc(100dvh - 80px);
@@ -344,6 +265,71 @@ body:has(.folio)::after {
   letter-spacing: -0.02em;
 }
 .folio nav .replay:hover {
-  color: #a499ff;
+  color: var(--violet);
   opacity: 1;
+}
+
+.folio .currents {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--violet);
+  stroke-linecap: round;
+}
+.currents path:nth-child(2) {
+  opacity: 0.32;
+}
+.currents path:last-child {
+  opacity: 0.46;
+}
+.folio .leaf {
+  background: #f2faff;
+  box-shadow: 0 3px 16px #01254e55;
+}
+.folio .leaf i:not(:nth-child(6)) {
+  background: #c4d6e2;
+}
+.folio .envelope {
+  background: #126ca5;
+}
+.folio .envelope div {
+  background: #339fd4;
+}
+.folio .kicker,
+.folio .wave,
+.folio :focus-visible {
+  outline-color: var(--violet);
+}
+.folio .kicker,
+.folio .wave {
+  color: var(--violet);
+}
+.folio .curtain {
+  color: #04121f;
+}
+.folio .mark img,
+.folio .dal {
+  filter: brightness(0) saturate(100%) invert(7%) sepia(20%) saturate(2000%)
+    hue-rotate(172deg);
+}
+.folio .opening ~ main .paper {
+  animation: fan-in 0.95s 3.48s both;
+}
+@keyframes fan-in {
+  from {
+    opacity: 0;
+    translate: 0 14vh;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+.folio.intro-paused .opening,
+.folio.intro-paused .opening *,
+.folio.intro-paused main *,
+.folio.intro-paused header {
+  animation-play-state: paused !important;
 }
