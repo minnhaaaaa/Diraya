@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 
 test("story plays through, with independent opt-in sound", async ({ page }) => {
   test.setTimeout(60000);
-  await page.goto("/");
+  await page.goto("/draft-2");
   await expect(page.locator(".opening")).toBeVisible();
   await expect(page.locator(".opening")).toHaveCount(0, { timeout: 6500 });
   const audio = page.locator("audio").first();
@@ -102,7 +102,7 @@ test("scroll reverses the camera and mixes the corresponding score", async ({
 });
 
 test("the first wheel gesture takes over from autoplay", async ({ page }) => {
-  await page.goto("/draft-1");
+  await page.goto("/");
   const offset = () => page.evaluate(() => window.scrollY);
   await expect.poll(offset, { timeout: 11000 }).toBeGreaterThan(10);
   const start = await offset();
@@ -115,7 +115,7 @@ test("the first wheel gesture takes over from autoplay", async ({ page }) => {
 
 test("folio opening, menu, story and first draft link", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/");
+  await page.goto("/draft-2");
   await expect(page.locator(".masthead")).toBeVisible();
   await expect(page.locator(".print")).toHaveCount(0);
   await page.getByRole("button", { name: /Scroll for/ }).click();
@@ -125,6 +125,7 @@ test("folio opening, menu, story and first draft link", async ({ page }) => {
   await expect(page.locator("h1")).toContainText("source.");
   await page.getByLabel("Menu").click();
   await page.getByText("Draft 1").click();
+  await expect(page).toHaveURL("/");
   await expect(page.locator(".poster")).toBeVisible();
 });
 
@@ -132,7 +133,7 @@ test("replay explicitly starts the intro from the final chapter even with reduce
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/");
+  await page.goto("/draft-2");
   await expect(page.locator(".paper")).toHaveAttribute("data-checkpoint", "0");
   await page.keyboard.press("Escape");
   await page.evaluate(() => scrollTo(0, 4 * innerHeight));
@@ -157,7 +158,7 @@ test("replay explicitly starts the intro from the final chapter even with reduce
 test("fresh Draft 2 shows the intro before the moving fan and continuous ink", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/draft-2");
   await expect(page.locator(".curtain")).toHaveCSS(
     "animation-play-state",
     "running",

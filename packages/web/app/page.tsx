@@ -1,8 +1,1 @@
-import "@fontsource/anton";
-import "@fontsource-variable/bodoni-moda";
-import Experience from "./experience";
-import "./folio.css";
-
-export default function Home() {
-  return <Experience edition="folio" />;
-}
+export { default } from "./draft-1/page";

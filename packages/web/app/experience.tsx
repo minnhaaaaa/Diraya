@@ -327,7 +327,7 @@ export default function Experience({
               >
                 Replay with sound
               </button>
-              <a href="/draft-1">
+              <a href="/">
                 Draft 1 <ArrowUpRight />
               </a>
             </>

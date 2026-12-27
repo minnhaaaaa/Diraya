@@ -46,10 +46,9 @@ in the release plan remain unverified live.
 
 ## Two landing drafts · 27 December 2026
 
-The root route shows Draft 2. Its menu links to the original violet gallery
-at `/draft-1`. Both routes share the logo introduction, sound and chapters.
-Draft 2 adds a hand-drawn paper plane, animated grain, a violet wordmark
-and an architectural transition. The office scene is illustrative.
+The root route and `/draft-1` show the original violet gallery. The blue
+variant remains at `/draft-2`. Its Draft 1 menu link returns to the homepage.
+Both editions share the logo introduction, sound and chapters.
 
 Frozen install, type check and production build passed. Inspected Draft 2 at
 320, 390, 596, 820 and 1440 CSS pixels. In the first Chromium run the wordmark
@@ -93,3 +92,9 @@ Type check and production build passed. All seven Chromium tests passed
 in 48.3s, including initial playback, live line changes, pointer tracking,
 and the full replay with audio. Inspected the cover and four chapter
 transitions at 1280×800 and 390×800. Preview only, no live service tests.
+
+### Draft 1 homepage
+
+Type check, production build and all seven Chromium tests passed (43.7s),
+including homepage autoplay, scroll takeover and navigation from Draft 2.
+Preview only. No live service checks.
