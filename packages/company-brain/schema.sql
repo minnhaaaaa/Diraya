@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS brain_files (
   PRIMARY KEY (generation, item)
 );
 
+-- Keep an opaque identity across replacements within one connection. A
+-- deletion and later recreation starts a new identity even for the same item.
+ALTER TABLE brain_files ADD COLUMN IF NOT EXISTS file_id uuid NOT NULL DEFAULT gen_random_uuid();
+CREATE UNIQUE INDEX IF NOT EXISTS brain_file_identity ON brain_files(file_id);
+
 CREATE TABLE IF NOT EXISTS brain_chunks (
   revision uuid NOT NULL REFERENCES brain_files(revision) ON DELETE CASCADE,
   ordinal integer NOT NULL,

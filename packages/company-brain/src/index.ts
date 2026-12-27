@@ -40,6 +40,8 @@ import { permittedText as screen, sourceReader, type ContentPolicy, type ReadVie
 import { comparePlan, type AuthorityLookup } from "./conflicts.ts";
 import { linkPeople, type Directory } from "./directory.ts";
 import { orchestrator } from "./orchestration.ts";
+import { backgroundService, type BackgroundOptions } from "./background.ts";
+export type { BackgroundEvent, BackgroundOptions, BackgroundTarget } from "./background.ts";
 import { draftService, type DraftOptions } from "./drafts.ts";
 export type * from "./drafts.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
@@ -55,7 +57,7 @@ export { sourceManagement, sourceNames, selectedResources } from "./sources.ts";
 export type * from "./sources.ts";
 export { assignmentMemory } from "./assignments.ts";
 export type * from "./assignments.ts";
-export { runWorker } from "./worker.ts";
+export { runWorker, runBackgroundWorker } from "./worker.ts";
 export { sharePoint } from "./sharepoint.ts";
 export { gemini } from "./gemini.ts";
 export { claudeAnswers } from "./claude.ts";
@@ -596,6 +598,21 @@ export function companyBrain({
   );
   const collaborate = (options: CollaborationOptions) =>
     collaboration(db, scope.tenant, { answer, reopen, orchestrate: execute }, options);
+  const background = (options: BackgroundOptions) =>
+    backgroundService(
+      {
+        db,
+        scope,
+        sources,
+        drives: [scope.drive, ...linkedLibraries.map((l) => l.drive)],
+        orchestration,
+        collaborate,
+        execute,
+        reopen,
+        open,
+      },
+      options,
+    );
   const drafts = (memory: AssignmentMemory, options: DraftOptions) =>
     draftService({ db, scope, sources, orchestration, reopen, collaborate }, memory, options);
   async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef) {
@@ -614,6 +631,7 @@ export function companyBrain({
     assignmentCitations,
     relationships,
     collaborate,
+    background,
     drafts,
     orchestrate,
   };

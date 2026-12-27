@@ -4,7 +4,7 @@ import type { CollaborationOptions, Reader, collaboration } from "./collaboratio
 import { evidenceDrives, sourceLock, type Database, type SQL } from "./db.ts";
 import { limits, verifiedPages, type RunReport } from "./orchestration.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
-import { runIdentity, type Checkpoint, type Turn } from "./runs.ts";
+import { runIdentity, verifiedRun, type Turn } from "./runs.ts";
 import { selection } from "./sources.ts";
 import type { Scope } from "./types.ts";
 
@@ -170,23 +170,12 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     } else requireDraft(ref.item === undefined);
     const policy = async () => limits(await orchestration(Object.freeze({ ...scope }), turn.request));
     const approved = await policy();
-    const { key, signature } = runIdentity(scope, turn, approved, sources);
+    const identity = runIdentity(scope, turn, approved, sources);
+    const { signature } = identity;
     async function snapshot(sql: SQL, lock = false) {
-      const {
-        rows: [run],
-      } = await sql.query<{ steps: Checkpoint[] }>(
-        `
-        SELECT steps FROM assignment_runs WHERE tenant=$1 AND assignment=$2 AND revision=$3
-        AND group_version=$4 AND subject=$5 AND policy_revision=$6 AND actor=$7 AND signature=$8
-        AND jsonb_array_length(plan_changes)+1=$9 AND attempt IS NULL ${lock ? "FOR SHARE" : ""}`,
-        [...key, signature, ref.planRevision],
-      );
-      requireDraft(
-        run &&
-          run.steps.length &&
-          run.steps.every((s) => s.status === "verified" && s.proof?.evidence.length),
-      );
-      return run.steps;
+      const steps = await verifiedRun(sql, identity, ref.planRevision, lock);
+      requireDraft(steps);
+      return steps;
     }
     const steps = await snapshot(db);
     const fingerprint = digest([signature, ref.planRevision, steps]);

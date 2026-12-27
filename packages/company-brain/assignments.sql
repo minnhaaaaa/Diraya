@@ -176,6 +176,32 @@ ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS basis text;
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS plan_changes jsonb NOT NULL DEFAULT '[]'
   CHECK (jsonb_typeof(plan_changes) = 'array');
 
+-- An explicit subscription points at a verified run. Only the worker holding
+-- the current lease can advance it. No prompts, responses or credentials.
+CREATE TABLE IF NOT EXISTS assignment_watches (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant text NOT NULL,
+  drive text NOT NULL,
+  assignment uuid NOT NULL,
+  revision bigint NOT NULL,
+  group_version bigint NOT NULL,
+  subject text NOT NULL,
+  policy_revision text NOT NULL,
+  actor text NOT NULL,
+  conversation text NOT NULL,
+  continuity text NOT NULL,
+  generations uuid[] NOT NULL CHECK (cardinality(generations)>0),
+  files uuid[] NOT NULL CHECK (cardinality(files)>0),
+  evidence uuid[] NOT NULL CHECK (cardinality(evidence)=cardinality(files)),
+  attempt uuid,
+  available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  FOREIGN KEY (tenant,assignment,revision,group_version,subject,policy_revision)
+    REFERENCES assignment_runs ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_watch_target
+  ON assignment_watches(tenant,assignment,(group_version>0),subject);
+CREATE INDEX IF NOT EXISTS assignment_watch_due ON assignment_watches(tenant,drive,available_at);
+
 -- Only the original personal chat can review an Outlook draft. Its text
 -- is separate from research, shared findings and the company index.
 CREATE TABLE IF NOT EXISTS assignment_drafts (

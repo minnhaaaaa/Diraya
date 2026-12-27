@@ -236,11 +236,47 @@ Enable this for an organisation by returning a positive integer `maxReplans` fro
 - **Instructions change during work.** The runner waits for active workers to settle, discards stale results and checks the latest authorised assignment. A replacement planner receives the current brief and the reason for the change. It receives no superseded questions, replies or private chat history. An unrelated group update can keep the current graph without another planning request.
 - **A cited page changes.** When a citation fails its live check, the planner receives the screened questions, tools, dependencies and affected flags. It can add searches and change review dependencies. The service rejects a revision that drops a question or changes its tool. It never passes source text, document identifiers or earlier answers to the planner. Unrelated interruptions wait for an explicit retry.
 - **Work remains valid.** The [runner](src/orchestration.ts) matches the exact question, operation and verified dependencies even if the order changed. It reopens the source for every current reader. A changed constraint, completion check, group decision or prerequisite prevents reuse of affected work. The [database lease](src/runs.ts) binds the run to its actor, audience, purpose, assignment, source configuration and policy. Pauses, handoffs, a new audience or permission loss stop automatic continuation.
-- **The assignment is idle.** The authenticated host invokes the existing orchestration method with the current reference when it handles an authorised correction or evidence refresh. There is no background subscription to idle assignments. Stale starting references are rejected.
+- **The assignment is idle.** The host can invoke orchestration with a current reference or explicitly register verified research for [background refresh](#background-orchestration). Stale starting references are rejected.
 
 Check `report.reference` against the latest assignment and group version before delivering a card. It may have advanced during the call. `planRevision` starts at one. `change` identifies the latest revision, `steps[i].reused` marks retained evidence and `limit` explains a stop for budget or replanning capacity. A blocked correction can have no steps. The result card does not change reported progress or authorise an external action.
 
 See the [measured checks and two-person walkthrough](../../TEAM.md#adaptive-replanning).
+
+### Background orchestration
+
+Use the [assignment worker](src/background.ts) to refresh previously verified research while a chat is idle. It is off until the host explicitly registers that assignment. Apply [schema.sql](schema.sql) and [assignments.sql](assignments.sql) in order. Schedule the upgrade for a time when PostgreSQL can populate and index an opaque file ID for each existing PDF. No new embeddings are needed for this migration.
+
+1. Enable [adaptive replanning](#adaptive-replanning) for the organisation. Supply a separate live background grant for the employee, conversation, assignment and selected work item. Check the grant, expiry and spending authority in `authorize(target, action)` for `watch`, `resume` and `stop`. A library indexing grant cannot authorise employee work.
+2. Have `resolve(target)` reconstruct the matching [private memory](#private-assignment-memory) or [group options](#multiplayer-collaboration) from verified identities, the live roster and delegated access. Return `null` if the original identity or conversation cannot be verified. Keep these callbacks and their credentials on the server.
+3. Register the exact result of the foreground run. The service checks the saved actor, plan revision and citations. A duplicate registration returns the same watch ID. Keep that ID with the host's authorised assignment reference.
+
+```ts
+import { runBackgroundWorker } from "./packages/company-brain/src/index.ts";
+
+const queue = brain.background({
+  authorize: checkCurrentBackgroundGrant,
+  resolve: resolveAuthorisedContext,
+});
+
+// In the authenticated host, after the employee's private run
+const watchId = await queue.watch({ kind: "personal", actor, conversation }, report);
+
+// For a shared run, use its verified group destination and selected item
+const sharedId = await queue.watch({ kind: "group", actor, conversation: destination, item: item.id }, sharedReport);
+```
+
+Run the loop separately from the PDF indexer and HTTP handlers. Rebuild the same scoped service in the worker process. Aborting the loop lets the current run finish. To stop a specific registration, call `await queue.stop(watchId)` from the authorised host. Deleting the assignment also removes the watch.
+
+```ts
+await runBackgroundWorker(queue, abortSignal, configuredPollIntervalMs, handleWorkerEvent);
+```
+
+- Each poll compares saved versions with current instructions, group activity and cited PDFs, including the origins of linked citations. A changed PDF waits for indexing. Unrelated files and idle polls do not call the model. Multiple edits can collapse into one run against the latest brief. A dispute waits for a decision.
+- The worker claims one eligible row at a time. A six-minute lease covers the runner's five-minute lease and renews before model requests. Recovery keeps the existing request count and replanning allowance. An unrelated group change can reuse a verified plan. Changing the assignment purpose breaks continuity even if the previous purpose is restored before the next poll.
+- The [loop](src/worker.ts) reports `refreshed`, `pending` or `stopped` with the opaque watch ID. A polling error gives `worker_error`. A scheduler can instead call `queue.next()` once and also receive `idle`. A late correction can leave a newer version pending. Changed authority, a removed citation, exhausted limits or an unsuccessful run can stop a watch. Recheck the cause and run again in the foreground before registering again.
+- Treat these events as status only. A refreshed checkpoint contains evidence references. Reopen it with the current private or shared orchestration method, check access and verify any Teams delivery separately. The worker cannot send a message, create a draft, approve an action or mark work done.
+
+See the [offline evidence and live test](../../TEAM.md#background-orchestration).
 
 ## Outlook draft approval
 

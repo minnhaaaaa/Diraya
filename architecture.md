@@ -171,7 +171,15 @@ PostgreSQL binds a run to the organisation, assignment revision, group version, 
 
 The organisation enables [adaptive replanning](packages/company-brain/README.md#adaptive-replanning) through a revision limit. When an instruction changes mid-run, the previous version loses permission to save or disclose results. The runner reloads the authorised brief, waits for outstanding workers to settle before continuing and validates a replacement plan. A failed citation check can also trigger a revision. For that case, every original question must stay in the plan. The planner sees the affected questions and their dependencies. Source passages remain with the search and review workers.
 
-The runner matches questions and dependencies across revisions, then reopens each retained citation for every reader. A changed input invalidates its downstream reviews. The [lease and checkpoints](packages/company-brain/src/runs.ts) preserve the request count across compatible revisions and record the reason, time and size of each revision. A change of authority stops automatic continuation. The host wakes idle assignments, checks the final reference and confirms delivery. A revised run cannot reuse a draft approval.
+The runner matches questions and dependencies across revisions, then reopens each retained citation for every reader. A changed input invalidates its downstream reviews. The [lease and checkpoints](packages/company-brain/src/runs.ts) preserve the request count across compatible revisions and record the reason, time and size of each revision. A change of authority stops automatic continuation. The host checks the final reference and confirms delivery. A revised run cannot reuse a draft approval.
+
+### Background orchestration
+
+The authenticated host can [register a verified run](packages/company-brain/README.md#background-orchestration) for a private assignment or a specific shared goal or work item. The [worker](packages/company-brain/src/background.ts) compares the last verified assignment, group and PDF revisions with the current database records. This lets it pick up multiple edits after downtime without storing another copy of the instructions. The index keeps a stable file ID across revisions within one connection. Deleting the file or resetting the connection breaks that link.
+
+A database lease gives one worker the next attempt. The host must still authorise background work and resolve the original employee and chat. The runner checks the current roster, source access for every reader, purpose and policy before model use. It preserves the existing allowance across revisions. Disputed work waits for a decision. Authority changes stop automatic continuation. A late correction or replacement can leave another update pending.
+
+A refresh advances the research checkpoint. The host receives an opaque watch ID and a status. It must check the latest assignment, audience and evidence again before delivery. Research has no authority to approve an action, send a message, create a draft or report a participant's work as complete.
 
 ### Outlook draft approval
 

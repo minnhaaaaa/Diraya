@@ -178,6 +178,7 @@ export function orchestrator(
     }
     async function beforeModel() {
       await guard();
+      await turn.background?.beforeModel();
       await authorize("generate", request);
       await check();
       await run.spend();

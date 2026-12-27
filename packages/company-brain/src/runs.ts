@@ -6,6 +6,12 @@ import type { Request, Scope } from "./types.ts";
 
 export type Turn = {
   request: Request;
+  background?: {
+    revision: string;
+    group_version: string;
+    continuity: string;
+    beforeModel: () => Promise<void>;
+  };
   brief: Objective;
   groupVersion: string;
   subject: string;
@@ -49,7 +55,7 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 // Lock the predecessor while copying its allowance. An in-flight reservation
 // either commits first or fails its assignment version check.
 async function predecessor(tx: SQL, key: string[], continuity: string) {
-  const [tenant, id, revision, version] = key;
+  const [tenant, id] = key;
   const {
     rows: [prior],
   } = await tx.query<Prior>(
@@ -63,16 +69,30 @@ async function predecessor(tx: SQL, key: string[], continuity: string) {
     key.slice(0, 6),
   );
   if (!prior || prior.continuity !== continuity) return;
+  if (!(await canContinue(tx, key, prior))) return;
+  if (prior.attempt)
+    await tx.query(
+      `UPDATE assignment_runs SET attempt=NULL,lease_until=NULL
+    WHERE tenant=$1 AND assignment=$2 AND attempt=$3`,
+      [tenant, id, prior.attempt],
+    );
+  return prior;
+}
+
+async function canContinue(tx: SQL, key: string[], prior: Pick<Prior, "revision" | "group_version">) {
   // Intervening pauses, changes of authority and new audience confirmations
   // break automatic continuation, even if the original members later return.
+  const [tenant, id, revision, version] = key;
   if (version === "0") {
     const blocked = await tx.query(
       `SELECT 1 FROM assignment_revisions
     WHERE tenant=$1 AND assignment=$2 AND revision>$3 AND revision<=$4
-    AND (waiting_for IS NOT NULL OR question IS NOT NULL OR source_withdrawn) LIMIT 1`,
+    AND (waiting_for IS NOT NULL OR question IS NOT NULL OR source_withdrawn
+      OR purpose IS DISTINCT FROM (SELECT purpose FROM assignment_revisions
+        WHERE tenant=$1 AND assignment=$2 AND revision=$3)) LIMIT 1`,
       [tenant, id, prior.revision, revision],
     );
-    if (blocked.rows.length) return;
+    return !blocked.rows.length;
   } else {
     const allowed = await tx.query(
       `SELECT 1 FROM assignment_group_events
@@ -81,15 +101,8 @@ async function predecessor(tx: SQL, key: string[], continuity: string) {
     HAVING count(*)=$4::bigint-$3::bigint`,
       [tenant, id, prior.group_version, version],
     );
-    if (!allowed.rows.length) return;
+    return !!allowed.rows.length;
   }
-  if (prior.attempt)
-    await tx.query(
-      `UPDATE assignment_runs SET attempt=NULL,lease_until=NULL
-    WHERE tenant=$1 AND assignment=$2 AND attempt=$3`,
-      [tenant, id, prior.attempt],
-    );
-  return prior;
 }
 
 export function runIdentity(scope: Scope, turn: Turn, policy: Limits, sources: string) {
@@ -122,6 +135,26 @@ export function runIdentity(scope: Scope, turn: Turn, policy: Limits, sources: s
   return { key, signature, continuity, basis };
 }
 
+// Re-read the exact server checkpoint. A report supplied by the host cannot
+// attest to the plan, the actor or the cited evidence.
+export async function verifiedRun(
+  sql: SQL,
+  { key, signature }: ReturnType<typeof runIdentity>,
+  planRevision: number,
+  lock = false,
+) {
+  const {
+    rows: [run],
+  } = await sql.query<{ steps: Checkpoint[] }>(
+    `SELECT steps FROM assignment_runs WHERE tenant=$1 AND assignment=$2 AND revision=$3
+     AND group_version=$4 AND subject=$5 AND policy_revision=$6 AND actor=$7 AND signature=$8
+     AND jsonb_array_length(plan_changes)+1=$9 AND attempt IS NULL ${lock ? "FOR SHARE" : ""}`,
+    [...key, signature, planRevision],
+  );
+  if (run?.steps.length && run.steps.every((s) => s.status === "verified" && s.proof?.evidence.length))
+    return run.steps;
+}
+
 export async function claim(
   db: Database,
   scope: Scope,
@@ -132,8 +165,15 @@ export async function claim(
 ) {
   const { key, signature, continuity, basis } = runIdentity(scope, turn, policy, sources);
   const { saved, prior } = await db.transaction(async (tx) => {
+    const watch = turn.background;
+    const advanced = watch && (watch.revision !== key[2] || watch.group_version !== key[3]);
+    if (watch && watch.continuity !== continuity) throw new Error(stopped);
+    if (advanced) {
+      if (watch.group_version !== "0" && watch.revision !== key[2]) throw new Error(stopped);
+      if (!(await canContinue(tx, key, watch))) throw new Error(stopped);
+    }
     const prior = continuity ? await predecessor(tx, key, continuity) : undefined;
-    if (continuing && !prior) throw new Error(stopped);
+    if ((continuing || advanced) && !prior) throw new Error(stopped);
     const {
       rows: [saved],
     } = await tx.query<Saved>(
@@ -147,6 +187,11 @@ export async function claim(
       [...key, signature, continuity, basis, prior?.calls ?? 0, JSON.stringify(prior?.plan_changes ?? [])],
     );
     if (!saved) throw new Error(stopped);
+    if (
+      watch &&
+      saved.steps.some((s) => !["verified", "pending", "evidence_changed", "waiting"].includes(s.status))
+    )
+      throw new Error(stopped);
     return { saved, prior };
   });
   const params = [...key, saved.attempt];
