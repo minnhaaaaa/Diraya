@@ -118,3 +118,33 @@ CREATE TABLE IF NOT EXISTS assignment_findings (
   PRIMARY KEY (tenant,assignment,id),
   FOREIGN KEY (tenant,assignment) REFERENCES assignment_groups ON DELETE CASCADE
 );
+
+-- Group instructions belong only to the confirmed audience. The private
+-- assignment revision stays with the original owner.
+ALTER TABLE assignment_groups ADD COLUMN IF NOT EXISTS shared_objective text;
+ALTER TABLE assignment_group_events ADD COLUMN IF NOT EXISTS summary_action text;
+ALTER TABLE assignment_group_events ADD COLUMN IF NOT EXISTS work_id uuid;
+CREATE INDEX IF NOT EXISTS assignment_recent_changes
+  ON assignment_group_events(tenant,assignment,version DESC) WHERE summary_action IS NOT NULL;
+
+-- A dependency can only point to existing work in this assignment.
+-- Withdrawal removes the work derived from a finding, including descendants.
+CREATE TABLE IF NOT EXISTS assignment_work (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  created_version bigint NOT NULL,
+  title text NOT NULL CHECK (length(trim(title)) > 0),
+  depends_on uuid,
+  finding uuid,
+  state text NOT NULL DEFAULT 'open' CHECK (state IN ('open','working','blocked','disputed','done')),
+  note text,
+  decision text,
+  PRIMARY KEY (tenant,assignment,id),
+  UNIQUE (tenant,assignment,created_version),
+  FOREIGN KEY (tenant,assignment) REFERENCES assignment_groups ON DELETE CASCADE,
+  FOREIGN KEY (tenant,assignment,depends_on) REFERENCES assignment_work ON DELETE CASCADE,
+  FOREIGN KEY (tenant,assignment,finding) REFERENCES assignment_findings ON DELETE CASCADE,
+  CHECK (depends_on <> id),
+  CHECK (state NOT IN ('blocked','disputed') OR note IS NOT NULL)
+);

@@ -9,11 +9,11 @@ The [Company Brain package](packages/company-brain/README.md) is the first imple
 | Area | Direction | Status |
 |---|---|---|
 | Application | Next.js for the hosted service and admin controls | English and Arabic React source panel implemented. Authenticated host integration pending. |
-| Employee experience | Teams private and group chats with individual Microsoft Entra identities | [Delegated roster checks and English and Arabic cards](packages/company-brain/README.md#multiplayer-collaboration) tested offline. Authenticated host and live delivery pending. |
+| Employee experience | Teams private and group chats with individual Microsoft Entra identities | [Delegated roster checks and English and Arabic cards](packages/company-brain/README.md#multiplayer-collaboration) tested offline. [Progress forms](TEAM.md#shared-progress-and-corrections) exercised in Chromium. Authenticated host and live delivery pending. |
 | Knowledge | Gmail, Outlook, Teams, Slack, SharePoint and Entra directory, independently configured | [Source settings](packages/company-brain/README.md#source-management) persist in PostgreSQL. SharePoint PDF indexing and [delegated Entra employee lookup](packages/company-brain/README.md#directory-links) have offline coverage. Other retrieval adapters remain open. |
 | PDF processing | Page-level text extraction and Arabic and English OCR | Poppler and Tesseract for text and scanned pages in the first worker |
 | Runtime | TypeScript on Node.js 24 | Company Brain package and background worker |
-| Persistence | PostgreSQL for assignment state, revisions, group membership, findings and pending work | [Private recovery](packages/company-brain/README.md#private-assignment-memory) and [shared recovery](TEAM.md#multiplayer-collaboration) tested. Managed hosting, wider steps and action receipts remain proposed. |
+| Persistence | PostgreSQL for assignment state, revisions, group membership, findings, work dependencies and activity | [Private recovery](packages/company-brain/README.md#private-assignment-memory) and [shared recovery](TEAM.md#shared-progress-and-corrections) tested. Managed hosting, automated steps and action receipts remain proposed. |
 | Orchestration | Worker resumes persisted steps and calls typed connector operations | Proposed |
 | Hosting | Azure Container Apps and managed secret storage, evaluating UAE deployment first | Proposed, region unconfirmed |
 | Retrieval | PostgreSQL full-text search and pgvector cosine search combined with RRF | Exact record lookup and [one-hop traversal](packages/company-brain/README.md#record-relationships) use a PostgreSQL GIN index across linked, approved libraries. |

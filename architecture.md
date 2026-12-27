@@ -56,6 +56,14 @@ A private question uses the employee’s permissions. A group question requires 
 
 The group version changes independently of the private revision. An assignment row lock and version check let one concurrent edit win. The activity record identifies a retry of the latest change. Handoff changes the lead, while the personal chat and its grants stay with the owner. The host must check the recipient list again at delivery and verify the result in Teams. Mailbox contributions, chat provisioning and automatic updates to delivered cards are still pending.
 
+### Shared progress and corrections
+
+The [progress service](packages/company-brain/src/progress.ts) records human reports in PostgreSQL. The current title, state, note, decision and optional evidence reference belong to a work item. Each item can wait on one earlier item. This keeps the dependency chain acyclic. A correction reopens the item and clears outdated reports and decisions downstream. A disputed item remains on hold until an authorised decision. A new group goal reopens all undisputed work and leaves the owner’s private instructions untouched.
+
+A single transaction commits the group version, affected items and attributed event. The server checks the audience and rebuilds the [summary](packages/company-brain/README.md#shared-progress-and-corrections) after a form submission. Only visible items feed counts, form choices and recent activity. A missing source permission hides the linked item and its descendants. Withdrawing its finding removes that branch. A new audience starts with the freshly approved objective. Earlier group instructions and activity stay out of the new view.
+
+Progress describes human reports. A completed work item cannot authorise an external operation, verify a deliverable or close an assignment. The host retains responsibility for updating the existing Teams message and checking delivery.
+
 ## Company Brain
 
 | Layer | Contents and boundary |
@@ -155,7 +163,7 @@ A company administrator must allow background monitoring and outbound calls. Onc
 
 The [first implementation](packages/company-brain/README.md#private-assignment-memory) covers private assignment intake, revision history and recovery. PostgreSQL binds each assignment to its organisation, employee and personal chat. A unique opening activity prevents duplicate intake. An edit advances the assignment revision and writes the new instructions together in one transaction. An older worker loses authority to finish when the revision changes.
 
-The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Group state and passage approvals use separate tables under the same assignment. Approvals for external actions, dependent steps and destination receipts remain planned.
+The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Group state and passage approvals use separate tables under the same assignment. Approvals for external actions, automated execution of dependent steps and destination receipts remain planned.
 
 | Record | Minimum information under retention policy |
 |---|---|

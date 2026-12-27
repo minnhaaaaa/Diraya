@@ -157,13 +157,42 @@ const privateCard = cards.invitation(invitation);
 `authorize(access)` must check current assignment rights, action, target and full audience against the organisation’s policy. Being the lead confers no additional grant. `allowText(access, text)` screens the objective, quotations, source labels and URLs for that audience. The reader’s existing source and provider policies still apply. Supply distinct approved display names in a `ReadonlyMap<string, string>` for each card. Use `"en"` or `"ar"`.
 
 1. **Confirm privately.** Show the invitation only to the owner. On a [card submission](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/cards-actions), reconstruct the session and call `submitCollaboration(session, activityId, activity.value)`. It handles confirmation, publication and refresh. Treat the payload as untrusted. Confirmation consumes the current invitation and returns `{ id, revision, version }`. The assignment ID stays the same. Invitations and unpublished passage previews expire after ten minutes.
-2. **Show current work.** In the verified group session, call `const view = await session.summary(id)`, then `cards.summary(view)`. Refresh returns a fresh view. Before sending, verify the destination, version, current permissions and recipients again. Record the actual Teams delivery separately. A private revision change or a new audience requires a new preview. Confirming a changed revision, group or audience clears prior findings. Previously delivered copies cannot be recalled by the reader.
+2. **Show current work.** In the verified group session, call `const view = await session.summary(id)`, then `cards.summary(view)`. Refresh returns a fresh view. Before sending, verify the destination, version, current permissions and recipients again. Record the actual Teams delivery separately. A private revision change or a new audience requires a new preview. Confirming a changed revision, group or audience clears previous findings, work and activity from the shared view. Previously delivered copies cannot be recalled by the reader.
 3. **Ask privately or together.** Pass the current reference to `session.ask(ref, question)`. Personal chats use only the employee’s source access. Group chats require access for every current reader. Recheck before delivering the answer to the originating conversation. Never forward a private answer into the group.
 4. **Share a passage.** In the contributor’s personal chat, `const proposal = await session.previewFinding(ref, question, claimIndex)` runs a fresh question and previews the cited passage at the chosen zero-based claim index. Send `cards.contribution(proposal)` privately. Only the same actor in that chat can publish it. Publication returns the next reference. Refresh the group summary. The service reopens the source and verifies the approved citation on every read. It stores references and a digest, leaving the question, generated reply and copied excerpt out of the group record.
 5. **Follow up or withdraw.** Use `session.ask(ref, question, finding.id)` for a question restricted to one visible passage. This skips embedding and broader search. The contributor can call `session.change(ref, activityId, { kind: "withdraw", finding: finding.id })`. Removing a source invalidates dependent findings. No contribution teaches the Company Brain.
 6. **Coordinate.** Use `change` with `{ kind: "handoff", to: memberId }`, or a permitted `pause`, `resume`, `takeover` or `cancel` action. Handoff changes the lead without transferring private grants or ownership. Cancellation closes only the shared work. Use the returned version for the next change. A retry of the most recent identical activity can recover its result. For a stale edit, reload the current summary before acting again.
 
 The [multiplayer tests](test/collaboration.test.ts) cover the service and card payloads with controlled dependencies. Contributions currently use authorised SharePoint PDF passages. See the [joint Teams walkthrough](../../TEAM.md#multiplayer-collaboration) for delivery, identity and mailbox checks still required.
+
+### Shared progress and corrections
+
+Apply [assignments.sql](assignments.sql) after [schema.sql](schema.sql), including on existing deployments. The upgrade preserves current groups and their replay records. Use the verified **group** conversation for these edits. A personal session cannot submit one. Authorise each action and screen text at write and read time. The policy receives the item ID in `target` for item edits, the prerequisite for an addition and the requested `report` for a status update. A handoff still targets a member.
+
+| Group change passed to `session.change(ref, activityId, change)` | Effect |
+|---|---|
+| `{ kind: "add", text, dependsOn?, finding? }` | Add work. Optionally link one existing prerequisite and one published finding from the same visible assignment. |
+| `{ kind: "update", item, state, text? }` | Report `working`, `blocked` or `done`. A blocker requires an explanation. An outstanding prerequisite prevents reporting progress on the dependent item. |
+| `{ kind: "correct", item, text }` | Replace the title and reopen that item and its downstream work. Independent items retain their reports. |
+| `{ kind: "dispute", item, text }` | Flag conflicting instructions. Only an authorised decision can release the hold. |
+| `{ kind: "decide", item, text }` | Record a decision and reopen the item for work. The organisation selects who may decide. |
+| `{ kind: "redirect", text }` | Replace the group goal and reopen all work except outstanding disputes. Private assignment memory stays unchanged. |
+
+Updates stay in assignment storage. Never add private messages, copied source text or unapproved details to a title, note, goal or decision. Bind source-dependent work to the published finding. Access loss hides the item and descendants from the summary, controls, counts and history. Withdrawing the finding or disconnecting its source removes that branch. A changed audience, destination or private revision clears the previous group projection on confirmation. No update enters retrieval or model context.
+
+Each commit advances the group version, stops answers based on the previous version and expires unconfirmed passage previews. During a pause, corrections, decisions and goal changes leave the pause in place. Only the current state and the five latest visible changes appear in the [card](src/cards.ts). The counts reflect participant reports. They do not establish that an external operation succeeded.
+
+```ts
+// In the authenticated Teams group activity handler, using the existing session.
+const cards = collaborationCards(locale, verifiedLabels, organisationTimeZone);
+const result = await submitCollaboration(session, activityId, activity.value);
+if ("work" in result) {
+  const updatedCard = cards.summary(result);
+  // Recheck recipients and version, replace the existing message and verify delivery.
+}
+```
+
+The [card actions](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/cards-actions) return a fresh group view on refresh and after each successful work edit. For a chat command, use `session.change` followed by `session.summary(ref.id)`. The authenticated host supplies the message binding and checks delivery. If the view cannot be refreshed after a write, recover from the current summary or retry the identical activity. Never replay a stale correction against a newer version automatically. See the [progress tests](test/progress.test.ts) and [live checkpoint](../../TEAM.md#shared-progress-and-corrections).
 
 ## Retrieval and answers
 

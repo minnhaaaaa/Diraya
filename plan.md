@@ -2,7 +2,7 @@
 
 [Overview](README.md) · [Architecture](architecture.md) · [Technology decisions](tech_stack.md)
 
-**Status · 27 December 2026** — The Company Brain supports private assignments, admin source controls, a [knowledge graph](packages/company-brain/README.md#knowledge-graph) and [conflict handling across linked sources](packages/company-brain/README.md#linked-sources-and-conflicts). The first [multiplayer service](packages/company-brain/README.md#multiplayer-collaboration) supports one existing Teams group chat per assignment, private passage previews, questions and handoff. The [test record](TEAM.md#multiplayer-collaboration) covers offline checks, concurrent writes and restart. Production release checks remain open.
+**Status · 27 December 2026** — The Company Brain supports private assignments, admin source controls, a [knowledge graph](packages/company-brain/README.md#knowledge-graph) and [conflict handling across linked sources](packages/company-brain/README.md#linked-sources-and-conflicts). The first [multiplayer service](packages/company-brain/README.md#multiplayer-collaboration) supports one existing Teams group chat per assignment, private passage previews, questions, handoff and [shared progress](packages/company-brain/README.md#shared-progress-and-corrections). The [test record](TEAM.md#shared-progress-and-corrections) covers offline checks, card rendering, concurrent corrections and restart. Production release checks remain open.
 
 ## Product direction
 
@@ -17,7 +17,7 @@ The [employee experience](README.md#how-employees-work-with-diraya) defines the 
 [Minha owns all three features end to end](TEAM.md#who-owns-what). Each must pass its live checks before launch.
 
 - **Company Brain** [learns automatically from connected company sources](architecture.md#automatic-company-knowledge). No direct uploads or manual knowledge submissions. Verify current answers during initial sync, after changes and after revocation.
-- **Multiplayer collaboration** keeps the same assignment ID when colleagues join. Connect the tested service and bilingual cards to the Teams host. Verify delivery under two real identities, then extend contributions beyond approved SharePoint PDF passages to individual mailboxes.
+- **Multiplayer collaboration** keeps the same assignment ID when colleagues join. Colleagues can report progress, flag conflicting instructions, record decisions and correct work. Connect the returned summary to the existing Teams message so both people see changes in place. Verify delivery under two real identities, then extend contributions beyond approved SharePoint PDF passages to individual mailboxes.
 - **Dynamic agent orchestration** decides when to work directly or delegate, respects dependencies and revises plans after corrections. Verify both simple and parallel work on new objectives without hard-coded workflows.
 
 ## Optional feature under consideration

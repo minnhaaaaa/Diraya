@@ -153,6 +153,16 @@ Chromium checks used the React panel with the server API, an isolated database a
 
 **Next joint check** — The teammate connects the authenticated Teams host, delegated roster and delivery receipts. Minha connects the private previews, group summary, questions and controls. Use two authorised employees in an existing Teams group chat. Compare the private preview to the delivered card, open the PDF page as both readers, ask a follow-up, hand off, restart, revoke access and verify the next answer and refresh. Record the actual destinations and any failures. Repeat with both mailboxes once the adapters support them. Live acceptance stays open.
 
+### Shared progress and corrections
+
+**27 December 2026 · Partial evidence for checks 04, 05, 06, 07, 08, 09 and 11.** The [server and card contract](packages/company-brain/README.md#shared-progress-and-corrections) covers group instructions, reported progress and decisions. The frozen install and type check passed. All 140 offline tests passed, including 22 in the [multiplayer](packages/company-brain/test/collaboration.test.ts) and [progress](packages/company-brain/test/progress.test.ts) files. No live tenant, customer documents or paid model calls were used.
+
+- A correction reopened a three-item chain, retained an independent report and stopped an in-flight answer before verification. A duplicate submission after a failed refresh produced one change. A disputed instruction held its branch until an authorised decision. Losing access to a linked PDF hid the affected titles, counts, activity and form choices. Withdrawal or source removal removed that work. Private instructions and the Company Brain index stayed unchanged.
+- On PostgreSQL 18.7 the migration ran twice over an existing group. Two separate connections corrected group version 6 simultaneously. One advanced to version 7. Restarting PostgreSQL and Node restored identical work and activity. Retrying the winning edit, deciding a dispute, handing off and deleting the assignment under retention all passed.
+- The first Chromium render showed clipped buttons at 390 pixels, left-aligned Arabic in an RTL host and repeated language warnings. Splitting the controls across two rows and setting direction and language at card level fixed these issues. With Adaptive Cards 3.0.6, all 18 form submissions across English and Arabic at 360, 390 and 768 pixels passed. A separate two-page browser walkthrough submitted ten changes through the service and compared both participants’ views after each change. All ten matched under controlled identity and policy checks.
+
+**Next joint check** — Use the hosted Teams app with two authorised work identities. Update one existing group card after each change and verify delivery from both accounts. Correct a prerequisite after marking two steps done, keep an independent item intact, flag a conflict and confirm only the designated person can resolve it. Compare each view after retry, handoff, source revocation and restart. Record arrival times, the message ID and any disclosure or duplicate. Live acceptance remains open.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.
@@ -174,10 +184,11 @@ Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence
 
 ### 3. Complete a multiplayer assignment (03, 04, 05, 07)
 
-- **Minha** — Build sharing previews, invitations, contributions, pause, resume, takeover, handoff and cancellation. Support dynamic planning, temporary workers, dependency tracking and revised approvals. Own directory lookup, Teams and mail retrieval, audience checks and provenance for every contribution.
+- **Minha** — Build sharing previews, invitations, contributions, progress reports, corrections, decisions, pause, resume, takeover, handoff and cancellation. Support dynamic planning, temporary workers, dependency tracking and revised approvals. Own directory lookup, Teams and mail retrieval, audience checks and provenance for every contribution.
 - **Teammate** — Verify each participant’s Teams identity and group membership. Deliver private and shared updates to the destinations authorised by the assignment service. Handle lost consent and membership changes.
 - [ ] **Live test** — Start privately. Invite the second person without mailbox access. Compare the preview against what actually appears. The colleague contributes a correction, takes over and hands back the same assignment. Confirm competing automation stops and private evidence stays private after handoff.
 - [ ] **Two-mailbox test** — Use separate employee accounts with approved work records. The first person asks privately about an Outlook message and a shared SharePoint PDF. Invite the second person, who privately checks their own Gmail and contributes one permitted fact. Verify both see the updated result under the same assignment ID. Compare the private and shared chats, model inputs, citations and notifications. Neither person should gain the other’s private email, and no unshared detail should appear in the group. Repeat after removing a participant and check that future access stops.
+- [ ] **Shared progress test** — Run the [two-person correction and delivery walkthrough](#shared-progress-and-corrections) in English and Arabic. Check the waiting branch, reported counts, activity labels and decision authority on both clients.
 - [ ] **Adaptation test** — Try a new objective with independent and dependent steps. Inspect execution history for useful parallel work and correct ordering. Change one input after approval. Only affected work should pause, and the old approval must no longer authorise the change.
 
 ### 4. Verify a real write and recover safely (07, 08, 09)

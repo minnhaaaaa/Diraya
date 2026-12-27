@@ -1,4 +1,5 @@
 import type { collaboration } from "./collaboration.ts";
+import type { WorkChange } from "./progress.ts";
 import type { Citation } from "./index.ts";
 import { readableText } from "./ranking.ts";
 
@@ -7,9 +8,21 @@ type Result<K extends keyof Session> = Awaited<ReturnType<Session[K]>>;
 
 // Return an attachment for the Teams host, never send it from the reader.
 // Resolve labels in the current tenant and for this card's audience.
-export function collaborationCards(locale: "en" | "ar", labels: ReadonlyMap<string, string>) {
+export function collaborationCards(
+  locale: "en" | "ar",
+  labels: ReadonlyMap<string, string>,
+  timeZone = "UTC",
+) {
   const ar = locale === "ar";
   const local = (english: string, arabic: string) => (ar ? arabic : english);
+  const time = new Intl.DateTimeFormat(ar ? "ar-AE" : "en-GB", {
+    timeZone,
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
   function name(id: string) {
     const value = labels.get(id);
     if (!value?.trim()) throw new Error("Participant label unavailable");
@@ -23,7 +36,9 @@ export function collaborationCards(locale: "en" | "ar", labels: ReadonlyMap<stri
       ...(heading ? { weight: "Bolder", size: "Medium" } : {}),
       ...(link ? { color: "Accent", selectAction: { type: "Action.OpenUrl", url: link } } : {}),
     };
-    return { type: "RichTextBlock", horizontalAlignment: ar ? "Right" : "Left", inlines: [run] };
+    // The renderer aligns relative to the card direction. "Right" in an RTL
+    // container would put Arabic at the left edge.
+    return { type: "RichTextBlock", inlines: [run] };
   }
   function source(page: Citation) {
     const url = new URL(page.url);
@@ -48,15 +63,21 @@ export function collaborationCards(locale: "en" | "ar", labels: ReadonlyMap<stri
       throw new Error("Participant labels must distinguish all readers");
     return [line(local("Shared with", "المشاركون"), true), line(names.join(local(", ", "، ")))];
   }
-  function card(body: ReturnType<typeof line>[], title: string, data: object) {
+  function card(
+    body: (ReturnType<typeof line> | { type: string; actions: ReturnType<typeof editor>[] })[],
+    title: string,
+    data: object,
+    extra: ReturnType<typeof editor>[] = [],
+  ) {
     return {
       contentType: "application/vnd.microsoft.card.adaptive",
       content: {
         type: "AdaptiveCard",
         version: "1.2",
         lang: locale,
+        rtl: ar,
         body,
-        actions: [{ type: "Action.Submit", title, data }],
+        actions: [{ type: "Action.Submit", title, data }, ...extra] as const,
       },
     };
   }
@@ -76,8 +97,8 @@ export function collaborationCards(locale: "en" | "ar", labels: ReadonlyMap<stri
           ? [
               line(
                 local(
-                  "Changing the audience clears previously shared findings.",
-                  "عند تغيير المشاركين تُزال النتائج التي تمت مشاركتها سابقًا.",
+                  "Changing the group, audience or private revision clears shared work and findings.",
+                  "يؤدي تغيير المجموعة أو المشاركين أو نسخة المهمة الخاصة إلى إزالة العمل والنتائج المشتركة.",
                 ),
               ),
             ]
@@ -104,7 +125,161 @@ export function collaborationCards(locale: "en" | "ar", labels: ReadonlyMap<stri
       { action: "publish", ...p.assignment, finding: p.id },
     );
   }
+  type View = Result<"summary">;
+  const state = {
+    open: local("Open", "لم يبدأ"),
+    working: local("In progress", "قيد التنفيذ"),
+    blocked: local("Blocked", "متعثر"),
+    disputed: local("Decision needed", "بانتظار قرار"),
+    done: local("Reported done", "أُبلغ عن إنجازه"),
+  };
+  function editor(view: View, action: string, title: string, body: object[]) {
+    const { id, revision, version } = view;
+    return {
+      type: "Action.ShowCard",
+      title,
+      card: {
+        type: "AdaptiveCard",
+        rtl: ar,
+        body,
+        actions: [
+          {
+            type: "Action.Submit",
+            title: local("Share with group", "مشاركة مع المجموعة"),
+            data: { action, id, revision, version },
+          },
+        ],
+      },
+    };
+  }
+  function editors(view: View) {
+    if (view.status === "cancelled") return { work: [], goal: [] };
+    const active = view.status === "active";
+    const choices = view.work.map((w, i) => ({ title: readableText(`${i + 1}. ${w.title}`), value: w.id }));
+    const text = (id: string) => ({ type: "Input.Text", id, isMultiline: true, maxLength: 2000 });
+    const forms = [];
+    if (active)
+      forms.push(
+        editor(view, "add", local("Add work", "إضافة عمل"), [
+          line(local("What needs doing?", "ما العمل المطلوب؟"), true),
+          text("task"),
+          ...(choices.length
+            ? [
+                line(local("Wait for another item (optional)", "انتظار بند آخر (اختياري)")),
+                { type: "Input.ChoiceSet", id: "dependsOn", choices },
+              ]
+            : []),
+          ...(view.findings.length
+            ? [
+                line(local("Supporting passage (optional)", "المقتطف الداعم (اختياري)")),
+                {
+                  type: "Input.ChoiceSet",
+                  id: "finding",
+                  choices: view.findings.map((f, i) => ({
+                    value: f.id,
+                    title: readableText(
+                      `${i + 1}. ${f.citation.title} · ${local("Page", "صفحة")} ${f.citation.page}`,
+                    ),
+                  })),
+                },
+              ]
+            : []),
+        ]),
+      );
+    if (choices.length)
+      forms.push(
+        editor(view, "progress", local("Update work", "تحديث العمل"), [
+          line(local("Work item", "بند العمل"), true),
+          { type: "Input.ChoiceSet", id: "item", choices },
+          line(local("Change", "التغيير"), true),
+          {
+            type: "Input.ChoiceSet",
+            id: "operation",
+            choices: [
+              ...(active
+                ? [
+                    { value: "working", title: local("Start or update work", "بدء العمل أو تحديثه") },
+                    { value: "blocked", title: local("Report a blocker", "الإبلاغ عن عائق") },
+                    { value: "done", title: local("Report as done", "الإبلاغ عن الإنجاز") },
+                    {
+                      value: "dispute",
+                      title: local("Flag conflicting instructions", "الإبلاغ عن تعليمات متعارضة"),
+                    },
+                  ]
+                : []),
+              { value: "decide", title: local("Record a decision", "تسجيل قرار") },
+              { value: "correct", title: local("Correct and reopen this item", "تصحيح البند وإعادة فتحه") },
+            ],
+          },
+          line(
+            local(
+              "Add a note, explain the blocker or enter the corrected wording or decision.",
+              "أضف ملاحظة، أو اشرح العائق، أو اكتب التصحيح أو القرار.",
+            ),
+          ),
+          text("detail"),
+        ]),
+      );
+    const goal = [
+      editor(view, "redirect", local("Change goal", "تغيير الهدف"), [
+        line(
+          local(
+            "This reopens all work in this group. Enter the new goal.",
+            "سيُعاد فتح كل العمل في المجموعة. اكتب الهدف الجديد.",
+          ),
+        ),
+        text("goal"),
+      ]),
+    ];
+    return { work: forms.length ? [{ type: "ActionSet", actions: forms }] : [], goal };
+  }
+  function tracking(p: View) {
+    const lines = [];
+    const number = (id: string) => p.work.findIndex((w) => w.id === id) + 1;
+    const { done, total, blocked } = p.progress;
+    if (total)
+      lines.push(
+        line(
+          local(
+            `Reported done ${done} of ${total} · Blocked ${blocked}`,
+            `أُبلغ عن إنجاز ${done} من ${total} · المتعثر ${blocked}`,
+          ),
+          true,
+        ),
+      );
+    for (const [i, w] of p.work.entries()) {
+      const label = w.waiting && w.state === "open" ? local("Waiting", "قيد الانتظار") : state[w.state];
+      lines.push(line(`${i + 1}. ${w.title} · ${label}`, true));
+      if (w.waiting && w.dependsOn)
+        lines.push(line(local("Waiting for item ", "بانتظار البند ") + number(w.dependsOn)));
+      if (w.note) lines.push(line(w.note));
+      if (w.decision) lines.push(line(local("Decision · ", "القرار · ") + w.decision));
+      if (w.finding) lines.push(source(p.findings.find((f) => f.id === w.finding)!.citation));
+    }
+    const events = {
+      add: local("Added work", "إضافة بند"),
+      working: local("Updated work", "تحديث العمل"),
+      blocked: local("Reported a blocker", "الإبلاغ عن عائق"),
+      done: state.done,
+      dispute: local("Requested a decision", "طلب قرار"),
+      decide: local("Recorded a decision", "تسجيل قرار"),
+      correct: local("Corrected work", "تصحيح بند"),
+      redirect: local("Changed goal", "تغيير الهدف"),
+      pause: local("Paused", "إيقاف مؤقت"),
+      resume: local("Resumed", "استئناف"),
+      handoff: local("Handed off", "تسليم المسؤولية"),
+      takeover: local("Took over", "تولّي المسؤولية"),
+      cancel: local("Cancelled", "إلغاء"),
+    };
+    if (p.activity.length) lines.push(line(local("Recent changes", "آخر التغييرات"), true));
+    for (const event of p.activity) {
+      const label = events[event.action] + (event.item ? ` #${number(event.item)}` : "");
+      lines.push(line([name(event.actor), label, time.format(event.at)].join(" · ")));
+    }
+    return lines;
+  }
   function summary(p: Result<"summary">) {
+    const forms = editors(p);
     const status = {
       active: local("In progress", "قيد التنفيذ"),
       paused: local("Paused", "متوقفة مؤقتًا"),
@@ -115,10 +290,13 @@ export function collaborationCards(locale: "en" | "ar", labels: ReadonlyMap<stri
         line(p.objective, true),
         line([status[p.status], local("Lead", "مسؤول المهمة"), name(p.lead)].join(" · ")),
         ...audience(p.audience),
+        ...tracking(p),
         ...p.findings.flatMap((f) => finding(f.actor, f.citation)),
+        ...forms.work,
       ],
       local("Refresh", "تحديث"),
       { action: "refresh", id: p.id },
+      forms.goal,
     );
   }
   return { invitation, contribution, summary };
@@ -128,16 +306,48 @@ export function collaborationCards(locale: "en" | "ar", labels: ReadonlyMap<stri
 // Card data is untrusted. All approvals and current grants are rechecked.
 export async function submitCollaboration(session: Session, activity: string, data: unknown) {
   if (!data || typeof data !== "object") throw new Error("Invalid collaboration action");
-  const { action, token, id, version, revision, finding } = data as Record<string, unknown>;
+  const { action, token, id, version, revision, finding, dependsOn, task, goal, operation, detail, item } =
+    data as Record<string, unknown>;
   if (action === "confirm" && typeof token === "string") return session.confirm(token);
   if (action === "refresh" && typeof id === "string") return session.summary(id);
+  if (typeof id !== "string" || typeof revision !== "string" || typeof version !== "string")
+    throw new Error("Invalid collaboration action");
+  const ref = { id, revision, version };
+  if (action === "publish" && typeof finding === "string")
+    return session.change(ref, activity, { kind: "publish", finding });
+  // Return the newly authorised view so the host can replace this group card
+  // immediately. A private approval still returns only a reference.
+  async function apply(edit: WorkChange) {
+    const saved = await session.change(ref, activity, edit);
+    return session.summary(saved.id);
+  }
+  if (action === "redirect" && typeof goal === "string") return apply({ kind: "redirect", text: goal });
   if (
-    action === "publish" &&
-    typeof id === "string" &&
-    typeof revision === "string" &&
-    typeof version === "string" &&
-    typeof finding === "string"
+    action === "add" &&
+    typeof task === "string" &&
+    (dependsOn === undefined || typeof dependsOn === "string") &&
+    (finding === undefined || typeof finding === "string")
   )
-    return session.change({ id, revision, version }, activity, { kind: "publish", finding });
+    return apply({
+      kind: "add",
+      text: task,
+      dependsOn: dependsOn || undefined,
+      finding: finding || undefined,
+    });
+  if (
+    action === "progress" &&
+    typeof item === "string" &&
+    (detail === undefined || typeof detail === "string")
+  ) {
+    if (operation === "working" || operation === "blocked" || operation === "done")
+      return apply({
+        kind: "update",
+        item,
+        state: operation,
+        text: detail || undefined,
+      });
+    if ((operation === "dispute" || operation === "decide" || operation === "correct") && detail)
+      return apply({ kind: operation, item, text: detail });
+  }
   throw new Error("Invalid collaboration action");
 }

@@ -3,6 +3,15 @@ import type { AssignmentRef, PrivateChat } from "./assignments.ts";
 import type { Answer, Citation } from "./index.ts";
 import { evidenceDrives, sourceLock, type Database, type SQL } from "./db.ts";
 import { readableText } from "./ranking.ts";
+import {
+  canChange,
+  isWorkChange,
+  progress,
+  saveWork,
+  visibleWork,
+  workChange,
+  type WorkChange,
+} from "./progress.ts";
 import type { Request } from "./types.ts";
 
 type Chat = PrivateChat & { kind: "personal" | "group" };
@@ -12,6 +21,7 @@ export type Roster = (
 export type SharedRef = Readonly<AssignmentRef & { version: string }>;
 type Status = "active" | "paused" | "cancelled";
 export type SharedChange =
+  | WorkChange
   | { kind: "pause" | "resume" | "cancel" | "takeover" }
   | { kind: "handoff"; to: string }
   | { kind: "publish" | "withdraw"; finding: string };
@@ -27,6 +37,7 @@ type Access = SharedRef &
     action: "invite" | "read" | "ask" | "propose" | SharedChange["kind"];
     lead: string;
     target?: string;
+    report?: "working" | "blocked" | "done";
   }>;
 
 export type CollaborationOptions = {
@@ -99,20 +110,32 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
   const chat = Object.freeze({ tenant, actor, conversation, kind });
   const { authorize, allowText, members } = options;
 
-  function access(group: Proposal, action: Access["action"], target?: string): Access {
+  function access(
+    group: Proposal,
+    action: Access["action"],
+    target?: string,
+    report?: Access["report"],
+  ): Access {
     const { destination, audience, lead } = group;
-    return Object.freeze({ ...refOf(group), chat, destination, audience, lead, action, target });
+    return Object.freeze({ ...refOf(group), chat, destination, audience, lead, action, target, report });
+  }
+
+  function readAccess(a: Access): Access {
+    return Object.freeze({ ...a, action: "read", target: undefined, report: undefined });
   }
 
   async function guard(a: Access) {
     if (a.action !== "invite" && a.action !== "read")
-      requireAccess((await authorize(Object.freeze({ ...a, action: "read", target: undefined }))) === true);
+      requireAccess((await authorize(readAccess(a))) === true);
     requireAccess((await authorize(a)) === true);
   }
 
   async function screened(a: Access, value: string) {
     for (const text of new Set([value, readableText(value)])) {
       if (!text.trim() || (await allowText(a, text)) !== true) return false;
+      // Permission to edit cannot unhide an item withheld from the summary.
+      if (a.action !== "invite" && a.action !== "read" && (await allowText(readAccess(a), text)) !== true)
+        return false;
     }
     return true;
   }
@@ -142,10 +165,11 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       lead: string | null;
       status: Status | null;
     }>(
-      `SELECT r.objective,coalesce(g.version,0)::text AS version,g.lead,g.status
+      `SELECT coalesce(CASE WHEN g.revision=a.revision AND g.destination=$6 AND g.audience=$7::text[]
+         THEN g.shared_objective END,r.objective) AS objective,coalesce(g.version,0)::text AS version,g.lead,g.status
         FROM ${assignment} LEFT JOIN assignment_groups g ON g.tenant=a.tenant AND g.assignment=a.id
         WHERE a.tenant=$1 AND a.id=$2 AND a.revision=$3 AND a.owner_id=$4 AND a.conversation=$5 AND ${live}`,
-      [tenant, ref.id, ref.revision, actor, conversation],
+      [tenant, ref.id, ref.revision, actor, conversation, destination, audience],
     );
     const row = rows[0];
     requireAccess(row && row.status !== "cancelled");
@@ -222,7 +246,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
         VALUES($1,$2,$3,1,$4,$5,$6,$7)
         ON CONFLICT (tenant,assignment) DO UPDATE SET revision=excluded.revision,
           destination=excluded.destination,audience=excluded.audience,lead=excluded.lead,
-          status=excluded.status,version=assignment_groups.version+1,updated_at=clock_timestamp()
+          shared_objective=NULL,status=excluded.status,version=assignment_groups.version+1,updated_at=clock_timestamp()
           WHERE assignment_groups.version=$8
         RETURNING assignment AS id,revision::text,version::text`,
         [
@@ -238,16 +262,28 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       );
       requireAccess(result.rows[0]);
       // An earlier audience's approval never travels to a new chat.
+      await tx.query("DELETE FROM assignment_work WHERE tenant=$1 AND assignment=$2", [tenant, group.id]);
+      await tx.query(
+        `UPDATE assignment_group_events SET summary_action=NULL,work_id=NULL
+        WHERE tenant=$1 AND assignment=$2 AND summary_action IS NOT NULL`,
+        [tenant, group.id],
+      );
       await tx.query("DELETE FROM assignment_findings WHERE tenant=$1 AND assignment=$2", [tenant, group.id]);
       return result.rows[0];
     });
   }
 
-  async function session(id: string, action: Access["action"], ref?: SharedRef, target?: string) {
+  async function session(
+    id: string,
+    action: Access["action"],
+    ref?: SharedRef,
+    target?: string,
+    report?: Access["report"],
+  ) {
     valid(id);
     const { rows } = await db.query<Group>(
       `SELECT a.id,a.revision::text,g.version::text,g.destination,g.audience,g.lead,
-        g.status,g.updated_at AS "updatedAt",r.objective,r.purpose
+        g.status,g.updated_at AS "updatedAt",coalesce(g.shared_objective,r.objective) AS objective,r.purpose
        FROM ${currentGroup} WHERE a.tenant=$1 AND a.id=$2 AND $3=ANY(g.audience)
           AND ($4 OR g.destination=$5) AND ${live}`,
       [tenant, id, actor, kind === "personal", conversation],
@@ -256,7 +292,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     requireAccess(group);
     if (ref) requireAccess(group.revision === ref.revision && group.version === ref.version);
     Object.freeze(group.audience);
-    const a = access(group, action, target);
+    const a = access(group, action, target, report);
     const check = async () => {
       await guard(a);
       if (action === "propose") await guard(access(group, "ask"));
@@ -299,15 +335,14 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     return page;
   }
 
-  async function summary(id: string) {
-    const s = await session(id, "read");
+  async function sharedWork(s: Session) {
     const { group } = s;
     const findings: SharedFinding[] = [];
     if (group.status !== "cancelled") {
       const { rows } = await db.query<Finding>(
         `SELECT id,actor,passage,origin,preferred,fingerprint,shared_at AS "sharedAt" FROM assignment_findings
          WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL ORDER BY shared_at,id`,
-        [tenant, id],
+        [tenant, group.id],
       );
       for (const finding of rows) {
         const citation = await disclose(s, finding);
@@ -315,9 +350,18 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
           findings.push({ id: finding.id, actor: finding.actor, sharedAt: finding.sharedAt, citation });
       }
     }
+    const available = new Set(findings.map((f) => f.id));
+    const items = await visibleWork(db, tenant, group.id, available, (text) => screened(s.a, text));
+    return { findings, available, items };
+  }
+
+  async function summary(id: string) {
+    const s = await session(id, "read");
+    const { findings, items } = await sharedWork(s);
+    const changes = await progress(db, tenant, id, items);
     await s.checkAudience();
-    const { purpose: _, ...shared } = group;
-    return { ...shared, findings };
+    const { purpose: _, ...shared } = s.group;
+    return { ...shared, findings, ...changes };
   }
 
   async function run(s: Session, question: string, finding?: Finding) {
@@ -436,10 +480,13 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
   async function change(input: SharedRef, activity: string, command: SharedChange): Promise<SharedRef> {
     const ref = refOf(input);
     valid(activity);
-    const edit = structuredClone(command);
+    const work = isWorkChange(command) ? workChange(command) : undefined;
+    const edit = work ?? structuredClone(command);
     const action = edit.kind;
     requireAccess(
-      ["pause", "resume", "cancel", "takeover", "handoff", "publish", "withdraw"].includes(action),
+      work
+        ? kind === "group"
+        : ["pause", "resume", "cancel", "takeover", "handoff", "publish", "withdraw"].includes(action),
     );
     const target = action === "handoff" ? edit.to : action === "takeover" ? actor : undefined;
     if (action === "handoff") valid(target);
@@ -451,9 +498,16 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       ref,
       action,
       target,
-      "finding" in edit ? edit.finding : null,
+      work ?? ("finding" in edit ? edit.finding : null),
     ]);
-    const s = await session(ref.id, action, undefined, target);
+    const subject = work && "item" in work ? work.item : work?.kind === "add" ? work.dependsOn : target;
+    const s = await session(
+      ref.id,
+      action,
+      undefined,
+      subject,
+      edit.kind === "update" ? edit.state : undefined,
+    );
     const g = s.group;
     if (g.version !== ref.version || g.revision !== ref.revision) {
       // A redelivered activity can recover the last result, never replay it.
@@ -470,6 +524,15 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     if (action === "publish" || action === "pause") requireAccess(g.status === "active");
     if (target) requireAccess(g.audience.includes(target) && target !== g.lead);
     if (action === "publish") await verifyProposal(s, edit.finding);
+    if (work) {
+      requireAccess(g.status === "active" || ["correct", "decide", "redirect"].includes(work.kind));
+      if (work.text !== undefined) requireAccess(await screened(s.a, work.text));
+      if (work.kind === "redirect") requireAccess(work.text !== g.objective);
+      else if (work.kind !== "add" || work.dependsOn || work.finding) {
+        const { items, available } = await sharedWork(s);
+        requireAccess(canChange(work, items, available));
+      }
+    }
     await s.checkAudience();
     const status =
       action === "cancel"
@@ -484,19 +547,35 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       await lock(tx, ref);
       const { rows } = await tx.query<SharedRef>(
         `
-        UPDATE assignment_groups SET status=$5,lead=$6,version=version+1,updated_at=clock_timestamp()
+        UPDATE assignment_groups SET status=$5,lead=$6,version=version+1,updated_at=clock_timestamp(),
+          shared_objective=coalesce($7,shared_objective)
         WHERE tenant=$1 AND assignment=$2 AND revision=$3 AND version=$4
         RETURNING assignment AS id,revision::text,version::text`,
-        [tenant, g.id, ref.revision, ref.version, status, target ?? g.lead],
+        [
+          tenant,
+          g.id,
+          ref.revision,
+          ref.version,
+          status,
+          target ?? g.lead,
+          action === "redirect" ? edit.text : null,
+        ],
       );
       const updated = rows[0];
       requireAccess(updated);
+      const item = work ? await saveWork(tx, tenant, updated, work) : null;
+      // Findings have their own live disclosure checks. Even their existence
+      // must stay out of the activity feed when access changes.
+      const label =
+        action === "publish" || action === "withdraw" ? null : action === "update" ? edit.state : action;
       const event = await tx.query(
-        `INSERT INTO assignment_group_events(tenant,assignment,actor,activity,action,version,fingerprint)
-        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING version`,
-        [tenant, g.id, actor, activity, action, updated.version, signature],
+        `INSERT INTO assignment_group_events(tenant,assignment,actor,activity,action,version,fingerprint,summary_action,work_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING version`,
+        [tenant, g.id, actor, activity, action, updated.version, signature, label, item],
       );
       requireAccess(event.rows.length);
+      if (action === "cancel")
+        await tx.query("DELETE FROM assignment_work WHERE tenant=$1 AND assignment=$2", [tenant, g.id]);
       if (action === "publish") {
         const saved = await tx.query<Proof>(
           `UPDATE assignment_findings SET shared_at=clock_timestamp()

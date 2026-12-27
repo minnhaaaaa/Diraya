@@ -340,7 +340,7 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
       const old = shared;
       const card = arabic.contribution(proposed);
       assert.equal(card.content.actions[0]!.title, "مشاركة المقتطف");
-      assert.equal(card.content.body[0]!.horizontalAlignment, "Right");
+      assert.equal(card.content.rtl, true);
       assert.doesNotMatch(JSON.stringify(card.content.actions), /RRF-60|example.org|reply/);
       shared = await submitCollaboration(privatePeer(), "share", card.content.actions[0]!.data);
       const before = inputs.length;
@@ -421,6 +421,39 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
   );
 
   await t.test(
+    "correcting work stops an in-flight answer and invalidates previews without changing the private request",
+    async () => {
+      const added = await client(owner).change(shared, "add-review", {
+        kind: "add",
+        text: "Review the answer",
+      });
+      const item = (await client(peer).summary(added.id)).work[0]!.id;
+      const draft = await privatePeer().previewFinding(added, commonQuestion);
+      const before = await preview();
+      onGenerate = async () => {
+        shared = await client(peer).change(added, "correct-review", {
+          kind: "correct",
+          item,
+          text: "راجع الاقتباس",
+        });
+      };
+      onVerify = async () => assert.fail("verified a superseded assignment");
+      await assert.rejects(client(owner).ask(added, commonQuestion), denied);
+      onGenerate = async () => {};
+      onVerify = async () => {};
+      await assert.rejects(privateOwner().confirm(before.token), denied);
+      await assert.rejects(
+        privatePeer().change(shared, "outdated", { kind: "publish", finding: draft.id }),
+        denied,
+      );
+      assert.equal((await memory().resume(task.id)).question, privateQuestion);
+      assert.equal((await client(peer).ask(shared, commonQuestion)).status, "answered");
+      assert.deepEqual(inputs.at(-1), [commonQuestion, common]);
+      assert.equal((await db.query("SELECT * FROM brain_chunks")).rows.length, 2);
+    },
+  );
+
+  await t.test(
     "handoff transfers coordination only, stops the active answer and preserves the private owner",
     async () => {
       role = "owner/handoff";
@@ -436,6 +469,7 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
       onGenerate = async () => {};
       onVerify = async () => {};
       assert.equal((await client(peer).summary(task.id)).lead, peer);
+      assert.equal((await client(peer).summary(task.id)).work[0]?.title, "راجع الاقتباس");
       assert.equal(shared.id, task.id);
       await assert.rejects(memory(peer).resume(task.id), /unavailable/);
       assert.equal((await privatePeer().ask(shared, privateQuestion)).status, "insufficient_evidence");
@@ -481,6 +515,8 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
       const replacement = await privateOwner().preview(task, destination, roster);
       shared = await privateOwner().confirm(replacement.token);
       assert.deepEqual((await client(third).summary(task.id)).findings, []);
+      assert.deepEqual((await client(third).summary(task.id)).work, []);
+      assert.deepEqual((await client(third).summary(task.id)).activity, []);
       await assert.rejects(client(peer).summary(task.id), denied);
       await assert.rejects(privatePeer().ask(shared, commonQuestion), denied);
       shared = await client(third).change(shared, "stop", { kind: "cancel" });
@@ -518,9 +554,75 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
         "assignment_groups",
         "assignment_findings",
         "assignment_group_events",
+        "assignment_work",
       ]) {
         assert.equal((await db.query("SELECT * FROM " + table)).rows.length, 0);
       }
+    },
+  );
+  await t.test(
+    "revoking a citation hides its work, dependents, counts and activity. Withdrawal removes them permanently",
+    async () => {
+      const fresh = await memory().start("with-citation", brief, null);
+      const join = await privateOwner().confirm(
+        (await privateOwner().preview(fresh, destination, people)).token,
+      );
+      const proposal = await privatePeer().previewFinding(join, commonQuestion);
+      const published = await privatePeer().change(join, "publish", {
+        kind: "publish",
+        finding: proposal.id,
+      });
+      const view = () => client(owner).summary(fresh.id);
+      const form = english.summary(await view()).content.body.find((b) => "actions" in b)!.actions[0]!.card
+        .actions[0]!.data;
+      const linked = await submitCollaboration(client(peer), "link", {
+        ...form,
+        finding: proposal.id,
+        task: "Review reference",
+      });
+      const id = (await view()).work[0]!.id;
+      const child = await client(owner).change(linked, "after", {
+        kind: "add",
+        dependsOn: id,
+        text: "Review dependent",
+      });
+      const other = await client(owner).change(child, "other", { kind: "add", text: "Independent" });
+      assert.equal((await view()).progress.total, 3);
+      assert.notEqual(other.version, published.version);
+      const before = inputs.length;
+      await db.close();
+      db = open();
+      assert.equal((await view()).progress.blocked, 1);
+      assert.match(JSON.stringify(english.summary(await view())), /Review reference/);
+      forbid = "guide/peer";
+      const filtered = await view();
+      assert.equal(filtered.progress.total, 1);
+      assert.equal(filtered.activity.length, 1);
+      assert.doesNotMatch(
+        JSON.stringify([filtered, arabic.summary(filtered)]),
+        /Review reference|Review dependent|RRF-60|guide/,
+      );
+      await assert.rejects(
+        client(owner).change(other, "guess", { kind: "update", item: id, state: "done" }),
+        denied,
+      );
+      await assert.rejects(
+        client(owner).change(other, "new", { kind: "add", finding: proposal.id, text: "No access" }),
+        denied,
+      );
+      forbid = "";
+      etag = "2";
+      assert.equal((await view()).progress.total, 1);
+      etag = "1";
+      assert.equal((await view()).progress.total, 3);
+      await client(peer).change(other, "remove", { kind: "withdraw", finding: proposal.id });
+      assert.equal((await view()).progress.total, 1);
+      assert.equal(
+        (await db.query("SELECT * FROM assignment_work WHERE assignment=$1", [fresh.id])).rows.length,
+        1,
+      );
+      assert.equal(inputs.length, before);
+      await memory().remove(fresh);
     },
   );
   await t.test(
@@ -534,7 +636,16 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
         kind: "publish",
         finding: proposal.id,
       });
-      await privateOwner().previewFinding(published, commonQuestion);
+      const attached = await client(owner).change(published, "review", {
+        kind: "add",
+        text: "Relies on source",
+        finding: proposal.id,
+      });
+      const unlinked = await client(peer).change(attached, "independent", {
+        kind: "add",
+        text: "Independent",
+      });
+      await privateOwner().previewFinding(unlinked, commonQuestion);
       const { run } = sourceManagement({
         db,
         admin: { tenant, actor: "admin" },
@@ -548,7 +659,12 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
       assert.equal(review.assignments, 1);
       await run({ action: "confirm", source: "sharepoint", token: review.token });
       const summary = await client(peer).summary(fresh.id);
-      assert.notEqual(summary.version, published.version);
+      assert.notEqual(summary.version, unlinked.version);
+      assert.deepEqual(
+        summary.work.map((item) => item.title),
+        ["Independent"],
+      );
+      assert.equal(summary.activity.length, 1);
       assert.equal(summary.status, "active");
       assert.deepEqual(summary.findings, []);
       assert.deepEqual((await db.query("SELECT * FROM assignment_findings")).rows, []);
