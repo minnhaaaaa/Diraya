@@ -143,6 +143,16 @@ Chromium checks used the React panel with the server API, an isolated database a
 
 **Next joint check** — Agree on the authoritative revisions and reader permissions with the organisation. Use two approved libraries, an employee code eligible for directory lookup and two work identities. Ask the same question in English and Arabic in Teams. Verify each original page and the exact Entra match. Test a tie, a private record, a changed approval, a revoked reader and a disconnect after restart. Confirm that only authorised recipients see the disputed pages and that no chat decision changes the shared index. Record successes and failures separately from provider requests, cost, latency and delivery evidence. Live acceptance remains open.
 
+### Multiplayer collaboration
+
+**27 December 2026 · Partial evidence for checks 04, 05, 06, 07, 08, 09, 10 and 12.** The [service and Teams cards](packages/company-brain/README.md#multiplayer-collaboration) keep one assignment ID across the personal and group chats. The frozen install and type check passed. All 132 offline tests passed, including 14 reported by the [multiplayer test file](packages/company-brain/test/collaboration.test.ts). Graph, policy and model responses were controlled. No tenant messages, employee mail or live model requests were used.
+
+- Two readers shared an objective and one approved passage. The private question, reply and restricted evidence stayed out of the group card and shared model inputs. A third identity changed the roster and blocked the old session. Confirming a new audience cleared the old findings. The checks covered English and Arabic card payloads, delayed approvals, lost access, source removal and in-flight changes.
+- The first follow-up implementation failed type checking because the query vector was scoped to ordinary search. The selected passage now bypasses embedding and broader search. The first nested test also waited on its parent. Running it under its own test context fixed the stall. The focused and full reruns passed, including a restricted follow-up and an unknown finding.
+- An isolated PostgreSQL 18.7 instance with pgvector 0.8.1 applied the assignment migration twice to an existing private assignment. Two independent connections attempted changes against group version 2. Exactly one committed version 3. Restarting PostgreSQL and Node recovered the same assignment ID, lead and contribution without a model call. Revocation hid the citation. After withdrawal, restoring access did not bring it back.
+
+**Next joint check** — The teammate connects the authenticated Teams host, delegated roster and delivery receipts. Minha connects the private previews, group summary, questions and controls. Use two authorised employees in an existing Teams group chat. Compare the private preview to the delivered card, open the PDF page as both readers, ask a follow-up, hand off, restart, revoke access and verify the next answer and refresh. Record the actual destinations and any failures. Repeat with both mailboxes once the adapters support them. Live acceptance stays open.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.

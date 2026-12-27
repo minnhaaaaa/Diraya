@@ -1,0 +1,534 @@
+import { createHash } from "node:crypto";
+import type { AssignmentRef, PrivateChat } from "./assignments.ts";
+import type { Answer, Citation } from "./index.ts";
+import { evidenceDrives, sourceLock, type Database, type SQL } from "./db.ts";
+import { readableText } from "./ranking.ts";
+import type { Request } from "./types.ts";
+
+type Chat = PrivateChat & { kind: "personal" | "group" };
+export type Roster = (
+  where: Readonly<{ tenant: string; actor: string; destination: string }>,
+) => Promise<readonly string[]>;
+export type SharedRef = Readonly<AssignmentRef & { version: string }>;
+type Status = "active" | "paused" | "cancelled";
+export type SharedChange =
+  | { kind: "pause" | "resume" | "cancel" | "takeover" }
+  | { kind: "handoff"; to: string }
+  | { kind: "publish" | "withdraw"; finding: string };
+
+type Audience = Readonly<{
+  destination: string;
+  audience: readonly string[];
+}>;
+type Access = SharedRef &
+  Audience &
+  Readonly<{
+    chat: Chat;
+    action: "invite" | "read" | "ask" | "propose" | SharedChange["kind"];
+    lead: string;
+    target?: string;
+  }>;
+
+export type CollaborationOptions = {
+  chat: Chat;
+  // Host resolves current eligibility, assignment and source disclosure policy.
+  authorize: (access: Access) => Promise<boolean>;
+  allowText: (access: Access, text: string) => Promise<boolean>;
+  members: Roster;
+};
+
+export type EvidenceKeys = {
+  evidence: string[];
+  origins: Record<string, string>;
+  preferred: string[];
+};
+export type AnswerReceipt = EvidenceKeys & {
+  check: () => Promise<void>;
+  checkAudience?: () => Promise<void>;
+  focus?: { passage: string; citation: Passage };
+};
+type Passage = Citation & { quote: string };
+type Reader = {
+  answer: (request: Request, question: string, receipt: AnswerReceipt) => Promise<Answer>;
+  reopen: (
+    request: Request,
+    objective: string,
+    proof: EvidenceKeys,
+    check: () => Promise<void>,
+  ) => Promise<Passage[]>;
+};
+
+type Group = SharedRef &
+  Audience & { objective: string; purpose: string; lead: string; status: Status; updatedAt: Date };
+type Proposal = Audience & SharedRef & { objective: string; lead: string; status: Status };
+type Proof = { passage: string; origin: string | null; preferred: string[] };
+type Finding = Proof & { id: string; actor: string; fingerprint: string; sharedAt: Date };
+type SharedFinding = { id: string; actor: string; sharedAt: Date; citation: Passage };
+const unavailable = "Collaboration unavailable";
+const live = "(a.expires_at IS NULL OR a.expires_at>clock_timestamp())";
+const assignment = `assignments a JOIN assignment_revisions r ON
+  r.tenant=a.tenant AND r.assignment=a.id AND r.revision=a.revision`;
+const currentGroup = `${assignment} JOIN assignment_groups g ON
+  g.tenant=a.tenant AND g.assignment=a.id AND g.revision=a.revision`;
+
+function requireAccess(condition: unknown): asserts condition {
+  if (!condition) throw new Error(unavailable);
+}
+function valid(id: unknown): asserts id is string {
+  requireAccess(typeof id === "string" && id.trim() && !id.includes("\0"));
+}
+function sorted(values: readonly string[]) {
+  requireAccess(Array.isArray(values));
+  const ids = [...values].sort();
+  for (const id of ids) valid(id);
+  requireAccess(ids.length >= 2 && new Set(ids).size === ids.length);
+  return Object.freeze(ids);
+}
+const same = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+const refOf = ({ id, revision, version }: SharedRef): SharedRef => ({ id, revision, version });
+const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+// A new instance is bound to one authenticated Teams activity. A caller
+// never supplies the audience of a question or the text of a finding.
+export function collaboration(db: Database, tenant: string, reader: Reader, options: CollaborationOptions) {
+  const { actor, conversation, kind } = options.chat;
+  requireAccess(options.chat.tenant === tenant && (kind === "group" || kind === "personal"));
+  valid(actor);
+  valid(conversation);
+  const chat = Object.freeze({ tenant, actor, conversation, kind });
+  const { authorize, allowText, members } = options;
+
+  function access(group: Proposal, action: Access["action"], target?: string): Access {
+    const { destination, audience, lead } = group;
+    return Object.freeze({ ...refOf(group), chat, destination, audience, lead, action, target });
+  }
+
+  async function guard(a: Access) {
+    if (a.action !== "invite" && a.action !== "read")
+      requireAccess((await authorize(Object.freeze({ ...a, action: "read", target: undefined }))) === true);
+    requireAccess((await authorize(a)) === true);
+  }
+
+  async function screened(a: Access, value: string) {
+    for (const text of new Set([value, readableText(value)])) {
+      if (!text.trim() || (await allowText(a, text)) !== true) return false;
+    }
+    return true;
+  }
+
+  async function verify(group: Proposal, a: Access) {
+    await guard(a);
+    const roster = sorted(await members({ tenant, actor, destination: a.destination }));
+    requireAccess(same(roster, a.audience));
+    requireAccess(await screened(a, group.objective));
+    await guard(a);
+  }
+
+  // Only the owner in the original personal chat may propose an audience.
+  // Deliberately omit the private question, constraints, waiting reason and history.
+  async function proposal(
+    ref: AssignmentRef,
+    destination: string,
+    people: readonly string[],
+  ): Promise<Proposal> {
+    requireAccess(kind === "personal" && destination !== conversation);
+    valid(destination);
+    const audience = sorted(people);
+    requireAccess(audience.includes(actor));
+    const { rows } = await db.query<{
+      objective: string;
+      version: string;
+      lead: string | null;
+      status: Status | null;
+    }>(
+      `SELECT r.objective,coalesce(g.version,0)::text AS version,g.lead,g.status
+        FROM ${assignment} LEFT JOIN assignment_groups g ON g.tenant=a.tenant AND g.assignment=a.id
+        WHERE a.tenant=$1 AND a.id=$2 AND a.revision=$3 AND a.owner_id=$4 AND a.conversation=$5 AND ${live}`,
+      [tenant, ref.id, ref.revision, actor, conversation],
+    );
+    const row = rows[0];
+    requireAccess(row && row.status !== "cancelled");
+    const result = {
+      id: ref.id,
+      revision: ref.revision,
+      version: row.version,
+      destination,
+      audience,
+      objective: row.objective,
+      lead: row.lead && audience.includes(row.lead) ? row.lead : actor,
+      status: row.status ?? ("active" as const),
+    };
+    await verify(result, access(result, "invite"));
+    return result;
+  }
+
+  async function preview({ id, revision }: AssignmentRef, destination: string, people: readonly string[]) {
+    const group = await proposal({ id, revision }, destination, people);
+    const { rows } = await db.query<{ token: string; expiresAt: Date }>(
+      `INSERT INTO assignment_invitations(tenant,assignment,revision,version,destination,audience)
+       SELECT a.tenant,a.id,a.revision,$4,$5,$6 FROM assignments a
+       WHERE a.tenant=$1 AND a.id=$2 AND a.revision=$3 AND ${live}
+       ON CONFLICT (tenant,assignment) DO UPDATE SET token=excluded.token,revision=excluded.revision,
+       version=excluded.version,destination=excluded.destination,audience=excluded.audience,expires_at=excluded.expires_at
+       RETURNING token,expires_at AS "expiresAt"`,
+      [tenant, id, revision, group.version, destination, group.audience],
+    );
+    requireAccess(rows[0]);
+    return { ...group, ...rows[0] };
+  }
+
+  // Acquire the assignment row before any group write. No directory, source
+  // or model request runs inside the transaction.
+  async function lock(tx: SQL, ref: SharedRef) {
+    const { rows } = await tx.query(
+      `SELECT a.id FROM assignments a
+      WHERE a.tenant=$1 AND a.id=$2 AND a.revision=$3 AND ${live} FOR UPDATE`,
+      [tenant, ref.id, ref.revision],
+    );
+    requireAccess(rows.length);
+  }
+
+  async function confirm(token: string): Promise<SharedRef> {
+    valid(token);
+    requireAccess(kind === "personal");
+    const { rows } = await db.query<SharedRef & Audience>(
+      `SELECT assignment AS id,revision::text,version::text,destination,audience FROM assignment_invitations
+        WHERE tenant=$1 AND token::text=$2 AND expires_at>clock_timestamp()`,
+      [tenant, token],
+    );
+    const pending = rows[0];
+    requireAccess(pending);
+    const group = await proposal(pending, pending.destination, pending.audience);
+    requireAccess(group.version === pending.version);
+    return db.transaction(async (tx) => {
+      await sourceLock(tx, tenant, true);
+      await lock(tx, group);
+      const consumed = await tx.query(
+        `DELETE FROM assignment_invitations WHERE tenant=$1 AND token::text=$2
+        AND expires_at>clock_timestamp() RETURNING assignment`,
+        [tenant, token],
+      );
+      requireAccess(consumed.rows.length);
+      const unchanged = await tx.query(
+        `SELECT 1 FROM assignment_groups WHERE tenant=$1 AND assignment=$2 AND revision=$3
+          AND version=$4 AND destination=$5 AND audience=$6`,
+        [tenant, group.id, group.revision, group.version, group.destination, group.audience],
+      );
+      if (unchanged.rows.length) return refOf(group);
+      const result = await tx.query<SharedRef>(
+        `
+        INSERT INTO assignment_groups(tenant,assignment,revision,version,destination,audience,lead,status)
+        VALUES($1,$2,$3,1,$4,$5,$6,$7)
+        ON CONFLICT (tenant,assignment) DO UPDATE SET revision=excluded.revision,
+          destination=excluded.destination,audience=excluded.audience,lead=excluded.lead,
+          status=excluded.status,version=assignment_groups.version+1,updated_at=clock_timestamp()
+          WHERE assignment_groups.version=$8
+        RETURNING assignment AS id,revision::text,version::text`,
+        [
+          tenant,
+          group.id,
+          group.revision,
+          group.destination,
+          group.audience,
+          group.lead,
+          group.status,
+          group.version,
+        ],
+      );
+      requireAccess(result.rows[0]);
+      // An earlier audience's approval never travels to a new chat.
+      await tx.query("DELETE FROM assignment_findings WHERE tenant=$1 AND assignment=$2", [tenant, group.id]);
+      return result.rows[0];
+    });
+  }
+
+  async function session(id: string, action: Access["action"], ref?: SharedRef, target?: string) {
+    valid(id);
+    const { rows } = await db.query<Group>(
+      `SELECT a.id,a.revision::text,g.version::text,g.destination,g.audience,g.lead,
+        g.status,g.updated_at AS "updatedAt",r.objective,r.purpose
+       FROM ${currentGroup} WHERE a.tenant=$1 AND a.id=$2 AND $3=ANY(g.audience)
+          AND ($4 OR g.destination=$5) AND ${live}`,
+      [tenant, id, actor, kind === "personal", conversation],
+    );
+    const group = rows[0];
+    requireAccess(group);
+    if (ref) requireAccess(group.revision === ref.revision && group.version === ref.version);
+    Object.freeze(group.audience);
+    const a = access(group, action, target);
+    const check = async () => {
+      await guard(a);
+      if (action === "propose") await guard(access(group, "ask"));
+      const current = await db.query(
+        `SELECT 1 FROM ${currentGroup} WHERE a.tenant=$1 AND a.id=$2
+        AND a.revision=$3 AND g.version=$4 AND ${live}`,
+        [tenant, id, group.revision, group.version],
+      );
+      requireAccess(current.rows.length);
+    };
+    const checkAudience = async () => {
+      await verify(group, a);
+      await check();
+    };
+    await checkAudience();
+    const request = (shared: boolean): Request =>
+      Object.freeze({
+        actor,
+        assignment: id,
+        assignmentRevision: group.revision,
+        audience: shared ? group.audience : Object.freeze([actor]),
+        purpose: group.purpose,
+      });
+    return { group, a, check, checkAudience, request };
+  }
+
+  type Session = Awaited<ReturnType<typeof session>>;
+
+  async function disclose(s: Session, proof: Proof) {
+    const keys = {
+      evidence: [proof.passage],
+      origins: proof.origin ? { [proof.passage]: proof.origin } : {},
+      preferred: proof.preferred,
+    };
+    const [page] = await reader.reopen(s.request(true), s.group.objective, keys, s.check);
+    if (!page) return;
+    const fields = [page.quote, page.title, page.url];
+    if (page.via) fields.push(page.via.source.title, page.via.source.url, page.via.recordId);
+    for (const field of fields) if (!(await screened(s.a, field))) return;
+    return page;
+  }
+
+  async function summary(id: string) {
+    const s = await session(id, "read");
+    const { group } = s;
+    const findings: SharedFinding[] = [];
+    if (group.status !== "cancelled") {
+      const { rows } = await db.query<Finding>(
+        `SELECT id,actor,passage,origin,preferred,fingerprint,shared_at AS "sharedAt" FROM assignment_findings
+         WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL ORDER BY shared_at,id`,
+        [tenant, id],
+      );
+      for (const finding of rows) {
+        const citation = await disclose(s, finding);
+        if (citation && fingerprint(citation) === finding.fingerprint)
+          findings.push({ id: finding.id, actor: finding.actor, sharedAt: finding.sharedAt, citation });
+      }
+    }
+    await s.checkAudience();
+    const { purpose: _, ...shared } = group;
+    return { ...shared, findings };
+  }
+
+  async function run(s: Session, question: string, finding?: Finding) {
+    requireAccess(s.group.status === "active");
+    async function approved() {
+      if (!finding) return;
+      const citation = await disclose(s, finding);
+      requireAccess(citation && fingerprint(citation) === finding.fingerprint);
+      return { passage: finding.passage, citation };
+    }
+    const receipt: AnswerReceipt = {
+      evidence: [],
+      origins: {},
+      preferred: [],
+      check: s.check,
+      focus: await approved(),
+      checkAudience: async () => {
+        await s.checkAudience();
+        if (finding) await approved();
+      },
+    };
+    const result = await reader.answer(s.request(kind === "group"), question, receipt);
+    if (finding) await approved();
+    await s.checkAudience();
+    return { result, receipt };
+  }
+
+  async function ask(ref: SharedRef, question: string, findingId?: string) {
+    const s = await session(ref.id, "ask", refOf(ref));
+    if (findingId === undefined) return (await run(s, question)).result;
+    valid(findingId);
+    // An explicit follow-up sees the one shared passage, never its author's question.
+    const { rows } = await db.query<Finding>(
+      `SELECT passage,origin,preferred,fingerprint
+      FROM assignment_findings WHERE tenant=$1 AND assignment=$2 AND id::text=$3 AND shared_at IS NOT NULL`,
+      [tenant, s.group.id, findingId],
+    );
+    requireAccess(rows[0]);
+    return (await run(s, question, rows[0])).result;
+  }
+
+  // A participant may propose just a cited passage. Their question and the
+  // model's private reply never enter the shared record or the shared prompt.
+  async function previewFinding(ref: SharedRef, question: string, claim = 0) {
+    requireAccess(kind === "personal" && Number.isSafeInteger(claim) && claim >= 0);
+    const s = await session(ref.id, "propose", refOf(ref));
+    const { group } = s;
+    const { result, receipt } = await run(s, question);
+    requireAccess(result.status === "answered");
+    const passage = receipt.evidence[claim];
+    requireAccess(passage);
+    const proof = { passage, origin: receipt.origins[passage] ?? null, preferred: receipt.preferred };
+    const citation = await disclose(s, proof);
+    requireAccess(
+      citation &&
+        result.claims[claim] &&
+        fingerprint(citation) === fingerprint(result.claims[claim]!.citation),
+    );
+    await s.checkAudience();
+    const { rows } = await db.transaction(async (tx) => {
+      await sourceLock(tx, tenant, true);
+      await lock(tx, group);
+      const drives = await evidenceDrives(tx, tenant, [
+        passage,
+        ...(proof.origin ? [proof.origin] : []),
+        ...proof.preferred,
+      ]);
+      return tx.query<{ id: string; expiresAt: Date }>(
+        `
+      INSERT INTO assignment_findings(tenant,assignment,version,actor,personal_chat,passage,origin,preferred,fingerprint,drives)
+      SELECT g.tenant,g.assignment,g.version,$5,$6,$7,$8,$9,$10,$11 FROM ${currentGroup}
+      WHERE g.tenant=$1 AND g.assignment=$2 AND g.revision=$3 AND g.version=$4 AND ${live}
+      RETURNING id,expires_at AS "expiresAt"`,
+        [
+          tenant,
+          group.id,
+          group.revision,
+          group.version,
+          actor,
+          conversation,
+          passage,
+          proof.origin,
+          proof.preferred,
+          fingerprint(citation),
+          drives,
+        ],
+      );
+    });
+    requireAccess(rows[0]);
+    return {
+      ...rows[0],
+      assignment: refOf(group),
+      actor,
+      destination: group.destination,
+      audience: group.audience,
+      citation,
+    };
+  }
+
+  // The token is bound to the proposing employee's private chat, the group
+  // revision and the exact evidence the full audience is still allowed to see.
+  async function verifyProposal(s: Session, id: string) {
+    const { rows } = await db.query<Finding>(
+      `
+      SELECT passage,origin,preferred,fingerprint FROM assignment_findings
+      WHERE tenant=$1 AND assignment=$2 AND id::text=$3 AND actor=$4 AND personal_chat=$5
+      AND version=$6 AND shared_at IS NULL AND expires_at>clock_timestamp()`,
+      [tenant, s.group.id, id, actor, conversation, s.group.version],
+    );
+    const proof = rows[0];
+    requireAccess(proof);
+    const citation = await disclose(s, proof);
+    requireAccess(citation && fingerprint(citation) === proof.fingerprint);
+  }
+
+  async function change(input: SharedRef, activity: string, command: SharedChange): Promise<SharedRef> {
+    const ref = refOf(input);
+    valid(activity);
+    const edit = structuredClone(command);
+    const action = edit.kind;
+    requireAccess(
+      ["pause", "resume", "cancel", "takeover", "handoff", "publish", "withdraw"].includes(action),
+    );
+    const target = action === "handoff" ? edit.to : action === "takeover" ? actor : undefined;
+    if (action === "handoff") valid(target);
+    if (action === "publish" || action === "withdraw") valid(edit.finding);
+    if (action === "publish") requireAccess(kind === "personal");
+    const signature = fingerprint([
+      conversation,
+      kind,
+      ref,
+      action,
+      target,
+      "finding" in edit ? edit.finding : null,
+    ]);
+    const s = await session(ref.id, action, undefined, target);
+    const g = s.group;
+    if (g.version !== ref.version || g.revision !== ref.revision) {
+      // A redelivered activity can recover the last result, never replay it.
+      const prior = await db.query(
+        `SELECT 1 FROM assignment_group_events WHERE tenant=$1 AND assignment=$2
+        AND actor=$3 AND activity=$4 AND action=$5 AND version=$6 AND fingerprint=$7`,
+        [tenant, g.id, actor, activity, action, g.version, signature],
+      );
+      requireAccess(g.revision === ref.revision && prior.rows.length);
+      return refOf(g);
+    }
+    requireAccess(g.status !== "cancelled");
+    if (action === "resume") requireAccess(g.status === "paused");
+    if (action === "publish" || action === "pause") requireAccess(g.status === "active");
+    if (target) requireAccess(g.audience.includes(target) && target !== g.lead);
+    if (action === "publish") await verifyProposal(s, edit.finding);
+    await s.checkAudience();
+    const status =
+      action === "cancel"
+        ? "cancelled"
+        : action === "pause"
+          ? "paused"
+          : action === "resume"
+            ? "active"
+            : g.status;
+    return db.transaction(async (tx) => {
+      await sourceLock(tx, tenant, true);
+      await lock(tx, ref);
+      const { rows } = await tx.query<SharedRef>(
+        `
+        UPDATE assignment_groups SET status=$5,lead=$6,version=version+1,updated_at=clock_timestamp()
+        WHERE tenant=$1 AND assignment=$2 AND revision=$3 AND version=$4
+        RETURNING assignment AS id,revision::text,version::text`,
+        [tenant, g.id, ref.revision, ref.version, status, target ?? g.lead],
+      );
+      const updated = rows[0];
+      requireAccess(updated);
+      const event = await tx.query(
+        `INSERT INTO assignment_group_events(tenant,assignment,actor,activity,action,version,fingerprint)
+        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING version`,
+        [tenant, g.id, actor, activity, action, updated.version, signature],
+      );
+      requireAccess(event.rows.length);
+      if (action === "publish") {
+        const saved = await tx.query<Proof>(
+          `UPDATE assignment_findings SET shared_at=clock_timestamp()
+          WHERE tenant=$1 AND assignment=$2 AND id::text=$3 AND actor=$4 AND personal_chat=$5
+          AND version=$6 AND shared_at IS NULL AND expires_at>clock_timestamp() RETURNING passage,origin,preferred`,
+          [tenant, g.id, edit.finding, actor, conversation, g.version],
+        );
+        const proof = saved.rows[0];
+        requireAccess(proof);
+        await evidenceDrives(tx, tenant, [
+          proof.passage,
+          ...(proof.origin ? [proof.origin] : []),
+          ...proof.preferred,
+        ]);
+      }
+      if (action === "withdraw") {
+        const removed = await tx.query(
+          `DELETE FROM assignment_findings
+          WHERE tenant=$1 AND assignment=$2 AND id::text=$3 AND actor=$4 AND shared_at IS NOT NULL RETURNING id`,
+          [tenant, g.id, edit.finding, actor],
+        );
+        requireAccess(removed.rows.length);
+      }
+      // All unconfirmed previews were made for the previous version.
+      await tx.query(
+        `DELETE FROM assignment_findings WHERE tenant=$1 AND assignment=$2
+        AND (shared_at IS NULL OR $3)`,
+        [tenant, g.id, action === "cancel"],
+      );
+      return updated;
+    });
+  }
+
+  return { preview, confirm, summary, ask, previewFinding, change };
+}

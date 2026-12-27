@@ -12,6 +12,15 @@ import {
   embeddingSpace,
   sourceLock,
 } from "./db.ts";
+import {
+  collaboration,
+  type CollaborationOptions,
+  type AnswerReceipt,
+  type EvidenceKeys,
+} from "./collaboration.ts";
+export type { CollaborationOptions, SharedChange, SharedRef, Roster } from "./collaboration.ts";
+export { teamsRoster } from "./teams.ts";
+export { collaborationCards, submitCollaboration } from "./cards.ts";
 import type { AssignmentMemory, AssignmentRef } from "./assignments.ts";
 import type { Candidate, Database, FileRow, Hit } from "./db.ts";
 import {
@@ -301,16 +310,7 @@ export function companyBrain({
     return { hits, origins: new Map(related.map((p) => [key(p), origin])) };
   }
 
-  async function answer(
-    request: Request,
-    question: string,
-    saved?: {
-      check: () => Promise<void>;
-      evidence: string[];
-      origins: Record<string, string>;
-      preferred: string[];
-    },
-  ): Promise<Answer> {
+  async function answer(request: Request, question: string, saved?: AnswerReceipt): Promise<Answer> {
     if (typeof question !== "string" || !question.trim() || question.length > 2000)
       throw new Error("Invalid question context");
     const view = await open(request, question, saved?.check);
@@ -319,21 +319,36 @@ export function companyBrain({
     const originalQuestion = question;
     question = readableText(question);
     const { generations, check, connected: stillConnected } = view;
-    if (!(await stillConnected("generate"))) return withhold("evidence_changed");
-    const vectors = await models.embed([question], "query");
-    validateVectors(vectors, models.dimensions, 1);
-    const { lists, recordIds } = await rank(db, generations, question, vectors[0]!, !!graph);
-    const allowed = await view.visible(lists.flat());
-    const ranked = reciprocalRankFusion(
-      lists.map((list) => list.filter((row) => allowed.has(row.revision)).map(key)),
-      // On a tie preserve the incoming order (keyword match first).
-      // Random revision UUIDs must never decide which reference we follow.
-      60,
-      "input",
-    );
-    if (!ranked.length) return withhold("no_permitted_evidence");
+    const focus = saved?.focus;
+    let ids: string[], recordIds: string[];
+    let queryVector: number[] | undefined;
+    if (focus) {
+      ids = [focus.passage];
+      const matches = await savedCandidates(db, generations, ids);
+      if (!matches.length || !(await view.visible(matches)).has(matches[0]!.revision))
+        return withhold("evidence_changed");
+      recordIds = (await db.query<{ ids: string[] }>("SELECT brain_record_ids($1) AS ids", [question]))
+        .rows[0]!.ids;
+    } else {
+      if (!(await stillConnected("generate"))) return withhold("evidence_changed");
+      await saved?.checkAudience?.();
+      const vectors = await models.embed([question], "query");
+      validateVectors(vectors, models.dimensions, 1);
+      queryVector = vectors[0]!;
+      const { lists, recordIds: requested } = await rank(db, generations, question, queryVector, !!graph);
+      const allowed = await view.visible(lists.flat());
+      const ranked = reciprocalRankFusion(
+        lists.map((list) => list.filter((row) => allowed.has(row.revision)).map(key)),
+        // On a tie preserve the incoming order (keyword match first).
+        // Random revision UUIDs must never decide which reference we follow.
+        60,
+        "input",
+      );
+      if (!ranked.length) return withhold("no_permitted_evidence");
 
-    const ids = ranked.slice(0, passageLimit).map((r) => r.id);
+      recordIds = requested;
+      ids = ranked.slice(0, passageLimit).map((r) => r.id);
+    }
     const initial = await loadPassages(db, generations, ids);
     if (initial.length !== ids.length) return withhold("evidence_changed");
     const direct: Hit[] = [];
@@ -346,9 +361,9 @@ export function companyBrain({
       return withhold("no_permitted_evidence");
     // An explicit ID in the question needs no document to act as a bridge.
     const { hits, origins } =
-      recordIds.length || !direct[0]!.recordIds.length
+      !queryVector || recordIds.length || !direct[0]!.recordIds.length
         ? { hits: direct, origins: new Map<string, Hit>() }
-        : await expand(view, vectors[0]!, direct);
+        : await expand(view, queryVector, direct);
     const evidence = contextOrder(hits);
     let passages = evidence;
     let preferred: Hit[] = [];
@@ -361,6 +376,7 @@ export function companyBrain({
         await check("generate");
         if (!(await stillConnected("compare")) || !(await currentLinks()))
           return withhold("evidence_changed");
+        await saved?.checkAudience?.();
         verdicts = await models.compare(question, plan.sources, structuredClone(plan.pairs));
       }
       const resolution = plan.resolve(verdicts);
@@ -389,6 +405,7 @@ export function companyBrain({
     async function runModel<T>(operation: () => Promise<T>, retryOn: (new () => Error) | undefined) {
       if (!(await stillConnected("generate")) || !(await currentLinks()))
         return { blocked: "evidence_changed" } as const;
+      await saved?.checkAudience?.();
       try {
         return { value: await operation() };
       } catch (error) {
@@ -398,6 +415,7 @@ export function companyBrain({
       if (!(await permittedText(originalQuestion, "question"))) return { blocked: "unavailable" } as const;
       if (!(await stillConnected("generate")) || !(await currentLinks()))
         return { blocked: "evidence_changed" } as const;
+      await saved?.checkAudience?.();
       return { value: await operation() };
     }
 
@@ -469,7 +487,7 @@ export function companyBrain({
         : {}),
       claims: cited.map(({ statement, quote, passage }) => ({
         statement,
-        citation: { ...citation(passage, links, origins.get(key(passage))), quote },
+        citation: { ...(focus?.citation ?? citation(passage, links, origins.get(key(passage)))), quote },
       })),
     };
   }
@@ -521,7 +539,17 @@ export function companyBrain({
 
   // A saved reference grants no access. Rebuild the links from the live source.
   async function assignmentCitations(memory: AssignmentMemory, ref: AssignmentRef) {
-    const { request, question, keys: cited, origins, preferred, check } = await memory.references(scope, ref);
+    const { request, question, keys, origins, preferred, check } = await memory.references(scope, ref);
+    const pages = await reopen(request, question, { evidence: keys, origins, preferred }, check);
+    return pages.map(({ quote: _, ...citation }) => citation);
+  }
+
+  async function reopen(
+    request: Request,
+    question: string,
+    { evidence: cited, origins, preferred }: EvidenceKeys,
+    check: () => Promise<void>,
+  ) {
     const keys = [...new Set([...cited, ...Object.values(origins), ...preferred])];
     const view = await open(request, question, check);
     if (!view || !keys.length) return [];
@@ -537,10 +565,23 @@ export function companyBrain({
     const links = await view.recheck(passages);
     if (!links) return [];
     const byKey = new Map(passages.map((p) => [key(p), p]));
-    return cited.map((id) =>
-      citation(byKey.get(id)!, links, origins[id] ? byKey.get(origins[id]) : undefined),
-    );
+    return cited.map((id) => ({
+      ...citation(byKey.get(id)!, links, origins[id] ? byKey.get(origins[id]) : undefined),
+      quote: byKey.get(id)!.passage,
+    }));
   }
 
-  return { connect, disconnect, syncPage, indexNext, ask, askAssignment, assignmentCitations, relationships };
+  const collaborate = (options: CollaborationOptions) =>
+    collaboration(db, scope.tenant, { answer, reopen }, options);
+  return {
+    connect,
+    disconnect,
+    syncPage,
+    indexNext,
+    ask,
+    askAssignment,
+    assignmentCitations,
+    relationships,
+    collaborate,
+  };
 }

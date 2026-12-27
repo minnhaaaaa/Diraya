@@ -4,7 +4,7 @@
 
 Diraya is a bilingual company agent designed for UAE teams. The company adds Diraya to Microsoft Teams once. Every eligible employee gets a private chat where they can ask for help with any task in English, Arabic or both.
 
-> **In development** · The [Company Brain](packages/company-brain/README.md) can search approved SharePoint libraries together, [link people, projects, decisions and procedures](packages/company-brain/README.md#knowledge-graph) and look up employee codes in Entra. [Conflict handling](packages/company-brain/README.md#linked-sources-and-conflicts) uses the organisation’s authority checks or returns the disputed pages for review. See the [test record](TEAM.md#linked-sources-and-conflicts) for offline results. The hosted Teams application and live integrations are pending.
+> **In development** · The [Company Brain](packages/company-brain/README.md) can search approved SharePoint libraries together, [link people, projects, decisions and procedures](packages/company-brain/README.md#knowledge-graph) and look up employee codes in Entra. [Conflict handling](packages/company-brain/README.md#linked-sources-and-conflicts) uses the organisation’s authority checks or returns the disputed pages for review. The first [multiplayer implementation](packages/company-brain/README.md#multiplayer-collaboration) lets two colleagues share a goal, approve cited PDF passages, ask follow-ups and hand off the same assignment. [Offline and database checks](TEAM.md#multiplayer-collaboration) passed. The hosted Teams application, mailbox contributions and live acceptance are pending.
 
 [Product plan](plan.md) · [Architecture](architecture.md) · [Technology choices](tech_stack.md) · [Team checkpoints](TEAM.md) · [Contributor guide](agents.md)
 

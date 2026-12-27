@@ -48,6 +48,14 @@ An administrator deploys one Teams app to eligible employees. Each person opens 
 
 Build the model input for the current audience on every turn. Never pool participants’ mailbox permissions or pass raw private histories into a shared model call. A group request cannot silently search another member’s inbox. If a private fact is needed, ask its holder to contribute what they are permitted to share.
 
+### Current multiplayer service
+
+The [server package](packages/company-brain/README.md#multiplayer-collaboration) binds a private assignment to one existing Teams group chat. Only the owner in the original chat can preview and approve the objective and exact membership. The host verifies the identity, resolves policy and delivers the cards. The service checks delegated group membership at preview, confirmation, model calls and return. A private revision or membership mismatch blocks reuse. Confirming a changed revision, audience or destination clears previous findings.
+
+A private question uses the employee’s permissions. A group question requires evidence accessible to every reader. To share a passage, the contributor previews the citation privately and confirms it in the same chat. The service saves references and a digest, checks the source again on each read and omits changed or unavailable evidence. A follow-up can target one published finding. No chat content is indexed.
+
+The group version changes independently of the private revision. An assignment row lock and version check let one concurrent edit win. The activity record identifies a retry of the latest change. Handoff changes the lead, while the personal chat and its grants stay with the owner. The host must check the recipient list again at delivery and verify the result in Teams. Mailbox contributions, chat provisioning and automatic updates to delivered cards are still pending.
+
 ## Company Brain
 
 | Layer | Contents and boundary |
@@ -147,7 +155,7 @@ A company administrator must allow background monitoring and outbound calls. Onc
 
 The [first implementation](packages/company-brain/README.md#private-assignment-memory) covers private assignment intake, revision history and recovery. PostgreSQL binds each assignment to its organisation, employee and personal chat. A unique opening activity prevents duplicate intake. An edit advances the assignment revision and writes the new instructions together in one transaction. An older worker loses authority to finish when the revision changes.
 
-The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Invitations, group state, approvals, dependent steps and destination receipts remain planned.
+The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Group state and passage approvals use separate tables under the same assignment. Approvals for external actions, dependent steps and destination receipts remain planned.
 
 | Record | Minimum information under retention policy |
 |---|---|

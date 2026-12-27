@@ -141,6 +141,23 @@ export function key(c: Candidate) {
   return c.revision + ":" + c.ordinal;
 }
 
+// Hold the source lock during this transaction to serialise updates with
+// admin withdrawal. Require every dependency to still exist in this tenant.
+export async function evidenceDrives(tx: SQL, tenant: string, keys: string[]) {
+  const ids = [...new Set(keys)];
+  if (!ids.length) return [];
+  const { rows } = await tx.query<{ drive: string }>(
+    `
+    SELECT s.drive FROM brain_sources s JOIN brain_files f USING(generation)
+    JOIN brain_chunks c USING(revision)
+    WHERE s.tenant=$1 AND (c.revision::text||':'||c.ordinal::text)=ANY($2::text[])
+    FOR SHARE OF f`,
+    [tenant, ids],
+  );
+  if (rows.length !== ids.length) throw new Error("Assignment unavailable");
+  return [...new Set(rows.map((row) => row.drive))];
+}
+
 // One candidate per matching document. The caller must check delegated
 // access before loading a passage or using any relationship for ranking.
 export async function recordMatches(db: SQL, generation: Generations, vector: number[], origin: Hit) {

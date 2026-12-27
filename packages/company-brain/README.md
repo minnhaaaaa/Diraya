@@ -132,6 +132,39 @@ if (current.checkedAt) {
 - `checkedAt` records a finished answer attempt, including abstention. A conflict leaves the question pending. A finished attempt never proves delivery or assignment completion. The database keeps opaque passage keys, the governing references and the IDs of the libraries they depend on. Reopening them rechecks delegated access, revision and content policy without model calls. A missing or revoked source yields no citation. A fresh answer requires a new authorised question. Keep `begin` and `references` internal to the server.
 - Set `expiresAt` from the organisation's retention policy. Pass `null` only when the policy allows retention without a fixed deadline. Expiry blocks reads. An authorised `remove(current)` deletes the assignment and its revisions, including after expiry. Scheduled deletion, backups and offboarding remain deployment responsibilities.
 
+## Multiplayer collaboration
+
+Apply the [database scripts](#connect-the-host) in order. Build one [session](src/collaboration.ts) for each authenticated Teams activity. The host resolves the tenant, Entra user, conversation, activity ID and chat type. Use the Graph chat ID for a group conversation. Only existing, same-tenant group chats with at least two verified members are supported. The host handles app installation, consent, chat selection and delivery.
+
+The [roster adapter](src/teams.ts) uses the acting employee’s delegated token to [get the chat](https://learn.microsoft.com/en-us/graph/api/chat-get?view=graph-rest-1.0) and [list all members](https://learn.microsoft.com/en-us/graph/api/chat-list-members?view=graph-rest-1.0). Both operations support delegated work or school `Chat.ReadBasic`. It matches [Entra user and tenant IDs](https://learn.microsoft.com/en-us/graph/api/resources/aaduserconversationmember?view=graph-rest-1.0) and reads no messages. Unknown identities, missing pages and roster differences block sharing.
+
+```ts
+import { collaborationCards, submitCollaboration, teamsRoster } from "./packages/company-brain/src/index.ts";
+
+const session = brain.collaborate({
+  chat: { tenant, actor, conversation, kind }, // "personal" or "group"
+  members: teamsRoster(getDelegatedGraphToken),
+  authorize: checkCollaborationAccess,
+  allowText: checkSharedText,
+});
+const cards = collaborationCards(locale, verifiedLabels);
+
+// Owner's original personal chat only. Include every member, including the owner.
+const invitation = await session.preview(task, groupChatId, approvedMemberIds);
+const privateCard = cards.invitation(invitation);
+```
+
+`authorize(access)` must check current assignment rights, action, target and full audience against the organisation’s policy. Being the lead confers no additional grant. `allowText(access, text)` screens the objective, quotations, source labels and URLs for that audience. The reader’s existing source and provider policies still apply. Supply distinct approved display names in a `ReadonlyMap<string, string>` for each card. Use `"en"` or `"ar"`.
+
+1. **Confirm privately.** Show the invitation only to the owner. On a [card submission](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/cards-actions), reconstruct the session and call `submitCollaboration(session, activityId, activity.value)`. It handles confirmation, publication and refresh. Treat the payload as untrusted. Confirmation consumes the current invitation and returns `{ id, revision, version }`. The assignment ID stays the same. Invitations and unpublished passage previews expire after ten minutes.
+2. **Show current work.** In the verified group session, call `const view = await session.summary(id)`, then `cards.summary(view)`. Refresh returns a fresh view. Before sending, verify the destination, version, current permissions and recipients again. Record the actual Teams delivery separately. A private revision change or a new audience requires a new preview. Confirming a changed revision, group or audience clears prior findings. Previously delivered copies cannot be recalled by the reader.
+3. **Ask privately or together.** Pass the current reference to `session.ask(ref, question)`. Personal chats use only the employee’s source access. Group chats require access for every current reader. Recheck before delivering the answer to the originating conversation. Never forward a private answer into the group.
+4. **Share a passage.** In the contributor’s personal chat, `const proposal = await session.previewFinding(ref, question, claimIndex)` runs a fresh question and previews the cited passage at the chosen zero-based claim index. Send `cards.contribution(proposal)` privately. Only the same actor in that chat can publish it. Publication returns the next reference. Refresh the group summary. The service reopens the source and verifies the approved citation on every read. It stores references and a digest, leaving the question, generated reply and copied excerpt out of the group record.
+5. **Follow up or withdraw.** Use `session.ask(ref, question, finding.id)` for a question restricted to one visible passage. This skips embedding and broader search. The contributor can call `session.change(ref, activityId, { kind: "withdraw", finding: finding.id })`. Removing a source invalidates dependent findings. No contribution teaches the Company Brain.
+6. **Coordinate.** Use `change` with `{ kind: "handoff", to: memberId }`, or a permitted `pause`, `resume`, `takeover` or `cancel` action. Handoff changes the lead without transferring private grants or ownership. Cancellation closes only the shared work. Use the returned version for the next change. A retry of the most recent identical activity can recover its result. For a stale edit, reload the current summary before acting again.
+
+The [multiplayer tests](test/collaboration.test.ts) cover the service and card payloads with controlled dependencies. Contributions currently use authorised SharePoint PDF passages. See the [joint Teams walkthrough](../../TEAM.md#multiplayer-collaboration) for delivery, identity and mailbox checks still required.
+
 ## Retrieval and answers
 
 1. Extract page text with Poppler. OCR pages without readable text. Preserve page numbers and original text when normalising Arabic and English for keyword search. Keep paragraphs with their short headings and lists. Long blocks split at sentence or word boundaries with a bounded overlap. Passages stay within a page and at most 900 UTF-16 units. Normalise Arabic display forms and direction controls for model input, screen both representations and retain the original passage for quotes. Index Arabic words with and without the definite article.
@@ -230,4 +263,4 @@ The full and Arabic public tests exercise recovery within their request caps. Th
 - The Teams host, authenticated admin route, consent broker, content screening, secrets, hosted worker deployment and production tenant are external dependencies. Graph and each AI provider need verification in a customer deployment. Other source and model adapters remain planned.
 - New files can lag until the next delta and indexing pass. Stale revisions are refused. Live full-text fallback and push notifications remain open. Multiple delegated Graph checks and exact vector search require load testing. Restricted entries can crowd permitted results out of the bounded candidate lists.
 - PDF limits are 32 MiB and 300 pages. Mixed pages with both a text layer and scanned regions still need region-level OCR. Failed or locked files require operator review. A partial citation indicates that pages were omitted.
-- Exercise [checkpoints 1 and 2](../../TEAM.md#checkpoints) with authorised accounts. Check two identities with different access, a revised PDF, withdrawal, English and Arabic questions, time to first correct citation and cost. An offline pass does not establish live readiness.
+- Exercise [checkpoints 1–3](../../TEAM.md#checkpoints) with authorised accounts. Check two identities with different access, a shared assignment and handoff, a revised PDF, withdrawal, English and Arabic questions, time to first correct citation and cost. An offline pass does not establish live readiness.

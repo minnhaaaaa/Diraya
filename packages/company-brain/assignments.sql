@@ -1,5 +1,5 @@
--- Private assignments survive a library disconnect. Only the verified owner and
--- original personal conversation can resume this first implementation.
+-- Only the verified owner in the original personal conversation can open
+-- private assignment memory. A group gets a separate, explicit projection.
 CREATE TABLE IF NOT EXISTS assignments (
   tenant text NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -54,3 +54,67 @@ ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS evidence_drives text[]
 -- Opaque citations whose authority, as well as readability, must still hold.
 ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS evidence_preferred text[] NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS assignment_source ON assignment_revisions(tenant,drive) WHERE drive IS NOT NULL;
+
+-- A preview contains no private instructions. Confirmation binds the same
+-- assignment revision to exactly one verified Teams group and audience.
+CREATE TABLE IF NOT EXISTS assignment_invitations (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  revision bigint NOT NULL,
+  version bigint NOT NULL,
+  token uuid NOT NULL DEFAULT gen_random_uuid(),
+  destination text NOT NULL,
+  audience text[] NOT NULL,
+  expires_at timestamptz NOT NULL DEFAULT now() + interval '10 minutes',
+  PRIMARY KEY (tenant,assignment),
+  UNIQUE (tenant,token),
+  FOREIGN KEY (tenant,assignment,revision) REFERENCES assignment_revisions ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS assignment_groups (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  revision bigint NOT NULL,
+  version bigint NOT NULL CHECK (version > 0),
+  destination text NOT NULL,
+  audience text[] NOT NULL CHECK (cardinality(audience) >= 2),
+  lead text NOT NULL CHECK (lead = ANY(audience)),
+  status text NOT NULL CHECK (status IN ('active','paused','cancelled')),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant,assignment),
+  FOREIGN KEY (tenant,assignment,revision) REFERENCES assignment_revisions ON DELETE CASCADE
+);
+
+-- Deduplicate host activities without retaining question or message bodies.
+CREATE TABLE IF NOT EXISTS assignment_group_events (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  actor text NOT NULL,
+  activity text NOT NULL,
+  action text NOT NULL,
+  fingerprint text NOT NULL,
+  version bigint NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant,assignment,actor,activity),
+  FOREIGN KEY (tenant,assignment) REFERENCES assignment_groups ON DELETE CASCADE
+);
+
+-- Only opaque passage keys and a fingerprint of the approved preview survive.
+-- An audience change clears proposals and published references together.
+CREATE TABLE IF NOT EXISTS assignment_findings (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  id uuid NOT NULL DEFAULT gen_random_uuid(),
+  version bigint NOT NULL,
+  actor text NOT NULL,
+  personal_chat text NOT NULL,
+  passage text NOT NULL,
+  origin text,
+  preferred text[] NOT NULL,
+  drives text[] NOT NULL,
+  fingerprint text NOT NULL,
+  expires_at timestamptz NOT NULL DEFAULT now() + interval '10 minutes',
+  shared_at timestamptz,
+  PRIMARY KEY (tenant,assignment,id),
+  FOREIGN KEY (tenant,assignment) REFERENCES assignment_groups ON DELETE CASCADE
+);

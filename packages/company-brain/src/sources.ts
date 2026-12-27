@@ -125,8 +125,11 @@ async function impact(db: SQL, tenant: string, removed: string[]): Promise<Impac
       WHERE s.tenant=$1 AND s.drive=ANY($2::text[])) AS files,
     (SELECT count(*)::int FROM assignments a JOIN assignment_revisions r
       ON a.tenant=r.tenant AND a.id=r.assignment AND a.revision=r.revision
-      WHERE a.tenant=$1 AND (r.drive=ANY($2::text[]) OR r.evidence_drives && $2::text[])
-        AND NOT r.source_withdrawn) AS assignments`,
+      WHERE a.tenant=$1 AND (((r.drive=ANY($2::text[]) OR r.evidence_drives && $2::text[])
+        AND NOT r.source_withdrawn) OR EXISTS (
+          SELECT 1 FROM assignment_groups g JOIN assignment_findings f USING(tenant,assignment)
+          WHERE g.tenant=a.tenant AND g.assignment=a.id AND g.revision=a.revision
+          AND f.shared_at IS NOT NULL AND f.drives && $2::text[]))) AS assignments`,
     [tenant, removed],
   );
   return rows[0]!;
@@ -299,6 +302,15 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
             `UPDATE assignment_revisions SET evidence='{}',evidence_origins='{}',attempt=NULL,lease_until=NULL,
             evidence_drives='{}',evidence_preferred='{}',source_withdrawn=true WHERE tenant=$1
             AND (drive=ANY($2::text[]) OR evidence_drives && $2::text[]) AND NOT source_withdrawn`,
+            [tenant, removed],
+          );
+          // Remove affected contributions without cancelling unrelated group work.
+          await tx.query(
+            `WITH withdrawn AS (
+               DELETE FROM assignment_findings WHERE tenant=$1 AND drives && $2::text[]
+               RETURNING assignment,shared_at
+             ) UPDATE assignment_groups SET version=version+1,updated_at=clock_timestamp()
+               WHERE tenant=$1 AND assignment IN (SELECT assignment FROM withdrawn WHERE shared_at IS NOT NULL)`,
             [tenant, removed],
           );
           await tx.query("DELETE FROM brain_sources WHERE tenant=$1 AND drive=ANY($2::text[])", [

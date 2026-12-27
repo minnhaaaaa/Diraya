@@ -1,0 +1,56 @@
+import type { Roster } from "./collaboration.ts";
+
+// Resolve people by their tenant and Entra user ID, never by display name,
+// email address or the chat-specific membership ID. No chat history is read.
+export function teamsRoster(
+  delegated: (tenant: string, actor: string) => Promise<string>,
+  request: typeof fetch = fetch,
+): Roster {
+  return async ({ tenant, actor, destination }) => {
+    const unavailable = "Teams membership unavailable";
+    if (!destination || /^\.+$/.test(destination)) throw new Error(unavailable);
+    const root = "https://graph.microsoft.com/v1.0/chats/" + encodeURIComponent(destination);
+    const token = await delegated(tenant, actor);
+    if (!token) throw new Error(unavailable);
+    const signal = AbortSignal.timeout(10_000);
+    async function get(url: string) {
+      const response = await request(url, {
+        headers: { Authorization: "Bearer " + token },
+        redirect: "error",
+        cache: "no-store",
+        signal,
+      });
+      if (!response.ok) throw new Error(unavailable);
+      return response.json();
+    }
+    const chat = await get(root);
+    if (chat?.id !== destination || chat.chatType !== "group" || chat.tenantId !== tenant)
+      throw new Error(unavailable);
+    const members: string[] = [];
+    const seen = new Set<string>();
+    const endpoint = root + "/members";
+    let url = endpoint;
+    while (true) {
+      if (seen.has(url)) throw new Error(unavailable);
+      seen.add(url);
+      const page = await get(url);
+      if (!Array.isArray(page?.value)) throw new Error(unavailable);
+      for (const row of page.value) {
+        if (
+          row?.["@odata.type"] !== "#microsoft.graph.aadUserConversationMember" ||
+          row.tenantId !== tenant ||
+          typeof row.userId !== "string" ||
+          !row.userId.trim()
+        )
+          throw new Error(unavailable);
+        members.push(row.userId);
+      }
+      const next = page["@odata.nextLink"];
+      if (next === undefined) break;
+      if (typeof next !== "string" || !next.startsWith(endpoint + "?")) throw new Error(unavailable);
+      url = next;
+    }
+    if (!members.includes(actor) || new Set(members).size !== members.length) throw new Error(unavailable);
+    return members;
+  };
+}

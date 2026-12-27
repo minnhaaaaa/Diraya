@@ -1,5 +1,5 @@
 import type { Database } from "./db.ts";
-import { sourceLock } from "./db.ts";
+import { sourceLock, evidenceDrives } from "./db.ts";
 import { readableText } from "./ranking.ts";
 import type { Request, Scope } from "./types.ts";
 
@@ -317,25 +317,12 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       const saved = await db.transaction(async (tx) => {
         // Serialise the final dependency check with the admin's removal preview/commit.
         await sourceLock(tx, tenant, true);
-        const ids = [...new Set([...keys, ...Object.values(origins), ...preferred])];
-        const drives = new Set<string>();
-        if (ids.length) {
-          const { rows } = await tx.query<{ drive: string }>(
-            `
-            SELECT s.drive FROM brain_sources s JOIN brain_files f USING(generation)
-            JOIN brain_chunks c USING(revision)
-            WHERE s.tenant=$1 AND (c.revision::text||':'||c.ordinal::text)=ANY($2::text[])
-            FOR SHARE OF f`,
-            [tenant, ids],
-          );
-          if (rows.length !== ids.length) throw new Error(unavailable);
-          for (const row of rows) drives.add(row.drive);
-        }
+        const drives = await evidenceDrives(tx, tenant, [...keys, ...Object.values(origins), ...preferred]);
         return tx.query(
           `UPDATE assignment_revisions r SET checked_at=clock_timestamp(),evidence=$7,evidence_origins=$8,evidence_drives=$9,
           evidence_preferred=$10,attempt=NULL,lease_until=NULL
           FROM assignments a WHERE ${match} ${leased} RETURNING r.revision`,
-          [...values, keys, JSON.stringify(origins), [...drives], preferred],
+          [...values, keys, JSON.stringify(origins), drives, preferred],
         );
       });
       if (!saved.rows.length) throw new Error(unavailable);
