@@ -26,11 +26,19 @@ In the demo, Sara can open the supplier agreement and Omar cannot. Both ask abou
 4. **Answer once.** A row in [teams_replies](schema.sql) stops a redelivered message from being answered again.
 5. **Recheck and reply.** Eligibility and the assignment revision are checked again after the model finishes. Delivery is recorded only when Teams returns a message ID.
 
+### Automatic retry
+
+`teamsHost(...)` also returns `retry()`, which finishes questions left behind by a crash or an outage. Run it with `runRetries(retry, signal)` in a long-lived process. It makes one pass at startup and then one every 30 seconds.
+
+- A question gets up to three attempts, about one and five minutes apart after a failure and six minutes after a crash. Each attempt can use the organisation's model budget again. After the first failure the employee is told about the delay. After the last one they are asked to try again later.
+- Every attempt uses current access. Questions from a disabled employee, about a withdrawn source, or more than a day old are not answered.
+- The host records `sending` before it contacts Teams. If a crash or lost response hides the outcome, the reply is marked `unconfirmed` and never sent again. The employee may therefore miss a reply, but does not get it twice. Watch the `unconfirmed` and `gave_up` events.
+
 Each message starts a separate assignment. Follow-up questions do not carry earlier context.
 
 ## Connect a real deployment
 
-Apply [schema.sql](schema.sql) after both Company Brain scripts. `teamsHost(...)` returns a web-standard `(Request) => Promise<Response>` handler, so it can be a Next.js route or run through `serve(...)`. The deployment supplies
+Apply [schema.sql](schema.sql) after both Company Brain scripts. `teamsHost(...)` returns `handle`, a web-standard `(Request) => Promise<Response>` function, and `retry`. The handler can be a Next.js route or run through `serve(...)`. The deployment supplies
 
 - `keys: connectorKeys()` and `send: connector({ appId, tenant, secret })`, with the secret read from a managed store
 - `eligible`, a live check that this employee may use Diraya
@@ -46,5 +54,4 @@ Apply [schema.sql](schema.sql) after both Company Brain scripts. `teamsHost(...)
 ## Not built yet
 
 - **Employee sign-in.** The Company Brain needs a delegated Graph token for each reader. That requires [Teams bot SSO](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/authentication/bot-sso-overview) and a real tenant.
-- **Recovery after a crash.** A question interrupted by a restart, model outage or failed delivery stays saved but is not retried automatically.
 - Group chats, sharing cards, admin pages, usage limits and hosting.

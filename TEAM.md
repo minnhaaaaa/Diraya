@@ -177,7 +177,8 @@ Chromium checks used the React panel with the server API, an isolated database a
 **27 December 2026 · Partial evidence for checks 01, 05, 08 and 10.** The [Teams host](packages/teams-host/README.md) verifies Bot Connector tokens, resolves the organisation and Entra identity, saves a private question and returns a cited answer. The type check and all offline tests passed. They use locally signed tokens, simulated employees and controlled model replies. No tenant, Teams client or live service was used.
 
 - Forged, expired and misdirected tokens and another organisation's messages were refused before anything was saved. A redelivered message got one reply. A colleague without access got the same words as for a question with no evidence.
-- Employee sign-in, crash recovery, group chats and hosting remain open. There is no production entry point yet.
+- [Automatic retry](packages/teams-host/README.md#automatic-retry) recovered questions after simulated crashes and outages, with at most three attempts and no resend when the delivery outcome was unknown. On a temporary PostgreSQL 16 server, 12 concurrent workers claimed 300 questions once each. After the server was killed and restarted, the 100 interrupted sends were closed without a resend and the 100 pending questions stayed retryable. That run covered the retry records only, not full answers.
+- Employee sign-in, group chats and hosting remain open. There is no production entry point yet.
 
 **Next joint check** — In the test tenant, install the app for two employees with different SharePoint access. Add delegated sign-in, then run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12). Live acceptance remains open.
 

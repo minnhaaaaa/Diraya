@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { connector } from "../src/index.ts";
+import { connector, NotSent } from "../src/index.ts";
 import { answerReply } from "../src/replies.ts";
 
 const to = {
@@ -47,12 +47,30 @@ test("reply to the original message and reuse the bot token", async () => {
   assert.ok(!JSON.stringify(calls[1]).includes("secret"));
 });
 
-test("treat refused and unconfirmed deliveries as failures without resending", async () => {
-  for (const response of [() => new Response(null, { status: 502 }), () => Response.json({})]) {
+test("separate refused messages from unknown outcomes, without resending", async () => {
+  const outcome = async (response: () => Response) => {
     const { calls, send } = network(response);
-    await assert.rejects(send(to, reply), /Teams delivery/);
+    const error = await send(to, reply).then(
+      () => assert.fail("delivery should fail"),
+      (e: unknown) => e,
+    );
     assert.equal(calls.length, 2);
-  }
+    return error instanceof NotSent ? (error.temporary ? "try later" : "refused") : "unknown";
+  };
+  const status = (code: number) => () => new Response(null, { status: code });
+  assert.equal(await outcome(status(429)), "try later");
+  assert.equal(await outcome(status(401)), "try later");
+  assert.equal(await outcome(status(403)), "refused");
+  assert.equal(await outcome(status(408)), "unknown");
+  assert.equal(await outcome(status(502)), "unknown");
+  assert.equal(await outcome(() => Response.json({})), "unknown");
+  assert.equal(await outcome(() => { throw new TypeError("connection reset"); }), "unknown");
+});
+
+test("a failed bot sign-in means nothing was sent", async () => {
+  const request = (async () => new Response(null, { status: 503 })) as unknown as typeof fetch;
+  const send = connector({ appId: "bot", tenant: "home", secret: async () => "secret" }, request);
+  await assert.rejects(send(to, reply), (e) => e instanceof NotSent && e.temporary);
 });
 
 test("lay out Arabic cards right to left and refuse unsafe links", () => {

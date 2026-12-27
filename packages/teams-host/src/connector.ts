@@ -2,7 +2,17 @@ import type { Message } from "./activity.ts";
 import type { Reply } from "./replies.ts";
 
 // Resolves to the ID Teams gave the delivered message.
-export type Send = (to: Message, reply: Reply) => Promise<string>;
+export type Send = (to: Omit<Message, "text">, reply: Reply) => Promise<string>;
+
+// Thrown only when Teams certainly did not show the message. Any other error
+// leaves the outcome unknown.
+export class NotSent extends Error {
+  readonly temporary: boolean;
+  constructor(message: string, temporary: boolean, options?: ErrorOptions) {
+    super(message, options);
+    this.temporary = temporary;
+  }
+}
 
 type Credentials = Readonly<{ appId: string; tenant: string; secret: () => Promise<string> }>;
 
@@ -36,6 +46,9 @@ export function connector({ appId, tenant, secret }: Credentials, request: typeo
 
   // A lost response is not retried: Teams may already have shown the message.
   return async (to, reply) => {
+    const bearer = await token().catch((cause: unknown) => {
+      throw new NotSent("Bot sign-in unavailable", true, { cause });
+    });
     const url =
       to.serviceUrl.replace(/\/+$/, "") +
       `/v3/conversations/${encodeURIComponent(to.conversation)}/activities/${encodeURIComponent(to.id)}`;
@@ -43,7 +56,7 @@ export function connector({ appId, tenant, secret }: Credentials, request: typeo
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(15_000),
-      headers: { Authorization: "Bearer " + (await token()), "Content-Type": "application/json" },
+      headers: { Authorization: "Bearer " + bearer, "Content-Type": "application/json" },
       body: JSON.stringify({
         type: "message",
         from: to.bot,
@@ -53,7 +66,11 @@ export function connector({ appId, tenant, secret }: Credentials, request: typeo
         ...reply,
       }),
     });
-    if (!response.ok) throw new Error("Teams delivery failed: " + response.status);
+    const { status } = response;
+    if (status === 401) cached = undefined;
+    if (status >= 400 && status < 500 && status !== 408)
+      throw new NotSent("Teams delivery refused: " + status, status === 401 || status === 429);
+    if (!response.ok) throw new Error("Teams delivery failed: " + status);
     const { id } = await response.json();
     if (typeof id !== "string" || !id) throw new Error("Teams delivery unconfirmed");
     return id;

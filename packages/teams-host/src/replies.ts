@@ -30,9 +30,13 @@ const notices = {
     "I couldn’t find enough evidence to answer that from the sources available to you.",
     "لم أجد أدلة كافية للإجابة عن ذلك من المصادر المتاحة لك.",
   ],
+  delayed: [
+    "This is taking longer than usual. I’ve saved your question and will reply here when I’ve checked it.",
+    "يستغرق هذا وقتًا أطول من المعتاد. حفظت سؤالك وسأرد هنا بعد التحقق.",
+  ],
   interrupted: [
-    "I couldn’t finish checking that. Please ask again in a little while.",
-    "تعذّر إكمال التحقق. يرجى إعادة السؤال بعد قليل.",
+    "I couldn’t finish checking that. Please ask me again later.",
+    "تعذّر إكمال التحقق. يرجى إعادة السؤال لاحقًا.",
   ],
 } as const;
 export type Notice = keyof typeof notices;

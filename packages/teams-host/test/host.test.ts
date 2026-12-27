@@ -5,12 +5,13 @@ import { replyText, simulate } from "../dev/world.ts";
 const world = await simulate();
 const { state, sent, events, seenByModel, db } = world;
 after(() => db.close());
-beforeEach(() => {
+beforeEach(async () => {
   for (const list of [sent, events, seenByModel]) list.length = 0;
+  await db.query("DELETE FROM assignments");
   Object.assign(state, {
     enabled: new Set(["sara", "omar"]),
     failModel: false,
-    failSend: false,
+    sendError: null,
     onGenerate: () => {},
   });
 });
@@ -22,7 +23,7 @@ async function ask(actor: string, id: string, text = question) {
   return status;
 }
 const receipts = async (activity: string) =>
-  (await db.query<{ reply: string | null }>("SELECT reply FROM teams_replies WHERE activity=$1", [activity])).rows;
+  (await db.query<{ state: string; reply: string | null }>("SELECT state,reply FROM teams_replies WHERE activity=$1", [activity])).rows;
 
 test("answer in the employee's own chat with the cited page and record delivery", async () => {
   assert.equal(await ask("sara", "answer"), 200);
@@ -33,7 +34,7 @@ test("answer in the employee's own chat with the cited page and record delivery"
   assert.match(text, /14 March/);
   assert.match(text, /Supplier agreement\.pdf · Page 1/);
   assert.match(text, /https:\/\/sharepoint\.example\/agreement/);
-  assert.deepEqual(await receipts("answer"), [{ reply: "reply-1" }]);
+  assert.deepEqual(await receipts("answer"), [{ state: "delivered", reply: "reply-1" }]);
 });
 
 test("a colleague without access learns nothing about the restricted file", async () => {
@@ -69,26 +70,7 @@ test("send nothing if the employee is disabled while the model is running", asyn
   await ask("sara", "disabled");
   assert.equal(sent.length, 0);
   assert.ok(events.includes("withheld"));
-  assert.deepEqual(await receipts("disabled"), [{ reply: null }]);
-});
-
-test("report a model outage honestly and keep the question", async () => {
-  state.failModel = true;
-  await ask("sara", "outage");
-  assert.match(replyText(sent[0]!.reply), /couldn’t finish/);
-  const saved = await db.query(
-    `SELECT r.checked_at FROM assignments a JOIN assignment_revisions r ON r.assignment=a.id
-      WHERE a.start_activity='outage' AND r.question=$1`,
-    [question],
-  );
-  assert.deepEqual(saved.rows, [{ checked_at: null }]);
-});
-
-test("never record a failed delivery as delivered", async () => {
-  state.failSend = true;
-  assert.equal(await ask("sara", "undelivered"), 200);
-  assert.ok(events.includes("delivery_failed") && !events.includes("delivered"));
-  assert.deepEqual(await receipts("undelivered"), [{ reply: null }]);
+  assert.deepEqual(await receipts("disabled"), [{ state: "withheld", reply: null }]);
 });
 
 test("reject credentials, empty messages and long questions before storage", async () => {

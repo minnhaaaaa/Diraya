@@ -29,6 +29,17 @@ await say("omar", "2", question);
 await say("omar", "3", "When does the office reception open every morning?");
 await say("stranger", "4", question);
 await say("sara", "5", question, "forged-token");
+
+world.state.failModel = true;
+console.log("— The model goes down —");
+await say("sara", "6", question);
+world.state.failModel = false;
+await world.later();
+const before = world.sent.length;
+await world.retry();
+console.log("— The model is back and the retry worker runs —");
+for (const { to, reply } of world.sent.slice(before))
+  console.log(`  Diraya to ${to}: ` + replyText(reply).replaceAll("\n", "\n          ") + "\n");
 console.log("Events: " + world.events.join(", "));
 server.close();
 await world.db.close();

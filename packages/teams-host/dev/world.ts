@@ -39,7 +39,7 @@ export async function simulate() {
   const state = {
     enabled: new Set(["sara", "omar"]),
     failModel: false,
-    failSend: false,
+    sendError: null as Error | null,
     onGenerate: () => {},
   };
   const seenByModel: string[] = [];
@@ -95,7 +95,7 @@ export async function simulate() {
   const signer = (kid: string, channel: string) => ({ ...jwk, kid, alg: "RS256", endorsements: [channel] });
   const keys = createLocalJWKSet({ keys: [signer("teams", "msteams"), signer("other", "webchat")] });
 
-  const handle = teamsHost({
+  const { handle, retry } = teamsHost({
     appId,
     tenant,
     drive,
@@ -108,7 +108,7 @@ export async function simulate() {
     background: (promise) => work.push(promise),
     report: (event) => events.push(event),
     async send(to, reply) {
-      if (state.failSend) throw new Error("Simulated Teams outage");
+      if (state.sendError) throw state.sendError;
       sent.push({ to: to.actor, conversation: to.conversation, reply });
       return "reply-" + sent.length;
     },
@@ -154,7 +154,9 @@ export async function simulate() {
   async function settle() {
     while (work.length) await work.shift();
   }
-  return { db, handle, state, events, sent, seenByModel, token, activity, post, settle };
+  // Bring forward every wait and lease, as if enough time had passed.
+  const later = () => db.query("UPDATE teams_replies SET retry_at=now()-interval '1 second'");
+  return { db, handle, retry, later, state, events, sent, seenByModel, token, activity, post, settle };
 }
 
 export function replyText(reply: Parameters<Send>[1]) {
