@@ -165,13 +165,25 @@ The [read-only runner](packages/company-brain/README.md#dynamic-agent-orchestrat
 
 Search workers can run concurrently. A reviewer can examine only the authorised source passages cited by its prerequisites. Each model call requires current permission and an atomic reservation against the plan’s allowance. A blocked dependency holds its reviewers while unrelated work can proceed. The host checks delivery to the original audience.
 
-PostgreSQL binds a run to the organisation, assignment revision, group version, selected item, initiating actor and policy. A lease excludes simultaneous retries. Each step saves its own result so recovery can reopen confirmed evidence independently. Changing a brief or group version invalidates the run. A fresh invocation plans from current instructions. Automatic replanning across versions and external actions remain open.
+PostgreSQL binds a run to the organisation, assignment revision, group version, selected item, initiating actor and policy. A lease excludes simultaneous retries. Each step saves its own result so recovery can reopen confirmed evidence independently.
+
+### Adaptive replanning
+
+The organisation enables [adaptive replanning](packages/company-brain/README.md#adaptive-replanning) through a revision limit. When an instruction changes mid-run, the previous version loses permission to save or disclose results. The runner reloads the authorised brief, waits for outstanding workers to settle before continuing and validates a replacement plan. A failed citation check can also trigger a revision. For that case, every original question must stay in the plan. The planner sees the affected questions and their dependencies. Source passages remain with the search and review workers.
+
+The runner matches questions and dependencies across revisions, then reopens each retained citation for every reader. A changed input invalidates its downstream reviews. The [lease and checkpoints](packages/company-brain/src/runs.ts) preserve the request count across compatible revisions and record the reason, time and size of each revision. A change of authority stops automatic continuation. The host wakes idle assignments, checks the final reference and confirms delivery. A revised run cannot reuse a draft approval.
+
+### Outlook draft approval
+
+The [approval service](packages/company-brain/README.md#outlook-draft-approval) accepts an exact proposal in the owner's personal chat after checking all stored research steps. The organisation authorises preview, decision, creation and verification independently. A group assignment also requires the original group version, eligible work item, live membership and access to the evidence for every reader. A revised proposal supersedes the old one. A failed pre-dispatch check requires fresh approval.
+
+A transaction locks the assignment, rechecks its version, plan, source selection, evidence keys, decision and expiry, then marks the operation uncertain before calling the connector. No database transaction stays open during the external call. A unique request prevents a second creation. Only independent destination read-back can verify the draft. A later edit leaves the saved message untouched. The connector and hosted Teams delivery still require live verification.
 
 ## Persistent records
 
 The [first implementation](packages/company-brain/README.md#private-assignment-memory) covers private assignment intake, revision history and recovery. PostgreSQL binds each assignment to its organisation, employee and personal chat. A unique opening activity prevents duplicate intake. An edit advances the assignment revision and writes the new instructions together in one transaction. An older worker loses authority to finish when the revision changes.
 
-The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Group state and passage approvals use separate tables under the same assignment. The runner stores its questions, dependencies, timing, status, request count and source references under the same retention boundary. Approvals for external actions and destination receipts remain planned.
+The current question can wait for consent or a provider. After a check, memory retains references to the cited passages. The service resolves them against the current index and delegated source access on demand. It stores no generated reply or copied passage in assignment memory. Group state and passage approvals use separate tables under the same assignment. The runner stores its questions, dependencies, timing, status, request count and source references under the same retention boundary. Private draft approvals have their own table. The proposed text is cleared on rejection, replacement or dispatch. Operation IDs, fingerprints, decision times and destination versions follow assignment retention.
 
 | Record | Minimum information under retention policy |
 |---|---|

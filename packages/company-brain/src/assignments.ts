@@ -399,5 +399,5 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       allowed: (value: string) => allowText(identity, value),
     };
   }
-  return { start, resume, fromActivity, change, remove, begin, references, orchestration };
+  return { identity, start, resume, fromActivity, change, remove, begin, references, orchestration };
 }

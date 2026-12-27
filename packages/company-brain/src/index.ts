@@ -40,6 +40,8 @@ import { permittedText as screen, sourceReader, type ContentPolicy, type ReadVie
 import { comparePlan, type AuthorityLookup } from "./conflicts.ts";
 import { linkPeople, type Directory } from "./directory.ts";
 import { orchestrator } from "./orchestration.ts";
+import { draftService, type DraftOptions } from "./drafts.ts";
+export type * from "./drafts.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
 export type { OrchestrationPolicy, Planner, Limits as OrchestrationLimits, Capability } from "./planning.ts";
 export type { RunReport } from "./orchestration.ts";
@@ -160,11 +162,6 @@ export function companyBrain({
   const compare = linkedLibraries.length > 0 || conflictResolution !== undefined;
   const graph = knowledgeGraph === true ? models.graph : undefined;
   if (knowledgeGraph === true && !graph) throw new Error("Relationship model unavailable");
-
-  function withhold(reason: Abstention) {
-    onAbstention?.(reason);
-    return insufficient;
-  }
 
   const permittedText = (text: string, kind: "page" | "question") => screen(allowText, scope, text, kind);
 
@@ -317,6 +314,11 @@ export function companyBrain({
   }
 
   async function answer(request: Request, question: string, saved?: AnswerReceipt): Promise<Answer> {
+    function withhold(reason: Abstention) {
+      if (saved && reason === "evidence_changed") saved.evidenceChanged = true;
+      onAbstention?.(reason);
+      return insufficient;
+    }
     if (typeof question !== "string" || !question.trim() || question.length > 2000)
       throw new Error("Invalid question context");
     const view = await open(request, question, saved?.check);
@@ -581,6 +583,7 @@ export function companyBrain({
     }));
   }
 
+  const sources = JSON.stringify([space, linkedLibraries.map((link) => link.drive), !!graph, compare]);
   const execute = orchestrator(
     db,
     scope,
@@ -589,11 +592,17 @@ export function companyBrain({
     orchestration,
     (text) => permittedText(text, "question"),
     guard,
+    sources,
   );
   const collaborate = (options: CollaborationOptions) =>
     collaboration(db, scope.tenant, { answer, reopen, orchestrate: execute }, options);
+  const drafts = (memory: AssignmentMemory, options: DraftOptions) =>
+    draftService({ db, scope, sources, orchestration, reopen, collaborate }, memory, options);
   async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef) {
-    return execute(await memory.orchestration(scope, ref));
+    const id = ref.id;
+    return execute(await memory.orchestration(scope, ref), async () =>
+      memory.orchestration(scope, await memory.resume(id)),
+    );
   }
   return {
     connect,
@@ -605,6 +614,7 @@ export function companyBrain({
     assignmentCitations,
     relationships,
     collaborate,
+    drafts,
     orchestrate,
   };
 }

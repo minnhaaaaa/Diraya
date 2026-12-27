@@ -168,3 +168,51 @@ CREATE TABLE IF NOT EXISTS assignment_runs (
   FOREIGN KEY (tenant,assignment,revision) REFERENCES assignment_revisions ON DELETE CASCADE,
   CHECK ((attempt IS NULL) = (lease_until IS NULL))
 );
+
+-- Existing runs remain usable under their original, single-version policy.
+-- Only compatible adaptive runs can share a request allowance and evidence.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS continuity text;
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS basis text;
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS plan_changes jsonb NOT NULL DEFAULT '[]'
+  CHECK (jsonb_typeof(plan_changes) = 'array');
+
+-- Only the original personal chat can review an Outlook draft. Its text
+-- is separate from research, shared findings and the company index.
+CREATE TABLE IF NOT EXISTS assignment_drafts (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  revision bigint NOT NULL,
+  actor text NOT NULL,
+  conversation text NOT NULL,
+  operation uuid NOT NULL DEFAULT gen_random_uuid(),
+  intent text NOT NULL,
+  activity text NOT NULL,
+  group_version bigint NOT NULL,
+  work_item text NOT NULL,
+  plan_revision integer NOT NULL CHECK(plan_revision > 0),
+  evidence_digest text NOT NULL,
+  policy_revision text NOT NULL,
+  source_revision text NOT NULL,
+  resource text NOT NULL,
+  mailbox text NOT NULL,
+  content jsonb,
+  fingerprint text NOT NULL,
+  state text NOT NULL DEFAULT 'pending' CHECK(state IN
+    ('pending','approved','rejected','superseded','uncertain','changed','verified')),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  expires_at timestamptz NOT NULL,
+  decided_by text,
+  decided_at timestamptz,
+  attempted_at timestamptz,
+  message_id text,
+  message_version text,
+  checked_at timestamptz,
+  PRIMARY KEY (tenant,operation),
+  UNIQUE (tenant,assignment,activity),
+  FOREIGN KEY (tenant,assignment,revision) REFERENCES assignment_revisions ON DELETE CASCADE,
+  CHECK ((content IS NOT NULL) = (state IN ('pending','approved'))),
+  CHECK (state <> 'verified' OR (message_id IS NOT NULL AND message_version IS NOT NULL AND checked_at IS NOT NULL))
+);
+-- One outstanding proposal or committed attempt per logical request.
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_draft_intent
+  ON assignment_drafts(tenant,assignment,intent) WHERE state NOT IN ('rejected','superseded');

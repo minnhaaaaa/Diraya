@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
-import type { AnswerReceipt, EvidenceKeys, Passage, Reader } from "./collaboration.ts";
+import { Budget, claim, stopped, type Checkpoint, type Turn } from "./runs.ts";
+import type { AnswerReceipt, Passage, Reader } from "./collaboration.ts";
 import type { Database } from "./db.ts";
 import type { Answer } from "./index.ts";
 import {
   validatedPlan,
   type Limits,
-  type Objective,
+  type Revision,
   type OrchestrationPolicy,
   type Planner,
   type Step,
@@ -13,41 +13,47 @@ import {
 import { readableText } from "./ranking.ts";
 import type { Request, Scope } from "./types.ts";
 
-type Turn = {
-  request: Request;
-  brief: Objective;
-  groupVersion: string;
-  subject: string;
-  check: () => Promise<void>;
-  checkAudience: () => Promise<void>;
-  allowed: (text: string) => Promise<boolean>;
-};
-type Status =
-  | "pending"
-  | "verified"
-  | "unavailable"
-  | "conflict"
-  | "insufficient_evidence"
-  | "waiting"
-  | "budget"
-  | "interrupted"
-  | "evidence_changed";
-type Checkpoint = Step & { status: Status; proof?: EvidenceKeys; startedAt?: string; endedAt?: string };
-type Saved = { attempt: string; steps: Checkpoint[]; calls: number };
 type Claims = Extract<Answer, { status: "answered" }>["claims"];
 type Result = Omit<Checkpoint, "proof"> & { citations: Passage[]; claims?: Claims };
 export type RunReport = {
   mode: "direct" | "delegated";
   status: "verified" | "partial" | "blocked";
   calls: number;
+  reference: { id: string; revision: string; version?: string };
+  planRevision: number;
+  change?: Revision["reason"];
+  limit?: "budget" | "replans";
   steps: Result[];
 };
-export type Orchestrate = (turn: Turn) => Promise<RunReport>;
-const stopped = "Orchestration unavailable";
-class Budget extends Error {}
+export type Orchestrate = (turn: Turn, reload: () => Promise<Turn>) => Promise<RunReport>;
 class EvidenceChanged extends Error {}
 
-function limits(value: Limits | null) {
+export async function verifiedPages(
+  reader: Pick<Reader, "reopen">,
+  turn: Turn,
+  step: Checkpoint,
+  check: () => Promise<void>,
+) {
+  const { request } = turn;
+  if (!step.proof) throw new EvidenceChanged();
+  const pages = await reader.reopen(request, step.question, step.proof, check);
+  if (!pages.length || pages.length !== step.proof.evidence.length) throw new EvidenceChanged();
+  for (const page of pages) {
+    for (const text of [
+      page.title,
+      page.url,
+      page.quote,
+      page.via?.source.title,
+      page.via?.source.url,
+      page.via?.recordId,
+    ]) {
+      if (text !== undefined && (await turn.allowed(text)) !== true) throw new EvidenceChanged();
+    }
+  }
+  return pages;
+}
+
+export function limits(value: Limits | null) {
   if (
     !value ||
     typeof value.revision !== "string" ||
@@ -56,6 +62,7 @@ function limits(value: Limits | null) {
     !value.tools.length ||
     value.tools.some((t) => t !== "search" && t !== "review") ||
     new Set(value.tools).size !== value.tools.length ||
+    (value.maxReplans !== undefined && (!Number.isSafeInteger(value.maxReplans) || value.maxReplans < 0)) ||
     ![value.parallelism, value.maxSteps, value.maxModelCalls].every((n) => Number.isSafeInteger(n) && n > 0)
   )
     throw new Error(stopped);
@@ -65,80 +72,61 @@ function limits(value: Limits | null) {
     parallelism: value.parallelism,
     maxSteps: value.maxSteps,
     maxModelCalls: value.maxModelCalls,
+    maxReplans: value.maxReplans,
   };
 }
 
-// A lease is for the whole plan. Each worker updates its own array entry so
-// a crash cannot overwrite a sibling's confirmed evidence.
-async function claim(db: Database, scope: Scope, turn: Turn, policy: Limits) {
-  const { request, groupVersion, subject, brief } = turn;
-  const signature = createHash("sha256")
-    .update(JSON.stringify([scope, request, brief, policy]))
-    .digest("hex");
-  const key = [
-    scope.tenant,
-    request.assignment,
-    request.assignmentRevision,
-    groupVersion,
-    subject,
-    policy.revision,
-    request.actor,
-  ];
-  const claim = await db.query<Saved>(
-    `
- INSERT INTO assignment_runs AS p (tenant,assignment,revision,group_version,subject,policy_revision,actor,signature,attempt,lease_until)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,gen_random_uuid(),clock_timestamp()+interval '5 minutes')
- ON CONFLICT(tenant,assignment,revision,group_version,subject,policy_revision)
- DO UPDATE SET attempt=excluded.attempt,lease_until=excluded.lease_until
- WHERE p.signature=excluded.signature AND p.actor=excluded.actor AND (p.attempt IS NULL OR p.lease_until<=clock_timestamp())
- RETURNING attempt,steps,calls`,
-    [...key, signature],
-  );
-  if (!claim.rows.length) throw new Error(stopped);
-  const saved = claim.rows[0]!;
-  const params = [...key, saved.attempt];
-  const owned = `tenant=$1 AND assignment=$2 AND revision=$3 AND group_version=$4 AND subject=$5
- AND policy_revision=$6 AND actor=$7 AND attempt=$8`;
-  const current = `${owned} AND lease_until>clock_timestamp() AND EXISTS(
- SELECT 1 FROM assignments a WHERE a.tenant=$1 AND a.id=$2 AND a.revision=$3
- AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())
- AND (($4::bigint=0 AND a.owner_id=$7) OR EXISTS (
- SELECT 1 FROM assignment_groups g WHERE g.tenant=a.tenant AND g.assignment=a.id
- AND g.revision=a.revision AND g.version=$4 AND g.status='active' AND $7=ANY(g.audience))))`;
-  async function check() {
-    const live = await db.query(`SELECT 1 FROM assignment_runs WHERE ${current}`, params);
-    if (!live.rows.length) throw new Error(stopped);
-  }
-  async function spend() {
-    const { rows } = await db.query<{ calls: number }>(
-      `UPDATE assignment_runs SET calls=calls+1,lease_until=clock_timestamp()+interval '5 minutes'
-    WHERE ${current} AND calls<$9 RETURNING calls`,
-      [...params, policy.maxModelCalls],
+// Remap dependencies by identity, not by position. Even an unchanged review
+// must be repeated when any of its inputs was replaced.
+async function reconcile(
+  previous: Checkpoint[],
+  proposed: Step[],
+  reopen: (step: Checkpoint) => Promise<Passage[]>,
+  deferred?: Set<Checkpoint>,
+) {
+  const retained = new Map<number, number>();
+  const next: Checkpoint[] = [];
+  for (const step of proposed) {
+    const parents = step.dependencies.map((n) => retained.get(n));
+    const index = previous.findIndex(
+      (old) =>
+        old.tool === step.tool &&
+        old.question === step.question &&
+        old.dependencies.length === parents.length &&
+        old.dependencies.every((n) => parents.includes(n)),
     );
-    if (!rows[0]) {
-      await check();
-      throw new Budget("Plan budget exhausted");
+    const match = previous[index];
+    if (match?.status === "verified") {
+      try {
+        await reopen(match);
+        retained.set(next.length + 1, index + 1);
+        next.push({ ...match, ...step, reused: true });
+        continue;
+      } catch (error) {
+        if (!(error instanceof EvidenceChanged)) throw error;
+      }
     }
-    saved.calls = Math.max(saved.calls, rows[0].calls);
+    // A source event is not consent to retry an unrelated failed operation.
+    if (deferred && match && ["interrupted", "conflict", "insufficient_evidence"].includes(match.status)) {
+      const waiting = { ...match, ...step };
+      deferred.add(waiting);
+      next.push(waiting);
+      continue;
+    }
+    next.push({ ...step, status: "pending" });
   }
-  async function save(index?: number) {
-    const result =
-      index === undefined
-        ? await db.query(`UPDATE assignment_runs SET steps=$9::jsonb WHERE ${current} RETURNING attempt`, [
-            ...params,
-            JSON.stringify(saved.steps),
-          ])
-        : await db.query(
-            `UPDATE assignment_runs SET steps=jsonb_set(steps,ARRAY[$10::text],$9::jsonb,false)
-       WHERE ${current} RETURNING attempt`,
-            [...params, JSON.stringify(saved.steps[index]), String(index)],
-          );
-    if (!result.rows.length) throw new Error(stopped);
-  }
-  async function release() {
-    await db.query(`UPDATE assignment_runs SET attempt=NULL,lease_until=NULL WHERE ${owned}`, params);
-  }
-  return { saved, check, spend, save, release };
+  return next;
+}
+
+function changedEvidence(steps: Checkpoint[]): Revision {
+  const affected = new Set<number>();
+  return {
+    reason: "evidence",
+    steps: steps.map(({ tool, question, dependencies, status }, i) => {
+      if (status === "evidence_changed" || dependencies.some((n) => affected.has(n))) affected.add(i + 1);
+      return { tool, question, dependencies, affected: affected.has(i + 1) };
+    }),
+  };
 }
 
 export function orchestrator(
@@ -149,9 +137,11 @@ export function orchestrator(
   policy: OrchestrationPolicy | undefined,
   allow: (text: string) => Promise<boolean>,
   authorize: (action: "read" | "generate", request: Request) => Promise<void>,
+  sources: string,
 ): Orchestrate {
-  return async (turn) => {
+  async function attempt(turn: Turn, hops: number): Promise<RunReport | undefined> {
     if (!plan || !policy) throw new Error(stopped);
+    const planner = plan;
     const { request, brief } = turn;
     const source = Object.freeze({ ...scope });
     const currentPolicy = async () => limits(await policy(source, request));
@@ -168,9 +158,20 @@ export function orchestrator(
       if (JSON.stringify(await currentPolicy()) !== JSON.stringify(approved)) throw new Error(stopped);
     }
     await guard();
-    const run = await claim(db, source, turn, approved);
-    const { steps } = run.saved;
+    const run = await claim(db, source, turn, approved, sources, hops > 0);
+    const { steps, plan_changes: history } = run.saved;
+    const maxReplans = approved.maxReplans ?? 0;
+    const reference = {
+      id: request.assignment,
+      revision: request.assignmentRevision,
+      ...(turn.groupVersion === "0" ? {} : { version: turn.groupVersion }),
+    };
+    function limit() {
+      if (run.saved.calls >= approved.maxModelCalls) return "budget" as const;
+      if (history.length >= maxReplans) return "replans" as const;
+    }
     const answers = new Map<number, Claims>();
+    const deferred = new Set<Checkpoint>();
     async function check() {
       await turn.check();
       await run.check();
@@ -181,24 +182,7 @@ export function orchestrator(
       await check();
       await run.spend();
     }
-    async function reopen(step: Checkpoint) {
-      if (!step.proof) throw new EvidenceChanged();
-      const pages = await reader.reopen(request, step.question, step.proof, check);
-      if (!pages.length || pages.length !== step.proof.evidence.length) throw new EvidenceChanged();
-      for (const page of pages) {
-        for (const text of [
-          page.title,
-          page.url,
-          page.quote,
-          page.via?.source.title,
-          page.via?.source.url,
-          page.via?.recordId,
-        ]) {
-          if (text !== undefined && (await turn.allowed(text)) !== true) throw new EvidenceChanged();
-        }
-      }
-      return pages;
-    }
+    const reopen = (step: Checkpoint) => verifiedPages(reader, turn, step, check);
     // Workers receive only live source passages. Never feed an earlier model
     // reply into a later model as evidence.
     async function inputs(step: Step) {
@@ -221,6 +205,8 @@ export function orchestrator(
     }
     async function execute(i: number) {
       const step = steps[i]!;
+      if (deferred.has(step)) return;
+      if (maxReplans && step.status === "evidence_changed" && limit()) return;
       if (step.tool === "unavailable" || !tools.includes(step.tool)) step.status = "unavailable";
       else if (step.dependencies.some((n) => steps[n - 1]!.status !== "verified")) step.status = "waiting";
       else
@@ -261,7 +247,7 @@ export function orchestrator(
             await reopen(step);
             step.status = "verified";
             answers.set(i, result.claims);
-          } else step.status = result.status;
+          } else step.status = receipt.evidenceChanged ? "evidence_changed" : result.status;
         } catch (error) {
           // Authority loss stops the run. Transient provider failures stop only
           // one branch and consume their reservation even on a lost response.
@@ -271,26 +257,49 @@ export function orchestrator(
           else if (error instanceof Budget) step.status = "budget";
           else step.status = "interrupted";
         }
-      if (step.status !== "verified") delete step.proof;
+      if (step.status !== "verified") {
+        delete step.proof;
+        delete step.reused;
+      }
       if (step.startedAt) step.endedAt = new Date().toISOString();
       await run.save(i);
     }
-    try {
-      await check();
-      for (const field of [brief.objective, ...brief.constraints, brief.completionCheck])
-        if (field !== undefined) await screened(field);
-      if (!steps.length) {
-        await beforeModel();
-        const raw = await plan(structuredClone(brief), [...tools], maxSteps).catch(() => {
-          throw new Error("Planning unavailable");
-        });
-        await guard();
-        await check();
-        const proposed = validatedPlan(raw, maxSteps);
-        for (const step of proposed) await screened(step.question);
-        steps.push(...proposed.map((s) => ({ ...s, status: "pending" as const })));
-        await run.save();
+    async function propose(change?: Revision) {
+      if (change?.reason === "evidence") {
+        for (const step of change.steps) await screened(step.question);
       }
+      await beforeModel();
+      const raw = await planner(structuredClone(brief), [...tools], maxSteps, structuredClone(change)).catch(
+        () => {
+          throw new Error("Planning unavailable");
+        },
+      );
+      await guard();
+      await check();
+      const proposed = validatedPlan(raw, maxSteps, change);
+      for (const step of proposed) await screened(step.question);
+      return proposed;
+    }
+
+    async function install(proposed: Step[], previous: Checkpoint[], reason?: Revision["reason"]) {
+      deferred.clear();
+      const next = await reconcile(previous, proposed, reopen, reason === "evidence" ? deferred : undefined);
+      await guard();
+      await check();
+      if (reason)
+        history.push({
+          reason,
+          at: new Date().toISOString(),
+          calls: run.saved.calls,
+          retained: next.filter((s) => s.reused).length,
+          steps: next.length,
+        });
+      answers.clear();
+      steps.splice(0, steps.length, ...next);
+      await run.save();
+    }
+
+    async function executePlan() {
       // Only ready work can start. Settle active workers before releasing
       // the lease, even when a concurrent correction stops the plan.
       const remaining = new Set(steps.map((_, i) => i));
@@ -318,6 +327,8 @@ export function orchestrator(
             if (!(error instanceof EvidenceChanged)) throw error;
             step.status = result.status = "evidence_changed";
             delete step.proof;
+            delete step.reused;
+            delete result.reused;
             await run.save(index);
           }
         }
@@ -338,15 +349,68 @@ export function orchestrator(
       }
       await guard();
       await check();
+      return results;
+    }
+
+    function report(results: Result[], stoppedBy?: RunReport["limit"]): RunReport {
       const verified = results.filter((r) => r.status === "verified").length;
       return {
-        mode: steps.length === 1 ? "direct" : "delegated",
-        status: verified === steps.length ? "verified" : verified ? "partial" : "blocked",
+        reference,
+        planRevision: 1 + history.length,
+        change: history.at(-1)?.reason,
+        limit: stoppedBy,
+        mode: steps.length > 1 ? "delegated" : "direct",
+        status: verified === 0 ? "blocked" : verified === steps.length ? "verified" : "partial",
         calls: run.saved.calls,
         steps: results,
       };
+    }
+
+    try {
+      await check();
+      for (const field of [brief.objective, ...brief.constraints, brief.completionCheck])
+        if (field !== undefined) await screened(field);
+      if (!steps.length) {
+        const { prior } = run;
+        if (prior && limit() && !(run.unchanged && prior.steps.length)) return report([], limit());
+        if (prior && run.unchanged && prior.steps.length) {
+          // An unrelated group edit advanced the version. Keep the graph and
+          // check the saved sources as usual before any disclosure.
+          for (const old of prior.steps) {
+            await screened(old.question);
+            if (old.status === "verified") old.reused = true;
+            steps.push(old);
+          }
+          await run.save();
+        } else {
+          const change = prior ? { reason: "instructions" as const } : undefined;
+          const proposed = await propose(change);
+          await install(proposed, prior && run.compatible ? prior.steps : [], change?.reason);
+        }
+      }
+      for (;;) {
+        // A crash may leave a durable invalidation before its replacement plan.
+        if (maxReplans && !limit() && steps.some((s) => s.status === "evidence_changed")) {
+          const change = changedEvidence(steps);
+          await install(await propose(change), steps, change.reason);
+        }
+        const results = await executePlan();
+        if (!maxReplans || !steps.some((s) => s.status === "evidence_changed")) return report(results);
+        if (limit()) return report(results, limit());
+      }
+    } catch (error) {
+      // Never upgrade a stale initial reference. Only a run that acquired its
+      // lease can follow a concurrent edit, after every sibling has settled.
+      if (hops >= maxReplans || !(await run.superseded())) throw error;
     } finally {
       await run.release();
+    }
+  }
+  return async (turn, reload) => {
+    for (let hops = 0; ; hops++) {
+      const result = await attempt(turn, hops);
+      if (result) return result;
+      turn = await reload();
     }
   };
 }

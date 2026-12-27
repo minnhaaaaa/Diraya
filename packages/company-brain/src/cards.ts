@@ -2,6 +2,7 @@ import type { collaboration } from "./collaboration.ts";
 import type { WorkChange } from "./progress.ts";
 import type { Citation } from "./index.ts";
 import type { RunReport } from "./orchestration.ts";
+import type { DraftPreview, DraftResult } from "./drafts.ts";
 import { readableText } from "./ranking.ts";
 
 type Session = ReturnType<typeof collaboration>;
@@ -303,6 +304,13 @@ export function collaborationCards(
   // This attachment has no submit action. Showing an evidence report can
   // neither spend the organisation's budget nor mark a work item done.
   function evidence(report: RunReport) {
+    function answerLine(text: string) {
+      const block = line(text);
+      // Keep terminal punctuation with English quotations in an Arabic card.
+      const run = block.inlines[0]!;
+      if (ar && /[a-z]/i.test(run.text) && !/\p{Script=Arabic}/u.test(run.text)) run.text += "\u200e";
+      return block;
+    }
     const labels = {
       pending: local("Pending", "قيد الانتظار"),
       verified: local("Evidence verified", "تم التحقق من الدليل"),
@@ -321,19 +329,50 @@ export function collaborationCards(
       count = report.steps.filter((s) => s.status === "verified").length;
     const body = [
       line(
-        local(
-          `Evidence verified for ${count} of ${total} questions`,
-          `تم التحقق من الأدلة لـ ${count} من أصل ${total} أسئلة`,
-        ),
+        total
+          ? local(
+              `Evidence verified for ${count} of ${total} questions`,
+              `تحققنا من الأدلة (${count} من ${total})`,
+            )
+          : local("Updated instructions are waiting for a new plan", "التعليمات المحدّثة بانتظار خطة جديدة"),
         true,
       ),
     ];
+    if (total && report.planRevision > 1) {
+      const retained = report.steps.filter((s) => s.reused).length;
+      const reason =
+        report.change === "evidence"
+          ? local("Evidence changed", "تغيّرت الأدلة")
+          : local("Instructions changed", "تغيّرت التعليمات");
+      body.push(
+        line(local(`Plan ${report.planRevision} · ${reason}`, `الخطة ${report.planRevision} · ${reason}`)),
+      );
+      if (retained)
+        body.push(
+          line(
+            local(
+              `Reused ${retained} verified ${retained === 1 ? "step" : "steps"}`,
+              retained === 1
+                ? "احتفظنا بخطوة واحدة بعد التحقق منها"
+                : `احتفظنا بـ ${retained} من الخطوات السابقة بعد التحقق منها`,
+            ),
+          ),
+        );
+    }
+    if (report.limit)
+      body.push(
+        line(
+          report.limit === "budget"
+            ? labels.budget
+            : local("Replanning limit reached", "تم بلوغ حد إعادة التخطيط"),
+        ),
+      );
     for (const [i, step] of report.steps.entries()) {
       body.push(line(`${i + 1}. ${step.question}`, true), line(labels[step.status]));
       if (step.status !== "verified") continue;
-      for (const claim of step.claims ?? []) body.push(line(claim.statement));
+      for (const claim of step.claims ?? []) body.push(answerLine(claim.statement));
       for (const page of step.citations) {
-        if (!step.claims?.length) body.push(line(page.quote));
+        if (!step.claims?.length) body.push(answerLine(page.quote));
         body.push(source(page));
         if (page.via) body.push(source(page.via.source));
       }
@@ -343,7 +382,86 @@ export function collaborationCards(
       content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
     };
   }
-  return { invitation, contribution, summary, evidence };
+  function draft(preview: DraftPreview) {
+    const { operation, content, mailbox, expiresAt } = preview;
+    function draftLine(text: string) {
+      const block = line(text);
+      const run = block.inlines[0]!;
+      // Isolate whole lines after removing direction controls from untrusted text.
+      const first = run.text.match(/\p{Letter}/u)?.[0];
+      if (first && /\p{Script=Arabic}/u.test(first) !== ar)
+        run.text = (ar ? "\u2066" : "\u2067") + run.text + "\u2069";
+      return block;
+    }
+    const actions = [
+      {
+        type: "Action.Submit",
+        title: local("Approve draft", "اعتماد المسودة"),
+        data: { action: "approveDraft", operation },
+      },
+      { type: "Action.Submit", title: local("Reject", "رفض"), data: { action: "rejectDraft", operation } },
+    ];
+    const body = [
+      line(local("Review Outlook draft", "مراجعة مسودة Outlook"), true),
+      line(
+        local(
+          "Approval saves a draft only. Nothing will be sent.",
+          "الموافقة تحفظ المسودة فقط. لن تُرسل الرسالة.",
+        ),
+      ),
+      line(local("Mailbox", "صندوق البريد"), true),
+      draftLine(mailbox),
+      line(local("To", "إلى"), true),
+      ...content.to.map(draftLine),
+      line(local("Subject", "الموضوع"), true),
+      draftLine(content.subject),
+      line(local("Message", "الرسالة"), true),
+      ...content.body.split("\n").map((part) => draftLine(part || "\u00a0")),
+      line(local("Approval expires ", "تنتهي صلاحية الموافقة في ") + time.format(expiresAt)),
+    ];
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: {
+        type: "AdaptiveCard",
+        version: "1.2",
+        lang: locale,
+        rtl: ar,
+        body,
+        actions,
+      },
+    };
+  }
+  function draftResult(result: DraftResult) {
+    const messages = {
+      verified: local(
+        "Draft verified in Outlook. Nothing was sent.",
+        "تم التحقق من المسودة في Outlook. لم تُرسل الرسالة.",
+      ),
+      uncertain: local(
+        "The draft is unconfirmed. Check Outlook before proceeding.",
+        "لم يتم تأكيد حفظ المسودة. تحقّق من Outlook قبل المتابعة.",
+      ),
+      stale: local(
+        "The original draft was found. Review the updated assignment.",
+        "عثرنا على المسودة الأصلية. راجع المهمة المحدّثة.",
+      ),
+      changed: local(
+        "The saved message differs from the approval. Review it in Outlook.",
+        "تختلف الرسالة المحفوظة عن المسودة المعتمدة. راجعها في Outlook.",
+      ),
+    };
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: {
+        type: "AdaptiveCard",
+        version: "1.2",
+        lang: locale,
+        rtl: ar,
+        body: [line(messages[result.state], true)],
+      },
+    };
+  }
+  return { invitation, contribution, summary, evidence, draft, draftResult };
 }
 
 // The activity ID and session are supplied by the authenticated host.
