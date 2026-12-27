@@ -1,29 +1,34 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useImperativeHandle } from "react";
 
+import { createFlight } from "./flight";
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
 function smooth(x: number) {
   const t = clamp(x);
   return t * t * (3 - 2 * t);
 }
 const lines = ["YOUR KNOWLEDGE", "YOUR PEOPLE", "ONE BRAIN"];
-export function Journey() {
+export function Journey({ folio }: { folio: boolean }) {
   return (
     <div className="world" aria-hidden>
-      <div className="poster">
-        {lines.map((line) => (
-          <svg key={line} viewBox="0 0 1000 71" preserveAspectRatio="none">
-            <text
-              x="0"
-              y="70"
-              textLength="1000"
-              lengthAdjust="spacingAndGlyphs"
-            >
-              {line}
-            </text>
-          </svg>
-        ))}
-      </div>
+      {folio ? (
+        <div className="architecture" />
+      ) : (
+        <div className="poster">
+          {lines.map((line) => (
+            <svg key={line} viewBox="0 0 1000 71" preserveAspectRatio="none">
+              <text
+                x="0"
+                y="70"
+                textLength="1000"
+                lengthAdjust="spacingAndGlyphs"
+              >
+                {line}
+              </text>
+            </svg>
+          ))}
+        </div>
+      )}
       <div className="verbs">
         {["FIND", "SHARE", "VERIFY"].map((word) => (
           <svg key={word} viewBox="0 0 1000 71" preserveAspectRatio="none">
@@ -38,15 +43,18 @@ export function Journey() {
           </svg>
         ))}
       </div>
-      {Array.from({ length: 6 }, (_, i) => (
-        <div
-          key={i}
-          className="print"
-          style={{
-            backgroundPosition: (i % 3) * 50 + "% " + (i < 3 ? 0 : 100) + "%",
-          }}
-        />
-      ))}
+      {!folio &&
+        Array.from({ length: 6 }, (_, i) => (
+          <div
+            key={i}
+            className="print"
+            style={{
+              backgroundPosition: (i % 3) * 50 + "% " + (i < 3 ? 0 : 100) + "%",
+            }}
+          />
+        ))}
+      <div className="colleague" />
+      <div className="colleague" />
       <div className="paper">
         {Array.from({ length: 9 }, (_, i) => (
           <div key={i} className="leaf">
@@ -119,10 +127,14 @@ export function animate(
   stage: HTMLElement,
   changed: (scene: number, past: boolean) => void,
 ) {
-  const poster = stage.querySelector<HTMLElement>(".poster")!;
-  const rows = poster.querySelectorAll("svg");
+  const flight = createFlight(stage);
+  const cover = stage.querySelector<HTMLElement>(".cover");
+  const architecture = stage.querySelector<HTMLElement>(".architecture");
+  const poster = stage.querySelector<HTMLElement>(".poster");
+  const rows = poster?.querySelectorAll("svg");
   const verbs = stage.querySelectorAll<SVGSVGElement>(".verbs svg");
   const prints = stage.querySelectorAll<HTMLElement>(".print");
+  const colleagues = stage.querySelectorAll<HTMLElement>(".colleague");
   const paper = stage.querySelector<HTMLElement>(".paper")!;
   const leaves = stage.querySelectorAll<HTMLElement>(".leaf");
   const seal = stage.querySelector<SVGElement>(".seal")!;
@@ -142,8 +154,9 @@ export function animate(
   function resize() {
     width = stage.offsetWidth;
     height = stage.offsetHeight;
-    w = poster.offsetWidth;
-    h = poster.offsetHeight;
+    w = poster?.offsetWidth ?? 0;
+    h = poster?.offsetHeight ?? 0;
+    flight?.resize(width, height);
     scroll();
   }
   function scroll() {
@@ -172,7 +185,7 @@ export function animate(
     const bias = a * (1 - unfold * 1.7);
     const L = [0, 0.333 - bias, 0.667 + bias, 1],
       R = [0, 0.333 + bias, 0.667 - bias, 1];
-    rows.forEach((row, i) =>
+    rows?.forEach((row, i) =>
       fold(
         row,
         w,
@@ -183,7 +196,26 @@ export function animate(
         (R[i + 1] - R[i] - 0.012) * h,
       ),
     );
-    poster.style.transform = "translateY(" + -p * height * 0.92 + "px)";
+    if (poster)
+      poster.style.transform = "translateY(" + -p * height * 0.92 + "px)";
+    if (cover && architecture) {
+      flight?.draw(p, time, tilt, still);
+      cover.style.transform = "translateY(" + -Math.min(1, p) * height + "px)";
+      cover.style.setProperty("--drift", tilt * 26 + Math.sin(time) * 5 + "px");
+      cover.style.setProperty(
+        "--lift",
+        Math.sin(time * 1.5) * 5 - p * height * 0.09 + "px",
+      );
+      architecture.style.transform =
+        "translateY(" +
+        (1 - unfold) * height * 0.35 +
+        "px) scale(" +
+        (1.02 + p * 0.12 + ")");
+      architecture.style.opacity = String(1 - smooth((p - 1) / 0.6));
+      const front = p < 0.91;
+      if (cover.inert !== !front) cover.inert = !front;
+      stage.classList.toggle("at-cover", front);
+    }
     verbs.forEach((verb, i) => {
       const delta = p - i - 1.5;
       const visibility = 1 - smooth((Math.abs(delta) - 0.025) / 0.19);
@@ -198,8 +230,6 @@ export function animate(
     const gather = smooth(p - 1),
       pair = smooth(p - 2),
       finish = smooth(p - 3);
-    // Gallery coordinates are relative to the lens centre. The two portraits
-    // stay in the same scene as the camera travels past the outer prints.
     const places = mobile
       ? [
           [16, 21],
@@ -218,49 +248,56 @@ export function animate(
           [93, 65],
         ];
     prints.forEach((print, i) => {
-      const side = i === 1 ? -1 : 1;
-      const portrait = i === 1 || i === 3;
       const [x, y] = places[i];
-      const depth = 1 + gather * (portrait ? 2.6 : 3.2);
-      const reach = portrait ? pair : 0;
-      const tx =
-        (x - 50) * depth * (1 - reach) + side * (mobile ? 23 : 35) * reach;
-      const ty = (y - 50) * depth * (1 - reach) + (mobile ? -23 : 0) * reach;
-      const scale =
-        (1 + gather * 0.95) * (1 - reach) + (mobile ? 1.25 : 1.6) * reach;
+      const side = x < 50 ? -1 : 1;
+      const depth = 1 + gather * 3.2;
+      const tx = (x - 50) * depth;
+      const ty = (y - 50) * depth;
+      const scale = 1 + gather * 0.95;
       const rise = Math.max(0, 1 - p) * (1.12 + i * 0.08);
       const arc =
         Math.sin(Math.PI * unfold) * (mobile ? 28 : 19) * (x < 50 ? -1 : 1);
       print.style.transform =
         "translate(-50%,-50%) translate3d(" +
-        (((tx + arc) * (1 + finish * 1.6) * width) / 100 + tilt * (i + 2) * 6) +
+        (((tx + arc) * width) / 100 + tilt * (i + 2) * 6) +
         "px," +
         ((ty / 100 + rise) * height + Math.sin(time * 0.65 + i) * 8) +
         "px,0) rotateY(" +
-        (tilt * 8 + side * (gather - pair) * 35) +
+        (tilt * 8 + side * gather * 35) +
         "deg) scale(" +
         scale +
         ")";
       print.style.opacity = String(
-        smooth(p * 3) *
-          (1 - finish) *
-          (1 - 0.92 * smooth((gather - pair - 0.55) * 2.3)),
+        smooth(p * 3) * (1 - smooth((gather - 0.55) / 0.4)),
       );
     });
+    colleagues.forEach((portrait, i) => {
+      const side = i === 0 ? -1 : 1;
+      const distance = 1 - pair + finish;
+      const x =
+        side * width * ((mobile ? 0.23 : 0.35) + distance * 0.58) + tilt * 14;
+      const y = (mobile ? -height * 0.23 : 0) + Math.sin(time * 0.8 + i) * 6;
+      portrait.style.opacity = String(1 - distance);
+      portrait.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) rotate(${side * distance * 12}deg) scale(${1 - distance * 0.28})`;
+    });
     const appear = smooth((p - 1.08) / 0.78);
-    const fan = 1 - pair;
+    const fan = (1 - pair) * (flight ? smooth((p - 1.44) / 0.5) : 1);
+    const lift = flight ? Math.sin(Math.PI * appear) : 0;
     const anchor = mobile ? 0 : width * 0.237;
     paper.style.transform =
       "translate(-50%,-50%) translate(" +
       anchor * (1 - pair * 2 + finish * 2) +
       "px," +
       ((mobile ? -height * 0.23 : 0) +
-        (1 - appear) * height * 0.6 +
+        (1 - appear) * height * 0.6 -
+        lift * height * 0.21 +
         Math.sin(time) * 6) +
       "px) scale(" +
       appear *
         (1 - pair + finish + 0.28 * Math.sin(Math.PI * (pair - finish))) +
-      ") rotateY(" +
+      ") rotate(" +
+      lift * -28 +
+      "deg) rotateY(" +
       (tilt * 15 + fan * 12) +
       "deg)";
     leaves.forEach((leaf, i) => {
@@ -284,7 +321,9 @@ export function animate(
     );
     const distance = p < 1 ? 0 : p - Math.round(p);
     const fade = smooth((Math.abs(distance) - 0.21) / 0.19);
-    copy.style.opacity = String(1 - fade);
+    copy.style.opacity = String(
+      (1 - fade) * (cover ? smooth((p - 0.48) * 2) : 1),
+    );
     copy.style.transform =
       "translate(-50%,-50%) translateY(" + -distance * height * 0.24 + "px)";
     copy.style.top =
@@ -316,7 +355,11 @@ export function animate(
   };
 }
 
-export function Sound() {
+export function Sound({
+  replay,
+}: {
+  replay: React.RefObject<null | (() => void)>;
+}) {
   const button = useRef<HTMLButtonElement>(null);
   const mix = useRef<{ ctx: AudioContext; gains: GainNode[] } | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -347,9 +390,16 @@ export function Sound() {
       mix.current = null;
     };
   }, []);
-  async function toggle() {
+  useImperativeHandle(replay, () => () => {
+    void toggle(true);
+  });
+  async function toggle(restart = false) {
     const tracks = Array.from(button.current!.querySelectorAll("audio"));
-    if (playing) {
+    if (restart)
+      tracks.forEach((t) => {
+        t.currentTime = 0;
+      });
+    if (playing && !restart) {
       tracks.forEach((t) => t.pause());
       setPlaying(false);
       return;
@@ -369,9 +419,9 @@ export function Sound() {
         });
         mix.current = { ctx, gains };
       }
-      void mix.current.ctx.resume();
+      const resumed = mix.current.ctx.resume();
       balance();
-      await Promise.all(tracks.map((t) => t.play()));
+      await Promise.all([resumed, ...tracks.map((t) => t.play())]);
       setPlaying(true);
     } catch {
       tracks.forEach((t) => t.pause());
@@ -383,7 +433,7 @@ export function Sound() {
       ref={button}
       aria-label="Sound"
       aria-pressed={playing}
-      onClick={toggle}
+      onClick={() => void toggle()}
       className="sound flex items-center gap-3 min-h-11"
     >
       {[0, 1, 2, 3].map((i) => (

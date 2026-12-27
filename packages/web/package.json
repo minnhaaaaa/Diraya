@@ -9,8 +9,10 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "@fontsource-variable/bodoni-moda": "^6.0.0",
     "@fontsource-variable/manrope": "^6.0.0",
     "@fontsource-variable/plus-jakarta-sans": "^6.0.0",
+    "@fontsource/anton": "^6.0.1",
     "@fontsource/archivo-black": "^6.0.0",
     "@phosphor-icons/react": "^2.1.10",
     "@tailwindcss/postcss": "^4.3.5",
