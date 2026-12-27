@@ -172,6 +172,15 @@ Chromium checks used the React panel with the server API, an isolated database a
 
 **Next joint check** — Minha tests a simple objective and a new multi-part objective against approved PDFs with the organisation’s provider. The teammate verifies the two identities, delivery and receipts in Teams. Compare both employees’ citations with the original pages, inspect which searches overlap and confirm the review waits for its inputs. Correct an instruction mid-run, remove access to one source and retry after a restart. Record actual usage, timing, blocked steps and delivery separately. Live acceptance remains open.
 
+### Teams host
+
+**27 December 2026 · Partial evidence for checks 01, 05, 08 and 10.** The [Teams host](packages/teams-host/README.md) verifies Bot Connector tokens, resolves the organisation and Entra identity, saves a private question and returns a cited answer. The type check and all offline tests passed. They use locally signed tokens, simulated employees and controlled model replies. No tenant, Teams client or live service was used.
+
+- Forged, expired and misdirected tokens and another organisation's messages were refused before anything was saved. A redelivered message got one reply. A colleague without access got the same words as for a question with no evidence.
+- Employee sign-in, crash recovery, group chats and hosting remain open. There is no production entry point yet.
+
+**Next joint check** — In the test tenant, install the app for two employees with different SharePoint access. Add delegated sign-in, then run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12). Live acceptance remains open.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.

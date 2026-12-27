@@ -1,0 +1,20 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.25/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.25",
+  "version": "0.1.0",
+  "id": "${TEAMS_APP_ID}",
+  "developer": {
+    "name": "Diraya",
+    "websiteUrl": "${DIRAYA_WEBSITE_URL}",
+    "privacyUrl": "${DIRAYA_PRIVACY_URL}",
+    "termsOfUseUrl": "${DIRAYA_TERMS_URL}"
+  },
+  "name": { "short": "Diraya", "full": "Diraya | دراية" },
+  "description": {
+    "short": "Ask about your company’s approved documents in English or Arabic.",
+    "full": "Ask Diraya a question in a private chat. It answers from the company sources your administrator has approved and you are allowed to open, and links the page that supports each answer."
+  },
+  "icons": { "color": "color.png", "outline": "outline.png" },
+  "accentColor": "#06142E",
+  "bots": [{ "botId": "${BOT_APP_ID}", "scopes": ["personal"], "supportsFiles": false, "isNotificationOnly": false }]
+}

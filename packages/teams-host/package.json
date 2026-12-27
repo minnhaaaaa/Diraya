@@ -1,0 +1,26 @@
+{
+  "name": "@diraya/teams-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "demo": "node dev/demo.ts",
+    "package": "node manifest/pack.ts"
+  },
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@diraya/company-brain": "link:../company-brain",
+    "jose": "^6.3.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-pgvector": "^0.2.0",
+    "@types/node": "^24.19.5",
+    "typescript": "~5.9.3"
+  }
+}
