@@ -83,13 +83,14 @@ export async function applyDelta(db: Database, source: Source, delta: Delta) {
         await tx.query("DELETE FROM brain_files WHERE generation=$1 AND item=$2", key);
       } else {
         // Remove superseded evidence before scheduling replacement OCR or embeddings.
-        await tx.query("DELETE FROM brain_files WHERE generation=$1 AND item=$2 AND etag<>$3", [
-          ...key,
-          change.etag,
-        ]);
-        await tx.query(
-          "INSERT INTO brain_files(generation,item,etag) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+        const { rows } = await tx.query<{ file_id: string }>(
+          "DELETE FROM brain_files WHERE generation=$1 AND item=$2 AND etag<>$3 RETURNING file_id",
           [...key, change.etag],
+        );
+        await tx.query(
+          `INSERT INTO brain_files(generation,item,etag,file_id)
+           VALUES ($1,$2,$3,coalesce($4::uuid,gen_random_uuid())) ON CONFLICT (generation,item) DO NOTHING`,
+          [...key, change.etag, rows[0]?.file_id ?? null],
         );
       }
     }

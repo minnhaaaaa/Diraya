@@ -1,0 +1,335 @@
+.folio {
+  --edge: 2.4vw;
+  --violet: #76d6ff;
+  background: #04121f;
+}
+body:has(.folio)::after {
+  opacity: 0.22;
+  mix-blend-mode: overlay;
+  inset: -10%;
+  animation: stock 0.75s steps(4) infinite;
+}
+@keyframes stock {
+  0% {
+    transform: translate(2%, 4%);
+  }
+  33% {
+    transform: translate(-4%, 1%);
+  }
+  66% {
+    transform: translate(1%, -5%);
+  }
+  100% {
+    transform: translate(-3%, 5%);
+  }
+}
+.folio .architecture {
+  position: absolute;
+  inset: 0;
+  filter: hue-rotate(185deg) saturate(1.15);
+  background:
+    linear-gradient(#0004, #0006),
+    url(/office.webp) 52% 45% / cover;
+}
+.folio .cover {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+
+  color: var(--paper);
+  overflow: hidden;
+}
+.folio .cover:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.095;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' width='200' height='200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.76' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath filter='url(%23n)' d='M0 0h200v200H0z'/%3E%3C/svg%3E");
+  mix-blend-mode: screen;
+}
+.folio .masthead {
+  position: absolute;
+  inset: auto 1.8% 3.4% 1.3%;
+  width: 96.9%;
+  height: 45%;
+  overflow: visible;
+  font:
+    400 100px Anton,
+    sans-serif;
+  letter-spacing: -0.026em;
+  fill: var(--violet);
+  pointer-events: none;
+}
+.folio .standfirst {
+  position: absolute;
+  right: 3%;
+  bottom: 54%;
+  width: 34%;
+  font:
+    500 clamp(26px, min(3.15vw, 5svh), 76px)/1.02 "Bodoni Moda Variable",
+    serif;
+  letter-spacing: -0.066em;
+  text-wrap: balance;
+}
+.read-on,
+.folio header button {
+  text-transform: uppercase;
+  font-size: clamp(13px, 1.05vw, 18px);
+  font-weight: 750;
+  letter-spacing: -0.025em;
+  min-height: 44px;
+}
+.folio .read-on {
+  position: absolute;
+  left: var(--edge);
+  bottom: 53.8%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  line-height: 1.07;
+}
+.read-on svg {
+  font-size: 26px;
+  transition: transform 0.25s;
+}
+.read-on:hover svg {
+  transform: translateY(7px);
+}
+.folio header {
+  transition: color 0.35s;
+  padding-block: 15px;
+}
+.folio .brand {
+  font-weight: 700;
+  font-size: 28px;
+}
+.folio header .enterprise,
+.folio header nav {
+  display: none;
+}
+.folio header .sound span:last-child {
+  display: inline;
+}
+.folio header .sound:hover,
+.folio header button:hover {
+  color: inherit;
+  opacity: 0.66;
+}
+.folio header nav.open {
+  display: grid;
+  position: absolute;
+  inset: 100% 0 auto 0;
+  translate: none;
+  background: black;
+  padding: 3vh var(--edge) 6vh;
+  gap: 10px;
+}
+.folio nav a {
+  font:
+    400 clamp(32px, 5vw, 68px)/1 Anton,
+    sans-serif;
+  text-transform: uppercase;
+  letter-spacing: -0.02em;
+  width: fit-content;
+}
+.folio nav a:hover,
+.folio nav a[aria-current] {
+  color: var(--violet);
+}
+.folio nav a:before {
+  display: none;
+}
+.folio .at-cover .controls {
+  visibility: hidden;
+}
+.folio h1,
+.folio h2 {
+  font-family: Anton, sans-serif;
+  letter-spacing: -0.02em;
+  line-height: 0.98;
+}
+.folio [data-scene="0"] h1 {
+  font-size: min(7vw, 10svh);
+}
+.folio .copy p {
+  font-size: clamp(17px, 1.45vw, 27px);
+  color: #eee;
+}
+.folio .opening ~ main .masthead {
+  animation: rise-type 0.85s 3.6s cubic-bezier(0.15, 0.71, 0.22, 1) both;
+}
+.folio .opening ~ main .standfirst,
+.folio .opening ~ main .read-on {
+  animation: arrive 0.62s 3.7s both;
+}
+@keyframes rise-type {
+  from {
+    translate: 0 105%;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+@media (max-width: 767px) {
+  .folio {
+    --edge: 4vw;
+  }
+  .folio .brand {
+    font-size: 21px;
+    gap: 5px;
+  }
+  .folio header button,
+  .folio .read-on {
+    font-size: 12px;
+  }
+  .folio .sound {
+    gap: 6px;
+  }
+  .folio header > div {
+    gap: 16px;
+  }
+  .folio .masthead {
+    height: 34%;
+    bottom: 2.3%;
+    width: 95%;
+    left: 2%;
+  }
+  .folio .standfirst {
+    width: 62%;
+    font-size: clamp(21px, min(5.5vw, 3.8svh), 33px);
+    bottom: 40%;
+  }
+  .folio .read-on {
+    bottom: 39%;
+    display: block;
+  }
+  .folio .read-on svg {
+    margin-bottom: 5px;
+  }
+  .folio [data-scene="0"] h1 {
+    font-size: 10vw;
+  }
+  .folio .copy p {
+    font-size: 15px;
+  }
+}
+@media (max-width: 380px) {
+  .folio .wave {
+    display: none;
+  }
+}
+@media (max-height: 620px) and (min-width: 768px) {
+  .folio .standfirst {
+    font-size: 3.2vw;
+  }
+}
+.folio [data-scene="0"] .copy {
+  width: 80%;
+}
+@media (max-width: 767px) {
+  .folio [data-scene="0"] .copy {
+    width: 94%;
+  }
+}
+@media (max-width: 480px) and (min-height: 720px) {
+  .folio .standfirst {
+    font-size: 6.1vw;
+  }
+}
+
+.folio header:not(.solid) {
+  background: linear-gradient(#04121f, #04121fb0 48%, transparent);
+}
+.folio .read-on {
+  z-index: 1;
+}
+.folio .paper {
+  top: 0;
+  left: 0;
+  z-index: 7;
+  opacity: 0;
+  pointer-events: none;
+}
+.folio nav.open {
+  max-height: calc(100dvh - 80px);
+  overflow-y: auto;
+}
+.folio nav .replay {
+  text-align: left;
+  width: fit-content;
+  font:
+    400 clamp(32px, 5vw, 68px)/1 Anton,
+    sans-serif;
+  letter-spacing: -0.02em;
+}
+.folio nav .replay:hover {
+  color: var(--violet);
+  opacity: 1;
+}
+
+.folio .currents {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--violet);
+  stroke-linecap: round;
+}
+.currents path:nth-child(2) {
+  opacity: 0.32;
+}
+.currents path:last-child {
+  opacity: 0.46;
+}
+.folio .leaf {
+  background: #f2faff;
+  box-shadow: 0 3px 16px #01254e55;
+}
+.folio .leaf i:not(:nth-child(6)) {
+  background: #c4d6e2;
+}
+.folio .envelope {
+  background: #126ca5;
+}
+.folio .envelope div {
+  background: #339fd4;
+}
+.folio .kicker,
+.folio .wave,
+.folio :focus-visible {
+  outline-color: var(--violet);
+}
+.folio .kicker,
+.folio .wave {
+  color: var(--violet);
+}
+.folio .curtain {
+  color: #04121f;
+}
+.folio .mark img,
+.folio .dal {
+  filter: brightness(0) saturate(100%) invert(7%) sepia(20%) saturate(2000%)
+    hue-rotate(172deg);
+}
+.folio .opening ~ main .paper {
+  animation: fan-in 0.95s 3.48s both;
+}
+@keyframes fan-in {
+  from {
+    opacity: 0;
+    translate: 0 14vh;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+.folio.intro-paused .opening,
+.folio.intro-paused .opening *,
+.folio.intro-paused main *,
+.folio.intro-paused header {
+  animation-play-state: paused !important;
+}

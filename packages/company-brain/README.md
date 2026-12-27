@@ -91,7 +91,7 @@ export default async function SourcePage() {
 - A narrower scope or disconnect first returns an impact review. The same administrator must confirm it within ten minutes. Changed scope, affected counts or permissions require a fresh review. A full disconnect remains possible if the provider is unavailable. The transaction removes affected SharePoint indexes and cursors, clears evidence references and cancels dependent questions. Original files and private assignment briefs survive. An old question stays withdrawn after reconnection.
 - `reconcile({ tenant, source, revision })` notifies the host **after** commit. At startup, on notification and after missed notifications, load `selectedResources(db, tenant, source)` and reconcile workers with the latest selection. Abort removed workers and start one `runWorker` per approved library. An interrupted notification leaves the saved selection intact. Monitor and retry reconciliation in the host.
 - The selection limits what a connector can use. Always verify live grants, eligibility, individual reader access and the delivery audience independently. Enforce revocation in the host immediately, even if a worker is offline. Apply the organisation’s retention rules to audit records, expired reviews and backups.
-- SharePoint displays progress, extraction gaps, failed scans and the oldest successful scan across selected libraries in UTC. A scan timestamp describes discovery. Some PDFs may still be pending. [Entra directory links](#directory-links) require a separately approved scope. Outlook, Teams, Gmail and Slack have selection controls only. Keep them unavailable until the host supplies approved connectors. Never use this configuration to copy personal mail or chat into the shared index.
+- SharePoint displays progress, extraction gaps, failed scans and the oldest successful scan across selected libraries in UTC. A scan timestamp describes discovery. Some PDFs may still be pending. [Entra directory links](#directory-links) require a separately approved scope. Teams, Gmail, Slack and Outlook mail retrieval have selection controls only. [Outlook draft approval](#outlook-draft-approval) has a separate connector contract. Keep them unavailable until the host supplies approved connectors. Never use this configuration to copy personal mail or chat into the shared index.
 
 ## Private assignment memory
 
@@ -200,7 +200,7 @@ The [planner](src/planning.ts) can propose one search, independent searches or a
 
 Apply [schema.sql](schema.sql) then [assignments.sql](assignments.sql) on the same database, including upgrades. Supply the organisation’s approved model with `plan` and a server-side `orchestration(scope, request)` callback. Omit either to leave orchestration disabled. The Gemini, OpenAI and Claude adapters support planning. Claude still requires a separately approved embedder.
 
-The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests per plan, including planning, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
+The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including planning, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
 
 ```ts
 const brain = companyBrain({ ...approvedConfiguration, orchestration: currentLimits });
@@ -224,10 +224,107 @@ const sharedAttachment = cards.evidence(sharedReport);
 The group policy must authorise `read`, `ask` and `orchestrate`. Select a visible, unblocked item in state `open` or `working`. Only its title and any decision enter the planner’s brief. Omit the item ID to plan from the shared goal only when the group has no work items. Both planners also receive the tool list and step limit. Private history, other items and source passages stay out of the planning request.
 
 1. The server validates the proposed questions and rejects duplicate steps, cycles, forward references and oversized plans. Independent searches use the existing permission-filtered retrieval. Reviews use only freshly authorised citations from their declared inputs. A generated answer never becomes another worker’s source.
-2. Call the same method with the same authorised actor, scope, reference and policy to resume interrupted work. A five-minute database lease excludes competing attempts. Each model reservation renews it. The database stores the plan, timing, status, request count and evidence references. On replay, successful steps reopen the original pages without regenerating prose. A changed assignment or group version stops stale work. Reload the current state and request a new plan explicitly.
+2. Call the same method with the same authorised actor, scope, reference and policy to resume interrupted work. A five-minute database lease excludes competing attempts. Each model reservation renews it. The database stores the plan, timing, status, request count and evidence references. On replay, successful steps reopen the original pages without regenerating prose. A changed assignment or group version stops stale work. With automatic replanning disabled, reload the current state and request a new plan explicitly.
 3. Inspect `report.mode` (`direct` or `delegated`), `status` (`verified`, `partial` or `blocked`), `calls` and `steps`. Verification covers the proposed questions only. The English or Arabic attachment leaves participant reports and completion unchanged. Recheck the original chat, version, recipients and permissions before delivery. Verify the resulting message in Teams separately.
 
 See the [runner tests](test/orchestration.test.ts) and [live checkpoint](../../TEAM.md#dynamic-agent-orchestration).
+
+### Adaptive replanning
+
+Enable this for an organisation by returning a positive integer `maxReplans` from the existing policy callback and advancing its `revision`. Omit the field or use zero to keep the single-version behaviour. Apply [assignments.sql](assignments.sql) first. The upgrade preserves existing runs. Each replacement plan counts toward `maxReplans`. Every model request, including a failed proposal, counts against the same `maxModelCalls` allowance across compatible revisions and restarts.
+
+- **Instructions change during work.** The runner waits for active workers to settle, discards stale results and checks the latest authorised assignment. A replacement planner receives the current brief and the reason for the change. It receives no superseded questions, replies or private chat history. An unrelated group update can keep the current graph without another planning request.
+- **A cited page changes.** When a citation fails its live check, the planner receives the screened questions, tools, dependencies and affected flags. It can add searches and change review dependencies. The service rejects a revision that drops a question or changes its tool. It never passes source text, document identifiers or earlier answers to the planner. Unrelated interruptions wait for an explicit retry.
+- **Work remains valid.** The [runner](src/orchestration.ts) matches the exact question, operation and verified dependencies even if the order changed. It reopens the source for every current reader. A changed constraint, completion check, group decision or prerequisite prevents reuse of affected work. The [database lease](src/runs.ts) binds the run to its actor, audience, purpose, assignment, source configuration and policy. Pauses, handoffs, a new audience or permission loss stop automatic continuation.
+- **The assignment is idle.** The host can invoke orchestration with a current reference or explicitly register verified research for [background refresh](#background-orchestration). Stale starting references are rejected.
+
+Check `report.reference` against the latest assignment and group version before delivering a card. It may have advanced during the call. `planRevision` starts at one. `change` identifies the latest revision, `steps[i].reused` marks retained evidence and `limit` explains a stop for budget or replanning capacity. A blocked correction can have no steps. The result card does not change reported progress or authorise an external action.
+
+See the [measured checks and two-person walkthrough](../../TEAM.md#adaptive-replanning).
+
+### Background orchestration
+
+Use the [assignment worker](src/background.ts) to refresh previously verified research while a chat is idle. It is off until the host explicitly registers that assignment. Apply [schema.sql](schema.sql) and [assignments.sql](assignments.sql) in order. Schedule the upgrade for a time when PostgreSQL can populate and index an opaque file ID for each existing PDF. No new embeddings are needed for this migration.
+
+1. Enable [adaptive replanning](#adaptive-replanning) for the organisation. Supply a separate live background grant for the employee, conversation, assignment and selected work item. Check the grant, expiry and spending authority in `authorize(target, action)` for `watch`, `resume` and `stop`. A library indexing grant cannot authorise employee work.
+2. Have `resolve(target)` reconstruct the matching [private memory](#private-assignment-memory) or [group options](#multiplayer-collaboration) from verified identities, the live roster and delegated access. Return `null` if the original identity or conversation cannot be verified. Keep these callbacks and their credentials on the server.
+3. Register the exact result of the foreground run. The service checks the saved actor, plan revision and citations. A duplicate registration returns the same watch ID. Keep that ID with the host's authorised assignment reference.
+
+```ts
+import { runBackgroundWorker } from "./packages/company-brain/src/index.ts";
+
+const queue = brain.background({
+  authorize: checkCurrentBackgroundGrant,
+  resolve: resolveAuthorisedContext,
+});
+
+// In the authenticated host, after the employee's private run
+const watchId = await queue.watch({ kind: "personal", actor, conversation }, report);
+
+// For a shared run, use its verified group destination and selected item
+const sharedId = await queue.watch({ kind: "group", actor, conversation: destination, item: item.id }, sharedReport);
+```
+
+Run the loop separately from the PDF indexer and HTTP handlers. Rebuild the same scoped service in the worker process. Aborting the loop lets the current run finish. To stop a specific registration, call `await queue.stop(watchId)` from the authorised host. Deleting the assignment also removes the watch.
+
+```ts
+await runBackgroundWorker(queue, abortSignal, configuredPollIntervalMs, handleWorkerEvent);
+```
+
+- Each poll compares saved versions with current instructions, group activity and cited PDFs, including the origins of linked citations. A changed PDF waits for indexing. Unrelated files and idle polls do not call the model. Multiple edits can collapse into one run against the latest brief. A dispute waits for a decision.
+- The worker claims one eligible row at a time. A six-minute lease covers the runner's five-minute lease and renews before model requests. Recovery keeps the existing request count and replanning allowance. An unrelated group change can reuse a verified plan. Changing the assignment purpose breaks continuity even if the previous purpose is restored before the next poll.
+- The [loop](src/worker.ts) reports `refreshed`, `pending` or `stopped` with the opaque watch ID. A polling error gives `worker_error`. A scheduler can instead call `queue.next()` once and also receive `idle`. A late correction can leave a newer version pending. Changed authority, a removed citation, exhausted limits or an unsuccessful run can stop a watch. Recheck the cause and run again in the foreground before registering again.
+- Treat these events as status only. A refreshed checkpoint contains evidence references. Reopen it with the current private or shared orchestration method, check access and verify any Teams delivery separately. The worker cannot send a message, create a draft, approve an action or mark work done.
+
+See the [offline evidence and live test](../../TEAM.md#background-orchestration).
+
+## Outlook draft approval
+
+The [draft service](src/drafts.ts) accepts one plain-text Outlook draft proposal for an authorised assignment owner. It uses a verified private or shared research plan. The employee reviews the exact mailbox, recipients, subject, body and expiry in the original personal Teams chat. A group chat never receives the approval card. Creating a draft is the only write exposed. There is no operation to send or update mail.
+
+Apply [schema.sql](schema.sql) and [assignments.sql](assignments.sql) in order on the same database. Enable the correct Outlook resource in [source management](#source-management). The authenticated host supplies the proposed text, recipients, deadline and stable logical request ID. The evidence planner remains read-only. A proposal can originate in the authorised interaction, but a model response or a PDF cannot approve it.
+
+```ts
+// Server-side, after authenticated private intake and verified research.
+const drafts = brain.drafts(memory, {
+  authorize: checkDraftAuthority,
+  outlook: delegatedOutlookConnector,
+  group: verifiedGroupOptions, // omit for private research
+});
+const preview = await drafts.propose({
+  intent: originalRequestId,
+  activity: proposalActivityId,
+  source: { ...report.reference, planRevision: report.planRevision, item: selectedGroupItemId },
+  content: { to: recipientAddresses, subject, body },
+  expiresAt: approvalDeadline,
+});
+const attachment = cards.draft(preview);
+```
+
+Use the same `intent` for every revision and retry of one requested draft. Keep the same `activity` and deadline on a replay. Give each corrected proposal a new activity ID. Omit `item` for private research or a group goal. The server reopens every stored proof and checks every current reader. An incomplete plan, invalid item, disabled connector or failed grant blocks approval. Use `drafts.preview(operation)` to restore a pending review after restart.
+
+```ts
+// Rebuild the service for the authenticated personal activity and check
+// its original message binding before accepting an approval or rejection.
+const decision = await drafts.submit(activity.value);
+if (decision.state === "approved") {
+  const result = await drafts.execute(decision.operation);
+  const receiptCard = cards.draftResult(result);
+  // Recheck the destination and verify delivery in the employee's personal chat.
+}
+```
+
+The organisation's `authorize(chat, phase, source, content, expiresAt)` callback returns `null` to deny, or `{ revision, resource, mailbox }` from current policy. Check the original actor's live delegated grant, allowed recipients, data disclosure, approval scope and deadline. Authorise `preview`, `approve`, `reject`, `create` and `verify` independently. Verification receives no content and can reconcile a prior attempt after approval expiry. The first path supports one authorised owner approving their own draft. Deny it if the organisation requires another approver.
+
+### Connector and recovery
+
+The teammate implements [OutlookDraftConnector](src/drafts.ts) on the server. Both methods operate under the verified tenant, actor and mailbox. The connector must recheck the delegated grant at the destination, associate the operation ID with the saved draft, and avoid automatic create retries.
+
+- `create(target, content)` saves only the exact plain-text proposal. No CC, BCC, attachments or send operation. A returned success does not establish completion.
+- `readByOperation(target)` independently retrieves that operation, including after a lost response. Return `null` when the result cannot be established uniquely. The service compares the identity, mailbox, operation, message ID, version, draft flag, recipients, text, copies and attachment flag. It normalises CRLF to LF. Changes require human review. It never overwrites a manual edit.
+- `drafts.reconcile(operation)` reads only. A dispatch reserves the operation before contacting the connector. A crash between those events can leave an uncertain operation even if no draft exists. Keep it unresolved until the destination can confirm the effect. Never use a new intent to bypass an uncertain outcome.
+
+A verified result covers only the approved draft. A stale result records a historical effect separately from the current assignment. An uncertain or changed result leaves the assignment open. The [database](assignments.sql) stores private proposal text only while pending or approved. Rejection, supersession or dispatch clears it. Expired rows still need scheduled retention cleanup. Keep the content out of diagnostics, shared work, model inputs and company knowledge. See the [offline tests](test/drafts.test.ts) and [live handoff](../../TEAM.md#outlook-draft-approval).
 
 ## Retrieval and answers
 

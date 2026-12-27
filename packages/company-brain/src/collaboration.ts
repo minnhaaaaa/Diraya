@@ -58,6 +58,7 @@ export type AnswerReceipt = EvidenceKeys & {
   check: () => Promise<void>;
   checkAudience?: () => Promise<void>;
   focus?: Map<string, Passage>;
+  evidenceChanged?: boolean;
 };
 export type Passage = Citation & { quote: string };
 export type Reader = {
@@ -611,12 +612,13 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     });
   }
 
-  async function orchestrate(ref: SharedRef, item?: string) {
-    requireAccess(kind === "group" && reader.orchestrate);
+  async function orchestrationTurn(id: string, item?: string, expected?: SharedRef) {
+    requireAccess(kind === "group");
     if (item !== undefined) valid(item);
-    const s = await session(ref.id, "orchestrate", refOf(ref), item);
+    const s = await session(id, "orchestrate", expected, item);
     requireAccess(s.group.status === "active");
-    async function brief() {
+    const { destination, lead, objective } = s.group;
+    async function readWork() {
       await s.checkAudience();
       if (item === undefined) {
         // The general goal cannot bypass an outstanding decision or dependency.
@@ -625,23 +627,43 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
           [tenant, s.group.id],
         );
         requireAccess(!rows.length);
-        return { objective: s.group.objective, constraints: [] };
+        return { brief: { objective, constraints: [] }, context: "" };
       }
-      const work = (await sharedWork(s)).items.get(item);
+      const { items } = await sharedWork(s);
+      const work = items.get(item);
       requireAccess(work && !work.waiting && (work.state === "open" || work.state === "working"));
-      return { objective: work.title, constraints: work.decision ? [work.decision] : [] };
+      const ancestors = [];
+      for (let parent = work.dependsOn; parent; ) {
+        const prerequisite = items.get(parent)!;
+        ancestors.push(prerequisite);
+        parent = prerequisite.dependsOn;
+      }
+      // A changed prerequisite invalidates reuse without sending its notes to the planner.
+      return {
+        brief: { objective: work.title, constraints: work.decision ? [work.decision] : [] },
+        context: fingerprint([objective, ancestors]),
+      };
     }
-    return reader.orchestrate({
+    const { brief, context } = await readWork();
+    return {
       request: s.request(true),
-      brief: await brief(),
+      brief,
+      group: { destination, lead, context },
       groupVersion: s.group.version,
       subject: item ?? "",
       check: s.check,
       checkAudience: async () => {
-        await brief();
+        await readWork();
       },
-      allowed: (value) => screened(s.a, value),
-    });
+      allowed: (value: string) => screened(s.a, value),
+    };
   }
-  return { preview, confirm, summary, ask, previewFinding, change, orchestrate };
+  async function orchestrate(ref: SharedRef, item?: string) {
+    requireAccess(reader.orchestrate);
+    const id = ref.id;
+    return reader.orchestrate(await orchestrationTurn(id, item, refOf(ref)), () =>
+      orchestrationTurn(id, item),
+    );
+  }
+  return { preview, confirm, summary, ask, previewFinding, change, orchestrate, orchestrationTurn };
 }

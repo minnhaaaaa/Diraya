@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import {
+  runBackgroundWorker,
+  type CollaborationOptions,
   assignmentMemory,
   companyBrain,
   collaborationCards,
@@ -106,14 +108,15 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
     review: "QA-10 checks each claim against its source.",
     hidden: "Private text is not a review input.",
   };
-  let revoked = "";
+  let revoked = "",
+    rankVersion = "1";
   const library: Library = {
     tenant,
     drive: "docs",
     changes: async () => ({
       cursor: "next",
       more: false,
-      changes: Object.keys(docs).map((item) => ({ item, etag: "1" })),
+      changes: Object.keys(docs).map((item) => ({ item, etag: item === "rank" ? rankVersion : "1" })),
     }),
     download: async (f) => pdf(docs[f.item]!),
     isCurrent: async () => true,
@@ -123,6 +126,7 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
         : { title: f.item, url: "https://example.org/" + f.item },
   };
   let proposed: unknown = parallel;
+  const changes: unknown[] = [];
   const plans: object[] = [],
     generations: { q: string; pages: string[] }[] = [];
   let embeds = 0,
@@ -133,7 +137,8 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
   const models: Models = {
     space: "test",
     dimensions: 2,
-    plan: async (input) => {
+    plan: async (input, _, __, change) => {
+      changes.push(change);
       plans.push(input);
       await planHook();
       return proposed;
@@ -148,11 +153,17 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
     generate: async (q, pages) => {
       generations.push({ q, pages: pages.map((p) => p.text) });
       await generateHook(q);
-      const p = pages.find((p) => p.text.includes(q === second ? "QA-10" : "RRF-60"));
+      const qa = q.includes("QA-10");
+      const p = pages.find((p) => p.text.includes(qa ? "QA-10" : "RRF-60"));
       return p
         ? [
             {
-              statement: q === second ? "تتم مراجعة كل ادعاء وفق مصدره." : "The constant is 60.",
+              statement:
+                q === second
+                  ? "تتم مراجعة كل ادعاء وفق مصدره."
+                  : qa
+                    ? "Each claim is checked against its source."
+                    : "The constant is 60.",
               quote: p.text,
               evidence: p.id,
             },
@@ -184,18 +195,18 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       authorize: async (_, action) => role !== action,
       allowText: async () => true,
     });
-  const group = (who = actor, personal = false) =>
-    brain().collaborate({
-      chat: {
-        tenant,
-        actor: who,
-        conversation: personal ? "personal" : "group",
-        kind: personal ? "personal" : "group",
-      },
-      authorize: async (a) => role !== a.action,
-      allowText: async () => true,
-      members: async () => roster,
-    });
+  const groupOptions = (who = actor, personal = false): CollaborationOptions => ({
+    chat: {
+      tenant,
+      actor: who,
+      conversation: personal ? "personal" : "group",
+      kind: personal ? "personal" : "group",
+    },
+    authorize: async (a) => role !== a.action,
+    allowText: async () => true,
+    members: async () => roster,
+  });
+  const group = (who = actor, personal = false) => brain().collaborate(groupOptions(who, personal));
   let number = 0;
   const start = async () => memory().start("activity-" + number++, brief, null);
   const calls = () => plans.length + embeds + generations.length + checks;
@@ -490,4 +501,730 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       planHook = async () => {};
     },
   );
+  const adaptive = { ...limits, revision: "adaptive", maxReplans: 2 };
+  await t.test(
+    "a private correction during work replans automatically and retains only identical branches",
+    async () => {
+      policy = adaptive;
+      proposed = parallel;
+      const task = await start();
+      const before = calls();
+      const corrected = "Review QA-10 again";
+      const newSearch = "Which QA-10 check applies?";
+      generateHook = async (q) => {
+        if (q !== follow) return;
+        generateHook = async () => {};
+        proposed = [search(newSearch), search(first), review];
+        await memory().change(task, "correct", { kind: "revise", brief: { ...brief, objective: corrected } });
+      };
+      const report = await brain().orchestrate(memory(), task);
+      assert.equal(report.status, "verified");
+      assert.equal(report.reference.revision, "2");
+      assert.equal(report.planRevision, 2);
+      assert.deepEqual(changes.at(-1), { reason: "instructions" });
+      assert.deepEqual(plans.at(-1), {
+        objective: corrected,
+        constraints: brief.constraints,
+        completionCheck: brief.completionCheck,
+      });
+      assert.deepEqual(
+        report.steps.map((s) => s.reused === true),
+        [false, true, false],
+      );
+      assert.equal(report.calls, 14);
+      assert.equal(calls() - before, 14);
+      assert.match(JSON.stringify(collaborationCards("en", new Map()).evidence(report)), /Plan 2/);
+      await assert.rejects(brain().orchestrate(memory(), task));
+      await db.close();
+      db = open();
+      const replay = await brain().orchestrate(memory(), await memory().resume(task.id));
+      assert.equal(replay.planRevision, 2);
+      assert.equal(calls() - before, 14);
+      assert.equal(replay.steps[1]?.citations[0]?.title, "rank");
+    },
+  );
+
+  await t.test(
+    "a replacement PDF changes only its search and downstream reviews, including after restart",
+    async () => {
+      policy = adaptive;
+      proposed = parallel;
+      const task = await start();
+      const firstRun = await brain().orchestrate(memory(), task);
+      const startAt = generations.length;
+      rankVersion = "2";
+      docs.rank = "RRF-60 now specifies a constant of 60.";
+      await brain().syncPage();
+      assert.equal(await brain().indexNext(), "indexed");
+      await db.close();
+      db = open();
+      const report = await brain().orchestrate(memory(), task);
+      assert.equal(report.planRevision, 2);
+      assert.equal(report.status, "verified");
+      assert.equal(report.calls, 15);
+      assert.deepEqual(
+        generations.slice(startAt).map((g) => g.q),
+        [first, follow],
+      );
+      assert.notEqual(report.steps[0]!.citations[0]!.version, firstRun.steps[0]!.citations[0]!.version);
+      assert.equal(report.steps[1]?.reused, true);
+      assert.deepEqual(changes.at(-1), {
+        reason: "evidence",
+        steps: parallel.map((step, i) => ({ ...step, affected: i !== 1 })),
+      });
+      assert.doesNotMatch(JSON.stringify(report), /rank fusion constant/);
+      assert.match(JSON.stringify(collaborationCards("ar", new Map()).evidence(report)), /الخطة 2/);
+      const replay = await brain().orchestrate(memory(), task);
+      assert.equal(replay.calls, 15);
+      assert.equal(replay.planRevision, 2);
+    },
+  );
+
+  await t.test(
+    "a colleague correction redirects an active group run without sharing the superseded brief",
+    async () => {
+      policy = adaptive;
+      proposed = [search(first)];
+      const task = await start(),
+        personal = group(actor, true);
+      const joined = await personal.confirm((await personal.preview(task, "group", roster)).token);
+      const added = await group().change(joined, "add", { kind: "add", text: first });
+      const item = (await group().summary(task.id)).work[0]!.id;
+      const initialChecks = checks;
+      generateHook = async () => {
+        generateHook = async () => {};
+        proposed = [search(second)];
+        await group("peer").change(added, "edited", { kind: "correct", item, text: second });
+      };
+      const report = await group().orchestrate(added, item);
+      assert.equal(report.status, "verified");
+      assert.equal(report.planRevision, 2);
+      assert.equal(report.reference.version, "3");
+      assert.equal(checks - initialChecks, 1);
+      assert.equal(report.calls, 7);
+      assert.deepEqual(plans.at(-1), { objective: second, constraints: [] });
+      assert.deepEqual(changes.at(-1), { reason: "instructions" });
+      assert.doesNotMatch(JSON.stringify(report), /private purpose|RRF-60/);
+      const unrelated = await group().change(await group().summary(task.id), "independent", {
+        kind: "add",
+        text: "Independent work",
+      });
+      const continued = await group().orchestrate(unrelated, item);
+      assert.equal(continued.calls, 7);
+      assert.equal(continued.planRevision, 2);
+      assert.equal(continued.steps[0]?.reused, true);
+      assert.equal((await group().summary(task.id)).progress.done, 0);
+    },
+  );
+
+  await t.test(
+    "replanning can add a search and change a review without dropping a failed question",
+    async () => {
+      policy = adaptive;
+      const checkQA = { ...review, question: "What does QA-10 check?" };
+      proposed = [search(first), search(second), checkQA];
+      const task = await start();
+      const original = await brain().orchestrate(memory(), task);
+      revoked = "rank/owner";
+      const after = generations.length;
+      proposed = [search(second)];
+      await assert.rejects(brain().orchestrate(memory(), task), /Invalid orchestration plan/);
+      assert.equal(generations.length, after);
+      assert.doesNotMatch(
+        JSON.stringify(changes.at(-1)),
+        /https|constant of 60|purpose|preferred|proof|citation|claims/,
+      );
+      const extra = search("Which sources does QA-10 check?");
+      proposed = [search(second), extra, search(first), { ...checkQA, dependencies: [1, 2] }];
+      const result = await brain().orchestrate(memory(), task);
+      assert.equal(result.status, "partial");
+      assert.equal(result.planRevision, 2);
+      assert.deepEqual(
+        result.steps.map((s) => s.status),
+        ["verified", "verified", "insufficient_evidence", "verified"],
+      );
+      assert.equal(result.steps[0]?.reused, true);
+      assert.equal(result.calls, original.calls + 2 + 3 + 1 + 2);
+      assert.doesNotMatch(JSON.stringify(result), /example.org\/rank|constant of 60/);
+      assert.ok(generations.slice(after).every((g) => g.pages.every((p) => !p.includes("RRF-60"))));
+      revoked = "";
+    },
+  );
+
+  await t.test(
+    "a revision during generation stops the old verification and rechecks the new PDF",
+    async () => {
+      policy = adaptive;
+      proposed = [search(first)];
+      const task = await start();
+      const checked = checks;
+      generateHook = async () => {
+        generateHook = async () => {};
+        rankVersion = "3";
+        docs.rank = "RRF-60 specifies 60 in the revised text.";
+        await brain().syncPage();
+        assert.equal(await brain().indexNext(), "indexed");
+      };
+      const report = await brain().orchestrate(memory(), task);
+      assert.equal(report.planRevision, 2);
+      assert.equal(report.calls, 7);
+      assert.equal(checks - checked, 1);
+      assert.equal(report.steps[0]?.citations[0]?.quote, docs.rank);
+      assert.equal(report.change, "evidence");
+    },
+  );
+
+  await t.test(
+    "a corrected constraint invalidates matching work and both limits survive restart",
+    async () => {
+      for (const maxModelCalls of [4, 20]) {
+        policy = { ...adaptive, maxReplans: 1, maxModelCalls };
+        proposed = [search(first)];
+        const task = await start(),
+          initial = calls();
+        await brain().orchestrate(memory(), task);
+        const edit = await memory().change(task, "edit", {
+          kind: "revise",
+          brief: { ...brief, constraints: ["New constraint"] },
+        });
+        const changed = await brain().orchestrate(memory(), edit);
+        if (maxModelCalls === 4) {
+          assert.equal(changed.status, "blocked");
+          assert.equal(changed.limit, "budget");
+          assert.equal(changed.steps.length, 0);
+        } else {
+          assert.equal(changed.status, "verified");
+          assert.equal(changed.calls, 8);
+          assert.equal(changed.steps[0]?.reused, undefined);
+        }
+        const again = await memory().change(edit, "again", { kind: "revise", brief });
+        await db.close();
+        db = open();
+        const result = await brain().orchestrate(memory(), again);
+        assert.equal(result.status, "blocked");
+        assert.equal(result.limit, maxModelCalls === 4 ? "budget" : "replans");
+        assert.equal(result.calls, maxModelCalls === 4 ? 4 : 8);
+        assert.equal(calls() - initial, result.calls);
+        assert.doesNotMatch(
+          JSON.stringify(collaborationCards("en", new Map()).evidence(result)),
+          /0 of 0|RRF-60/,
+        );
+      }
+    },
+  );
+
+  await t.test(
+    "a paused, handed-off or changed audience cannot continue even after membership returns",
+    async () => {
+      policy = adaptive;
+      proposed = [search(first)];
+      for (const operation of ["pause", "handoff", "audience", "dispute"]) {
+        const task = await start(),
+          personal = group(actor, true);
+        const joined = await personal.confirm((await personal.preview(task, "group", roster)).token);
+        const active = await group().change(joined, "work", { kind: "add", text: first });
+        const item = (await group().summary(task.id)).work[0]!.id;
+        const before = calls();
+        planHook = async () => {
+          planHook = async () => {};
+          if (operation === "pause") {
+            const paused = await group().change(active, "pause", { kind: "pause" });
+            await group().change(paused, "resume", { kind: "resume" });
+          } else if (operation === "handoff") {
+            const handedOff = await group().change(active, "handoff", { kind: "handoff", to: "peer" });
+            await group("peer").change(handedOff, "back", { kind: "handoff", to: actor });
+          } else if (operation === "dispute") {
+            await group("peer").change(active, "hold", {
+              kind: "dispute",
+              item,
+              text: "Conflicting instructions",
+            });
+          } else {
+            await group("peer").change(active, "edited", { kind: "correct", item, text: second });
+            roster = [actor, "other"];
+          }
+        };
+        await assert.rejects(group().orchestrate(active, item));
+        roster = [actor, "peer"];
+        assert.equal(calls() - before, 1);
+      }
+    },
+  );
+
+  await t.test(
+    "a changed policy, private pause or revoked permission stops an active correction",
+    async () => {
+      proposed = [search(first)];
+      for (const operation of ["policy", "pause", "access", "purpose"]) {
+        policy = adaptive;
+        const task = await start(),
+          initial = calls();
+        planHook = async () => {
+          planHook = async () => {};
+          if (operation === "pause") {
+            const waiting = await memory().change(task, "hold", { kind: "wait", reason: "Approval pending" });
+            await memory().change(waiting, "resume", { kind: "continue" });
+            return;
+          }
+          await memory().change(task, "correct", {
+            kind: "revise",
+            brief: {
+              ...brief,
+              objective: second,
+              purpose: operation === "purpose" ? "New purpose" : brief.purpose,
+            },
+          });
+          if (operation === "policy") policy = { ...adaptive, revision: "new" };
+          if (operation === "access") role = "orchestrate";
+        };
+        await assert.rejects(brain().orchestrate(memory(), task));
+        assert.equal(calls() - initial, 1);
+        role = "";
+      }
+    },
+  );
+
+  await t.test(
+    "exhausted replanning holds a revoked branch across retries and keeps the other citation",
+    async () => {
+      policy = { ...adaptive, maxReplans: 1 };
+      proposed = parallel;
+      const task = await start();
+      await brain().orchestrate(memory(), task);
+      const edit = await memory().change(task, "edit", {
+        kind: "revise",
+        brief: { ...brief, objective: "Recheck both" },
+      });
+      const updated = await brain().orchestrate(memory(), edit);
+      assert.equal(updated.planRevision, 2);
+      assert.equal(updated.calls, 10);
+      assert.ok(updated.steps.every((step) => step.reused));
+      revoked = "review/owner";
+      const initial = calls();
+      for (let i = 0; i < 2; i++) {
+        const report = await brain().orchestrate(memory(), edit);
+        assert.equal(report.limit, "replans");
+        assert.equal(report.status, "partial");
+        assert.deepEqual(
+          report.steps.map((s) => s.status),
+          ["verified", "evidence_changed", "waiting"],
+        );
+        assert.equal(report.steps[0]?.citations[0]?.title, "rank");
+        assert.doesNotMatch(JSON.stringify(report), /example.org\/review|each claim against/);
+        assert.equal(calls(), initial);
+      }
+      revoked = "";
+    },
+  );
+
+  await t.test(
+    "an automatic evidence revision leaves an unrelated interruption for explicit retry",
+    async () => {
+      policy = { ...adaptive, parallelism: 1 };
+      proposed = parallel;
+      const task = await start();
+      const startAt = generations.length;
+      generateHook = async (q) => {
+        if (q === second) throw Error("Interrupted");
+        if (rankVersion === "4") return;
+        rankVersion = "4";
+        docs.rank = "RRF-60 has a constant of 60 after the update.";
+        await brain().syncPage();
+        await brain().indexNext();
+      };
+      const result = await brain().orchestrate(memory(), task);
+      generateHook = async () => {};
+      assert.deepEqual(
+        generations.slice(startAt).map((g) => g.q),
+        [first, second, first],
+      );
+      assert.deepEqual(
+        result.steps.map((s) => s.status),
+        ["verified", "interrupted", "waiting"],
+      );
+      assert.equal(result.planRevision, 2);
+      const retry = await brain().orchestrate(memory(), task);
+      assert.equal(retry.status, "verified");
+      assert.equal(retry.planRevision, 2);
+      assert.deepEqual(
+        generations.slice(startAt + 3).map((g) => g.q),
+        [second, follow],
+      );
+    },
+  );
+  const privateOrigin = { kind: "personal" as const, actor, conversation: chat.conversation };
+  let granted = true;
+  const queue = (wrongActor = false) =>
+    brain().background({
+      authorize: async (target, action) =>
+        target.tenant === tenant && target.drive === library.drive && (granted || action === "stop"),
+      resolve: async (target) =>
+        target.kind === "personal" ? memory(wrongActor ? "peer" : target.actor) : groupOptions(target.actor),
+    });
+  const edit = async (ref: { id: string; revision: string }, objective: string) =>
+    memory().change(ref, "edit-" + ref.revision, { kind: "revise", brief: { ...brief, objective } });
+  async function enrolled() {
+    proposed = [search(first)];
+    const task = await start();
+    const report = await brain().orchestrate(memory(), task);
+    const id = await queue().watch(privateOrigin, report);
+    return { task, report, id };
+  }
+
+  await t.test(
+    "background enrollment requires fresh authority and a verified plan, and stop is durable",
+    async () => {
+      proposed = [search(first)];
+      policy = limits;
+      const task = await start();
+      const old = await brain().orchestrate(memory(), task);
+      await assert.rejects(queue().watch(privateOrigin, old));
+      policy = adaptive;
+      const report = await brain().orchestrate(memory(), task);
+      const before = calls();
+      granted = false;
+      await assert.rejects(queue().watch(privateOrigin, report));
+      granted = true;
+      await assert.rejects(queue(true).watch(privateOrigin, report));
+      await assert.rejects(queue().watch({ ...privateOrigin, conversation: "other" }, report));
+      await assert.rejects(queue().watch(privateOrigin, { ...report, planRevision: 2 }));
+      assert.equal((await queue().next()).status, "idle");
+      const id = await queue().watch(privateOrigin, report);
+      assert.equal(await queue().watch(privateOrigin, report), id);
+      const stored = await db.query("SELECT * FROM assignment_watches");
+      assert.equal(stored.rows.length, 1);
+      assert.doesNotMatch(JSON.stringify(stored.rows), /RRF-60|rank|https:|constant|private purpose|English/);
+      await queue().stop(id);
+      await queue().stop(id);
+      await edit(task, "After stop");
+      await assert.rejects(queue().watch(privateOrigin, report));
+      assert.equal((await queue().next()).status, "idle");
+      assert.equal(calls(), before);
+    },
+  );
+
+  await t.test(
+    "background coalesces corrections after restart and two workers refresh only once",
+    async () => {
+      policy = adaptive;
+      const { task, id } = await enrolled();
+      assert.equal((await queue().next()).status, "idle");
+      const mid = await edit(task, "Superseded");
+      const latest = await edit(mid, "تحقق من آلية المراجعة");
+      proposed = [search(second)];
+      await db.close();
+      db = open();
+      const before = calls();
+      assert.deepEqual((await Promise.all([queue().next(), queue().next()])).map((x) => x.status).sort(), [
+        "idle",
+        "refreshed",
+      ]);
+      assert.equal((await queue().next()).status, "idle");
+      assert.equal(calls() - before, 4);
+      assert.equal((plans.at(-1)! as { objective: string }).objective, latest.objective);
+      const replay = await brain().orchestrate(memory(), latest);
+      assert.equal(replay.status, "verified");
+      assert.equal(replay.planRevision, 2);
+      assert.equal(replay.calls, 8);
+      assert.equal(replay.steps[0]!.citations[0]!.title, "review");
+      assert.equal(calls() - before, 4);
+      await queue().stop(id);
+    },
+  );
+
+  await t.test(
+    "background waits for the cited replacement PDF, ignores unrelated files and reopens the new page",
+    async () => {
+      policy = adaptive;
+      const { task, id } = await enrolled();
+      const before = calls();
+      docs.extra = "An unrelated passage.";
+      await brain().syncPage();
+      assert.equal(await brain().indexNext(), "indexed");
+      assert.equal((await queue().next()).status, "idle");
+      rankVersion = "5";
+      docs.rank = "RRF-60 uses the constant 60 in the revised passage.";
+      await brain().syncPage();
+      assert.equal((await queue().next()).status, "idle");
+      assert.equal(calls(), before);
+      assert.equal(await brain().indexNext(), "indexed");
+      assert.equal((await queue().next()).status, "refreshed");
+      assert.equal((await queue().next()).status, "idle");
+      const replay = await brain().orchestrate(memory(), task);
+      assert.equal(replay.change, "evidence");
+      assert.equal(replay.planRevision, 2);
+      assert.match(replay.steps[0]!.citations[0]!.quote, /revised passage/);
+      assert.equal(calls() - before, 4);
+      await queue().stop(id);
+    },
+  );
+  async function sharedWatch() {
+    proposed = [search(first)];
+    const task = await start();
+    const owner = group(actor, true);
+    const joined = await owner.confirm((await owner.preview(task, "group", roster)).token);
+    const active = await group().change(joined, "work", { kind: "add", text: "Check the retrieval formula" });
+    const item = (await group().summary(task.id)).work[0]!.id;
+    const report = await group().orchestrate(active, item);
+    const origin = { kind: "group" as const, actor, conversation: "group", item };
+    await assert.rejects(queue().watch({ ...origin, actor: "peer" }, report));
+    const id = await queue().watch(origin, report);
+    return { task, active, item, id };
+  }
+  await t.test(
+    "background holds a dispute for a decision and never marks work done or shares private notes",
+    async () => {
+      policy = adaptive;
+      const { task, active, item, id } = await sharedWatch();
+      const before = calls();
+      const hold = await group("peer").change(active, "dispute", {
+        kind: "dispute",
+        item,
+        text: "Check both options",
+      });
+      assert.equal((await queue().next()).status, "idle");
+      assert.equal(calls(), before);
+      const decided = await group().change(hold, "decision", {
+        kind: "decide",
+        item,
+        text: "راجع آلية المراجعة",
+      });
+      proposed = [search(second)];
+      assert.equal((await queue().next()).status, "refreshed");
+      assert.deepEqual(plans.at(-1), {
+        objective: "Check the retrieval formula",
+        constraints: ["راجع آلية المراجعة"],
+      });
+      assert.equal(calls() - before, 4);
+      const replay = await group().orchestrate(decided, item);
+      assert.equal(replay.status, "verified");
+      assert.equal(replay.calls, 8);
+      const latest = await group().summary(task.id);
+      assert.equal(latest.progress.done, 0);
+      assert.equal(latest.version, decided.version);
+      assert.equal((await memory().resume(task.id)).revision, task.revision);
+      await group().change(decided, "unrelated", { kind: "add", text: "Independent work" });
+      assert.equal((await queue().next()).status, "refreshed");
+      assert.equal(calls() - before, 4);
+      await queue().stop(id);
+    },
+  );
+
+  await t.test("background cannot follow a handoff and return, roster change or revoked reader", async () => {
+    policy = adaptive;
+    for (const reason of ["handoff", "roster", "reader"]) {
+      const { active, item } = await sharedWatch();
+      const before = calls();
+      if (reason === "handoff") {
+        const to = await group().change(active, "handoff", { kind: "handoff", to: "peer" });
+        await group("peer").change(to, "return", { kind: "handoff", to: actor });
+      } else {
+        await group("peer").change(active, "correction", { kind: "correct", item, text: second });
+        if (reason === "roster") roster = [actor, "someone-else"];
+        else revoked = "rank/peer";
+      }
+      assert.equal((await queue().next()).status, "stopped", reason);
+      roster = [actor, "peer"];
+      revoked = "";
+      assert.equal((await queue().next()).status, "idle");
+      assert.equal(calls(), before);
+    }
+  });
+
+  await t.test(
+    "background rejects changed authority, even after the owner has continued a paused task",
+    async () => {
+      for (const reason of ["grant", "actor", "policy", "wait", "expired", "source", "purpose", "restored"]) {
+        policy = adaptive;
+        const { task } = await enrolled();
+        const before = calls();
+        if (reason === "wait") {
+          const paused = await memory().change(task, "wait", { kind: "wait", reason: "Check first" });
+          await memory().change(paused, "resume", { kind: "continue" });
+        } else if (reason === "expired") {
+          await db.query("UPDATE assignments SET expires_at=clock_timestamp() WHERE id=$1", [task.id]);
+        } else if (reason === "purpose" || reason === "restored") {
+          const changed = await memory().change(task, "other", {
+            kind: "revise",
+            brief: { ...brief, purpose: "Another purpose" },
+          });
+          if (reason === "restored") await edit(changed, brief.objective);
+        } else {
+          await edit(task, "New objective");
+          if (reason === "grant") granted = false;
+          if (reason === "policy") policy = { ...adaptive, revision: "different" };
+          if (reason === "source") role = "read";
+        }
+        assert.equal((await queue(reason === "actor").next()).status, "stopped", reason);
+        granted = true;
+        role = "";
+        assert.equal((await queue().next()).status, "idle");
+        assert.equal(calls(), before);
+      }
+    },
+  );
+
+  await t.test("background checks authority between requests and respects a concurrent stop", async () => {
+    policy = adaptive;
+    for (const reason of ["revoked", "stop"]) {
+      const { task, id } = await enrolled();
+      const before = calls();
+      await edit(task, "Correction");
+      proposed = [search(second)];
+      planHook = async () => {
+        if (reason === "stop") await queue().stop(id);
+        else granted = false;
+      };
+      assert.equal((await queue().next()).status, "stopped");
+      planHook = async () => {};
+      granted = true;
+      assert.equal((await queue().next()).status, "idle");
+      assert.equal(calls() - before, 1);
+    }
+  });
+
+  await t.test(
+    "background recovers an expired lease, preserves spend and stops at the existing limit",
+    async () => {
+      policy = { ...adaptive, maxModelCalls: 5 };
+      const { task, id } = await enrolled();
+      await edit(task, "Use the other search");
+      proposed = [search(second)];
+      await db.query(
+        "UPDATE assignment_watches SET attempt=gen_random_uuid(),available_at=now()+interval '1 hour' WHERE id=$1",
+        [id],
+      );
+      const before = calls();
+      assert.equal((await queue().next()).status, "idle");
+      await db.query("UPDATE assignment_watches SET available_at=now()-interval '1 second' WHERE id=$1", [
+        id,
+      ]);
+      assert.equal((await queue().next()).status, "stopped");
+      assert.equal((await queue().next()).status, "idle");
+      assert.equal(calls() - before, 1);
+      const { rows } = await db.query<{ calls: number }>(
+        "SELECT calls FROM assignment_runs WHERE assignment=$1 ORDER BY revision",
+        [task.id],
+      );
+      assert.deepEqual(
+        rows.map((r) => r.calls),
+        [4, 5],
+      );
+    },
+  );
+
+  await t.test(
+    "the background loop drains a correction, aborts cleanly and deletion clears the watch",
+    async () => {
+      policy = adaptive;
+      const { task, id } = await enrolled();
+      const latest = await edit(task, "Review this again");
+      const events: string[] = [];
+      const controller = new AbortController();
+      await assert.rejects(
+        runBackgroundWorker(queue(), controller.signal, 0, () => {}),
+        /Invalid polling/,
+      );
+      await runBackgroundWorker(
+        queue(),
+        AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+        1000,
+        (event) => {
+          assert.deepEqual(event, { status: "refreshed", watch: id });
+          events.push(event.status);
+          controller.abort();
+        },
+      );
+      assert.deepEqual(events, ["refreshed"]);
+      await memory().remove(latest);
+      assert.equal((await db.query("SELECT * FROM assignment_watches")).rows.length, 0);
+    },
+  );
+
+  for (const update of ["correction", "PDF replacement"])
+    await t.test(
+      `a ${update} after the run releases its lease stays pending until the latest checkpoint`,
+      async () => {
+        policy = adaptive;
+        const { task, id } = await enrolled();
+        const firstEdit = await edit(task, "First change");
+        let edited = false;
+        const racing = brain().background({
+          authorize: async () => {
+            if (
+              !edited &&
+              (
+                await db.query(
+                  "SELECT 1 FROM assignment_runs WHERE tenant=$1 AND assignment=$2 AND revision=$3 AND attempt IS NULL",
+                  [tenant, task.id, firstEdit.revision],
+                )
+              ).rows.length
+            ) {
+              edited = true;
+              if (update === "correction") await edit(firstEdit, "Last change");
+              else {
+                rankVersion = "6";
+                docs.rank = "RRF-60 still uses a rank fusion constant of 60.";
+                await brain().syncPage();
+              }
+            }
+            return true;
+          },
+          resolve: async () => memory(),
+        });
+        const before = calls();
+        assert.deepEqual(await racing.next(), { status: "pending", watch: id });
+        assert.equal(edited, true);
+        if (update !== "correction") {
+          assert.equal((await queue().next()).status, "idle");
+          assert.equal(await brain().indexNext(), "indexed");
+        }
+        assert.deepEqual(await queue().next(), { status: "refreshed", watch: id });
+        assert.equal((await queue().next()).status, "idle");
+        assert.equal(calls() - before, update === "correction" ? 2 : 5);
+        assert.deepEqual(plans.at(-1), {
+          objective: update === "correction" ? "Last change" : "First change",
+          constraints: brief.constraints,
+          completionCheck: brief.completionCheck,
+        });
+        await queue().stop(id);
+      },
+    );
+
+  await t.test("an unrelated tenant or drive cannot claim or stop another watch", async () => {
+    policy = adaptive;
+    const { task, id } = await enrolled();
+    await edit(task, "Changed");
+    const before = calls();
+    for (const other of [{ tenant: "other" }, { drive: "other" }]) {
+      const foreign = companyBrain({
+        db,
+        library: { ...library, ...other },
+        models,
+        authorize: async () => true,
+        allowText: async () => true,
+        orchestration: async () => policy,
+      }).background({
+        authorize: async () => assert.fail("watch disclosed across scope"),
+        resolve: async () => assert.fail("actor requested across scope"),
+      });
+      await foreign.stop(id);
+      assert.deepEqual(await foreign.next(), { status: "idle" });
+    }
+    assert.equal(calls(), before);
+    assert.deepEqual(await queue().next(), { status: "refreshed", watch: id });
+    await queue().stop(id);
+  });
+
+  await t.test("background cannot resume a withdrawn library after a reconnect", async () => {
+    policy = adaptive;
+    const { task } = await enrolled();
+    await edit(task, "Check again");
+    await brain().disconnect();
+    await brain().connect();
+    const before = calls();
+    assert.equal((await queue().next()).status, "stopped");
+    assert.equal((await queue().next()).status, "idle");
+    assert.equal(calls(), before);
+  });
 });
