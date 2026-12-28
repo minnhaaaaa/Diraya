@@ -17,7 +17,8 @@ resource hosting 'Microsoft.App/managedEnvironments@2025-01-01' = {
   name: environmentName
   location: location
   properties: {
-    appLogsConfiguration: { destination: 'none' }
+    // The CLI maps --logs-destination none to null. ARM rejects the string 'none'.
+    appLogsConfiguration: { destination: null }
     workloadProfiles: [
       { name: 'Consumption', workloadProfileType: 'Consumption' }
     ]

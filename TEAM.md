@@ -419,6 +419,14 @@ Before the walkthrough, Minha and her teammate review the authorised library IDs
 
 **28 December 2026 · Azure pilot setup, check 12.** The [foundation template](deploy/azure/foundation.bicep) requires an explicit registry tier and disables log storage by default. Both Bicep templates compiled locally. The compiled foundation contains four resources and no role assignments. The [runbook](deploy/azure/README.md#keep-the-pilot-within-free-allowances) passed shell syntax checks. Four simulated Azure CLI calls selected the intended application and worker for start and stop. Real usage, billing, process control and Teams acceptance still require verification.
 
+### Azure hosting verification
+
+**28 December 2026 · Partial evidence for check 12.** Azure rejected the literal logging destination `'none'` during validation even though Bicep compiled it. After changing the destination to `null`, both templates compiled again. The application template was unchanged. Azure accepted the corrected [foundation](deploy/azure/foundation.bicep) and reported a successful deployment.
+
+- The resource group showed exactly four resources in UAE North. These were the Consumption environment, a Standard registry, a Standard Key Vault and a user-assigned identity. The environment showed no apps and **Don’t save logs** selected.
+- The five hosting providers and `Microsoft.BotService` each showed **Registered**. Bot creation, Entra sign-in and Teams delivery still need separate checks.
+- This deployment created no role assignments, secrets or running workloads. It left the database and firewall unchanged. Actual costs and live app and worker behaviour remain unverified.
+
 **Next joint check** — In the test tenant, install the app for two employees with different SharePoint access. Confirm silent sign-in on desktop, web and mobile, then run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12). Live acceptance remains open.
 
 ## Checkpoints

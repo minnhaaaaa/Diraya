@@ -2,7 +2,7 @@
 
 The pilot runs one organisation. The Next.js application receives personal Teams messages and serves the admin page. A private worker polls selected SharePoint libraries. Both run the same reviewed Teams host and use the existing PostgreSQL database. The app and worker each have one restricted database pool. Neither image contains a tenant, login or model key.
 
-The [foundation](foundation.bicep) and [application](main.bicep) templates are optional deployment inputs. Compiling them does not contact your subscription. Creating a registry, running replicas, storing secrets, networking and AI use can incur charges. Review the plan and costs before provisioning. No live deployment or Microsoft 365 acceptance is recorded here.
+The [foundation](foundation.bicep) and [application](main.bicep) templates are optional deployment inputs. Compiling them does not contact your subscription. Creating a registry, running replicas, storing secrets, networking and AI use can incur charges. Review the plan and costs before provisioning. See the [Azure hosting verification](../../TEAM.md#azure-hosting-verification) for the pilot’s deployment status and remaining live checks.
 
 ## Check the release locally
 
