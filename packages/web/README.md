@@ -403,3 +403,18 @@ Checked the update order in motion at 1440 pixels. The first focused run
 passed 4/5. The autoplay test started its five-second viewport wait while
 Etisalat was still playing. Extended the wait to cover the transition.
 Full Chromium retest passed all 15 landing.spec.ts tests, including the automated journey through both examples to daily savings.
+
+### 2026-12-28 · One bid from search to shared review
+
+Preview checks 01, 04, 05, 06 and 09. One hypothetical ADNOC bid now
+connects the Company Brain search and the shared staffing change. The
+[spoken pitch](walkthrough/pitch.md), [prototype](walkthrough/story.json),
+alert and timeline use the same fictional tender. The previous Ruwais
+proposal is evidence in that example. No real client documents or live
+connections were used. The monthly search illustration and per-tender
+estimate overlap and should not be added together.
+
+Re-recorded and inspected all three staged clips. Type check and build
+passed. Visually checked the 30-day and 21-day comparison at 320 and
+1280 CSS pixels. Verified the five focused Chromium checks for keyboard
+navigation, transition separation, multiplayer revisions, estimate and demo.
