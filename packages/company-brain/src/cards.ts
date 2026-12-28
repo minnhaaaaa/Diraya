@@ -2,6 +2,7 @@ import type { collaboration } from "./collaboration.ts";
 import type { WorkChange } from "./progress.ts";
 import type { Citation } from "./index.ts";
 import type { RunReport } from "./orchestration.ts";
+import type { ActiveSpecialist } from "./specialists.ts";
 import type { DraftPreview, DraftResult } from "./drafts.ts";
 import { readableText } from "./ranking.ts";
 
@@ -41,6 +42,15 @@ export function collaborationCards(
     // The renderer aligns relative to the card direction. "Right" in an RTL
     // container would put Arabic at the left edge.
     return { type: "RichTextBlock", inlines: [run] };
+  }
+  function messageLine(text: string, heading = false) {
+    const block = line(text, heading);
+    const run = block.inlines[0]!;
+    // Isolate whole lines after removing direction controls from untrusted text.
+    const first = run.text.match(/\p{Letter}/u)?.[0];
+    if (first && /\p{Script=Arabic}/u.test(first) !== ar)
+      run.text = (ar ? "\u2066" : "\u2067") + run.text + "\u2069";
+    return block;
   }
   function source(page: Citation) {
     const url = new URL(page.url);
@@ -301,16 +311,32 @@ export function collaborationCards(
       forms.goal,
     );
   }
+  const responsibilities = {
+    search: local("Source search", "البحث في المصادر"),
+    procedure: local("Procedure check", "التحقق من الإجراء"),
+    review: local("Evidence review", "مراجعة الأدلة"),
+  };
+  function specialists(workers: readonly ActiveSpecialist[]) {
+    if (!workers.length) return null;
+    const body = [line(local("Research in progress", "البحث جارٍ"), true)];
+    for (const w of workers) {
+      body.push(line(`${w.step}. ${responsibilities[w.tool]}`, true), messageLine(w.objective));
+      if (w.dependencies.length)
+        body.push(
+          line(
+            local("Using evidence from steps ", "باستخدام أدلة الخطوات ") +
+              w.dependencies.join(ar ? "، " : ", "),
+          ),
+        );
+    }
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
+    };
+  }
   // This attachment has no submit action. Showing an evidence report can
   // neither spend the organisation's budget nor mark a work item done.
   function evidence(report: RunReport) {
-    function answerLine(text: string) {
-      const block = line(text);
-      // Keep terminal punctuation with English quotations in an Arabic card.
-      const run = block.inlines[0]!;
-      if (ar && /[a-z]/i.test(run.text) && !/\p{Script=Arabic}/u.test(run.text)) run.text += "\u200e";
-      return block;
-    }
     const labels = {
       pending: local("Pending", "قيد الانتظار"),
       verified: local("Evidence verified", "تم التحقق من الدليل"),
@@ -381,11 +407,22 @@ export function collaborationCards(
         ),
       );
     for (const [i, step] of report.steps.entries()) {
-      body.push(line(`${i + 1}. ${step.question}`, true), line(labels[step.status]));
+      if (step.specialist && step.tool !== "unavailable")
+        body.push(line(`${i + 1}. ${responsibilities[step.tool]}`, true), messageLine(step.question));
+      else body.push(messageLine(`${i + 1}. ${step.question}`, true));
+      const exhausted =
+        step.status === "budget" && step.specialist && step.specialist.calls >= step.specialist.maxModelCalls;
+      body.push(
+        line(
+          exhausted
+            ? local("Specialist allowance reached", "بلغ المختص حد الاستخدام المسموح")
+            : labels[step.status],
+        ),
+      );
       if (step.status !== "verified") continue;
-      for (const claim of step.claims ?? []) body.push(answerLine(claim.statement));
+      for (const claim of step.claims ?? []) body.push(messageLine(claim.statement));
       for (const page of step.citations) {
-        if (!step.claims?.length) body.push(answerLine(page.quote));
+        if (!step.claims?.length) body.push(messageLine(page.quote));
         body.push(source(page));
         if (page.via) body.push(source(page.via.source));
       }
@@ -397,15 +434,6 @@ export function collaborationCards(
   }
   function draft(preview: DraftPreview) {
     const { operation, content, mailbox, expiresAt } = preview;
-    function draftLine(text: string) {
-      const block = line(text);
-      const run = block.inlines[0]!;
-      // Isolate whole lines after removing direction controls from untrusted text.
-      const first = run.text.match(/\p{Letter}/u)?.[0];
-      if (first && /\p{Script=Arabic}/u.test(first) !== ar)
-        run.text = (ar ? "\u2066" : "\u2067") + run.text + "\u2069";
-      return block;
-    }
     const actions = [
       {
         type: "Action.Submit",
@@ -423,13 +451,13 @@ export function collaborationCards(
         ),
       ),
       line(local("Mailbox", "صندوق البريد"), true),
-      draftLine(mailbox),
+      messageLine(mailbox),
       line(local("To", "إلى"), true),
-      ...content.to.map(draftLine),
+      ...content.to.map((address) => messageLine(address)),
       line(local("Subject", "الموضوع"), true),
-      draftLine(content.subject),
+      messageLine(content.subject),
       line(local("Message", "الرسالة"), true),
-      ...content.body.split("\n").map((part) => draftLine(part || "\u00a0")),
+      ...content.body.split("\n").map((part) => messageLine(part || "\u00a0")),
       line(local("Approval expires ", "تنتهي صلاحية الموافقة في ") + time.format(expiresAt)),
     ];
     return {
@@ -474,7 +502,7 @@ export function collaborationCards(
       },
     };
   }
-  return { invitation, contribution, summary, evidence, draft, draftResult };
+  return { invitation, contribution, summary, specialists, evidence, draft, draftResult };
 }
 
 // The activity ID and session are supplied by the authenticated host.

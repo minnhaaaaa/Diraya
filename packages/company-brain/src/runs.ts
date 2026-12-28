@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { EvidenceKeys } from "./collaboration.ts";
+import type { Specialist } from "./specialists.ts";
 import type { Database, SQL } from "./db.ts";
 import type { Limits, Objective, Revision, Step } from "./planning.ts";
 import type { Request, Scope } from "./types.ts";
@@ -33,6 +34,8 @@ type Status =
 export type Checkpoint = Step & {
   status: Status;
   proof?: EvidenceKeys;
+  specialist?: Specialist;
+  running?: string;
   reused?: true;
   startedAt?: string;
   endedAt?: string;
@@ -192,6 +195,9 @@ export async function claim(
       saved.steps.some((s) => !["verified", "pending", "evidence_changed", "waiting"].includes(s.status))
     )
       throw new Error(stopped);
+    // A previous attempt may have exited during a provider call. The job
+    // and its spent allowance survive, but its lease cannot transfer.
+    for (const run of [saved, prior]) if (run) for (const step of run.steps) delete step.running;
     return { saved, prior };
   });
   const params = [...key, saved.attempt];
@@ -207,17 +213,31 @@ export async function claim(
     const live = await db.query(`SELECT 1 FROM assignment_runs WHERE ${current}`, params);
     if (!live.rows.length) throw new Error(stopped);
   }
-  async function spend() {
+  async function spend(index?: number) {
+    const worker = index === undefined ? undefined : saved.steps[index]?.specialist;
+    if (index !== undefined && !worker) throw new Error(stopped);
+    if (worker && worker.calls >= worker.maxModelCalls) throw new Budget("Specialist allowance reached");
+    // Charge both limits in the same row update. Compare the entire worker
+    // receipt, including its previous count, to reject duplicate reservations.
+    const charge = worker
+      ? `,steps=jsonb_set(steps,ARRAY[$10::text,'specialist','calls'],to_jsonb($12::integer),false)`
+      : "";
+    const active = worker
+      ? `AND steps #>> ARRAY[$10::text,'running']=attempt::text
+         AND steps #> ARRAY[$10::text,'specialist']=$11::jsonb`
+      : "";
+    const extra = worker ? [String(index), JSON.stringify(worker), worker.calls + 1] : [];
     const { rows } = await db.query<{ calls: number }>(
-      `UPDATE assignment_runs SET calls=calls+1,lease_until=clock_timestamp()+interval '5 minutes'
-    WHERE ${current} AND calls<$9 RETURNING calls`,
-      [...params, policy.maxModelCalls],
+      `UPDATE assignment_runs SET calls=calls+1,lease_until=clock_timestamp()+interval '5 minutes'${charge}
+    WHERE ${current} AND calls<$9 ${active} RETURNING calls`,
+      [...params, policy.maxModelCalls, ...extra],
     );
     if (!rows[0]) {
       await check();
       throw new Budget("Plan budget exhausted");
     }
     saved.calls = Math.max(saved.calls, rows[0].calls);
+    if (worker) worker.calls++;
   }
   async function save(index?: number) {
     const result =
@@ -228,7 +248,10 @@ export async function claim(
           )
         : await db.query(
             `UPDATE assignment_runs SET steps=jsonb_set(steps,ARRAY[$10::text],$9::jsonb,false)
-       WHERE ${current} RETURNING attempt`,
+       WHERE ${current}
+       AND COALESCE((steps #>> ARRAY[$10::text,'specialist','calls'])::integer,0)
+          <= COALESCE(($9::jsonb #>> '{specialist,calls}')::integer,0)
+       RETURNING attempt`,
             [...params, JSON.stringify(saved.steps[index]), String(index)],
           );
     if (!result.rows.length) throw new Error(stopped);

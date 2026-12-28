@@ -165,7 +165,11 @@ The [read-only runner](packages/company-brain/README.md#dynamic-agent-orchestrat
 
 [Capability discovery](packages/company-brain/README.md#dynamic-capability-discovery) narrows that policy to the configured model functions and connected SharePoint libraries at the start of a private, shared or background run. It offers a procedure lookup only when a graph relationship matches the objective and company policy confirms that the source governs the assignment. Each participant must be able to read the current page. Only operation names enter the planner’s tool list. The server checks the original evidence, permissions and authority again before using a procedure or disclosing its contents.
 
-Search workers can run concurrently. A reviewer can examine only the authorised source passages cited by its prerequisites. Each model call requires current permission and an atomic reservation against the plan’s allowance. A blocked dependency holds its reviewers while unrelated work can proceed. The host checks delivery to the original audience.
+For a single reachable task the runner works directly. With multiple reachable questions it creates [temporary specialists](packages/company-brain/README.md#dynamic-specialist-creation) as each task becomes ready. The screened question defines the objective and the assigned operation bounds its evidence. Search workers can run concurrently. A reviewer gets only freshly authorised source passages from verified prerequisites. A blocked dependency holds its reviewers while unrelated work can proceed.
+
+The server assigns a worker ID, checks a single operation and reserves each model call against both the worker and assignment limits in one PostgreSQL update. Retries retain spent calls. Replacement evidence can require a new worker for the affected task and a new review. Unchanged verified work keeps its receipt.
+
+The host can read current responsibilities using the initiating identity, original conversation and current assignment or group work item. An active entry must still belong to the running attempt after permission and content checks. Finishing work, losing the lease or releasing the attempt removes it from the live list. The host checks delivery to the original audience.
 
 The assignment owner can separately check eligibility to propose an Outlook draft after verified research. Discovery cannot approve a draft, write to the mailbox or give the planner a write operation.
 

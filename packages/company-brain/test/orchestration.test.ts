@@ -131,6 +131,7 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
     generations: { q: string; pages: string[] }[] = [];
   let embeds = 0,
     checks = 0;
+  let screenHook = async (_value: string) => {};
   let planHook = async () => {},
     generateHook = async (_q: string) => {},
     embedHook = async () => {};
@@ -185,7 +186,10 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       library,
       models,
       authorize: async (_, action) => role !== action,
-      allowText: async (_, value) => value !== rejected,
+      allowText: async (_, value) => {
+        await screenHook(value);
+        return value !== rejected;
+      },
       orchestration: async () => policy,
     });
   const memory = (who = actor) =>
@@ -220,6 +224,7 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
     const before = calls();
     const report = await brain().orchestrate(memory(), task);
     assert.equal(report.mode, "direct");
+    assert.equal(report.steps[0]?.specialist, undefined);
     assert.equal(report.status, "verified");
     assert.equal(report.calls, 4);
     assert.equal(calls() - before, 4);
@@ -501,7 +506,309 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       planHook = async () => {};
     },
   );
+  await t.test(
+    "specialists only exist for runnable delegated work and close after verification",
+    async () => {
+      policy = { ...limits, maxCallsPerSpecialist: 4 };
+      proposed = parallel;
+      const task = await start();
+      const before = calls();
+      let observed: Awaited<ReturnType<ReturnType<typeof brain>["activeSpecialists"]>> = [];
+      let reviewTeam: typeof observed = [];
+      let arrived = 0;
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const timer = setTimeout(release, 4000);
+      generateHook = async (q) => {
+        if (q === follow) {
+          reviewTeam = await brain().activeSpecialists(memory(), task);
+          return;
+        }
+        if (++arrived === 2) {
+          try {
+            observed = await brain().activeSpecialists(memory(), task);
+          } finally {
+            release();
+          }
+        }
+        await ready;
+      };
+      const report = await brain().orchestrate(memory(), task);
+      clearTimeout(timer);
+      generateHook = async () => {};
+      policy = limits;
+      assert.equal(report.status, "verified");
+      assert.equal(calls() - before, 9);
+      assert.deepEqual(
+        observed.map((w) => [w.step, w.objective, w.tool, w.dependencies, w.calls, w.maxModelCalls]),
+        [
+          [1, first, "search", [], 2, 4],
+          [2, second, "search", [], 2, 4],
+        ],
+      );
+      assert.deepEqual(
+        reviewTeam.map((w) => [w.step, w.tool, w.dependencies, w.calls]),
+        [[3, "review", [1, 2], 1]],
+      );
+      const team = [...observed, ...reviewTeam];
+      assert.equal(new Set(team.map((w) => w.id)).size, 3);
+      assert.deepEqual(
+        report.steps.map((step) => step.specialist?.id),
+        team.map((w) => w.id),
+      );
+      assert.deepEqual(
+        report.steps.map((step) => step.specialist?.calls),
+        [3, 3, 2],
+      );
+      assert.doesNotMatch(
+        JSON.stringify(team),
+        /proof|rank fusion|example.org|private purpose|tenant|actor|attempt/,
+      );
+      for (const language of ["en", "ar"] as const) {
+        const cards = collaborationCards(language, new Map());
+        const card = cards.specialists(observed);
+        assert.equal(card?.content.rtl, language === "ar");
+        const payload = JSON.stringify(card);
+        assert.ok(
+          payload.includes(language === "ar" ? "\u2066" + first + "\u2069" : "\u2067" + second + "\u2069"),
+        );
+        assert.match(JSON.stringify(card), language === "en" ? /Source search/ : /البحث في المصادر/);
+        assert.match(
+          JSON.stringify(cards.evidence(report)),
+          language === "en" ? /Evidence review/ : /مراجعة الأدلة/,
+        );
+        assert.doesNotMatch(JSON.stringify(card), /actions|example.org|private purpose/);
+        assert.ok(!JSON.stringify(card).includes(team[0]!.id));
+        assert.equal(cards.specialists([]), null);
+      }
+      policy = { ...limits, maxCallsPerSpecialist: 4 };
+      assert.deepEqual(await brain().activeSpecialists(memory(), task), []);
+      const replay = await brain().orchestrate(memory(), task);
+      assert.deepEqual(
+        replay.steps.map((step) => step.specialist),
+        report.steps.map((step) => step.specialist),
+      );
+      assert.equal(calls() - before, 9);
+      policy = limits;
+    },
+  );
+
+  await t.test("one usable task stays direct and blocked requirements never get a worker", async () => {
+    const task = await start();
+    policy = { ...limits, maxCallsPerSpecialist: 1 };
+    proposed = [search(first), { tool: "unavailable", question: "Send", dependencies: [] }, review];
+    const report = await brain().orchestrate(memory(), task);
+    policy = limits;
+    assert.equal(report.mode, "direct");
+    assert.deepEqual(
+      report.steps.map((s) => s.status),
+      ["verified", "unavailable", "waiting"],
+    );
+    assert.ok(report.steps.every((s) => !s.specialist));
+  });
+
+  await t.test(
+    "one specialist cannot reset its allowance on a failed request, restart or replay",
+    async () => {
+      policy = { ...limits, maxCallsPerSpecialist: 3 };
+      proposed = parallel;
+      const task = await start();
+      const before = calls();
+      generateHook = async (q) => {
+        if (q === first) throw new Error("upstream interrupted");
+      };
+      const failed = await brain().orchestrate(memory(), task);
+      generateHook = async () => {};
+      assert.deepEqual(
+        failed.steps.map((s) => s.status),
+        ["interrupted", "verified", "waiting"],
+      );
+      assert.deepEqual(
+        failed.steps.map((s) => s.specialist?.calls),
+        [2, 3, undefined],
+      );
+      await db.close();
+      db = open();
+      const resumed = await brain().orchestrate(memory(), task);
+      assert.deepEqual(
+        resumed.steps.map((s) => s.status),
+        ["budget", "verified", "waiting"],
+      );
+      assert.equal(resumed.steps[0]!.specialist!.id, failed.steps[0]!.specialist!.id);
+      assert.equal(resumed.steps[0]!.specialist!.calls, 3);
+      assert.equal(resumed.steps[2]!.specialist, undefined);
+      assert.match(
+        JSON.stringify(collaborationCards("en", new Map()).evidence(resumed)),
+        /Specialist allowance reached/,
+      );
+      const replay = await brain().orchestrate(memory(), task);
+      assert.equal(replay.calls, 7);
+      assert.equal(calls() - before, 7);
+      assert.deepEqual(await brain().activeSpecialists(memory(), task), []);
+      policy = limits;
+    },
+  );
+
+  await t.test(
+    "invalid specialist limits and injected worker grants fail before any worker starts",
+    async () => {
+      const task = await start();
+      const before = calls();
+      for (const maxCallsPerSpecialist of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+        policy = { ...limits, maxCallsPerSpecialist };
+        await assert.rejects(brain().orchestrate(memory(), task));
+      }
+      assert.equal(calls(), before);
+      policy = limits;
+      proposed = [{ ...search(first), specialist: { id: "chosen", maxModelCalls: 1000 } }, search(second)];
+      await assert.rejects(brain().orchestrate(memory(), task), /Invalid orchestration plan/);
+      assert.equal(calls() - before, 1);
+      assert.deepEqual(await brain().activeSpecialists(memory(), task), []);
+    },
+  );
+
+  await t.test("group specialists stay inside the correct item and stop on a roster change", async () => {
+    policy = { ...limits, parallelism: 1 };
+    proposed = parallel;
+    const task = await start();
+    const personal = group(actor, true);
+    const joined = await personal.confirm((await personal.preview(task, "group", roster)).token);
+    const active = await group().change(joined, "new", { kind: "add", text: "Check both references" });
+    const item = (await group().summary(task.id)).work[0]!.id;
+    const before = calls();
+    const seen: string[] = [];
+    generateHook = async () => {
+      const workers = await group().activeSpecialists(active, item);
+      seen.push(...workers.map((s) => s.objective));
+      assert.deepEqual(await brain().activeSpecialists(memory(), task), []);
+      await assert.rejects(personal.activeSpecialists(active, item));
+      await assert.rejects(group().activeSpecialists(active, "other"));
+      await assert.rejects(group().activeSpecialists(joined, item));
+      await assert.rejects(brain().activeSpecialists(memory("peer"), task));
+      roster = [actor, "new-member"];
+      await assert.rejects(group().activeSpecialists(active, item));
+      seen.push("denied");
+    };
+    try {
+      await assert.rejects(group().orchestrate(active, item));
+    } finally {
+      roster = [actor, "peer"];
+      generateHook = async () => {};
+    }
+    assert.deepEqual(seen, [first, "denied"]);
+    assert.equal(calls() - before, 3);
+    assert.deepEqual(await group().activeSpecialists(active, item), []);
+    assert.equal((await group().summary(task.id)).progress.done, 0);
+    policy = limits;
+  });
+
+  await t.test(
+    "a lost lease hides the old specialist immediately and a retry retains its spend",
+    async () => {
+      policy = { ...limits, maxCallsPerSpecialist: 5, parallelism: 1 };
+      proposed = parallel;
+      const task = await start();
+      let identity: string | undefined;
+      const before = calls();
+      generateHook = async () => {
+        identity = (await brain().activeSpecialists(memory(), task))[0]?.id;
+        await db.query(
+          "UPDATE assignment_runs SET lease_until=clock_timestamp()-interval '1 second' WHERE assignment=$1",
+          [task.id],
+        );
+      };
+      await assert.rejects(brain().orchestrate(memory(), task));
+      generateHook = async () => {};
+      assert.ok(identity);
+      assert.deepEqual(await brain().activeSpecialists(memory(), task), []);
+      await db.close();
+      db = open();
+      const resumed = await brain().orchestrate(memory(), task);
+      assert.equal(resumed.status, "verified");
+      assert.equal(resumed.steps[0]?.specialist?.id, identity);
+      assert.deepEqual(
+        resumed.steps.map((s) => s.specialist?.calls),
+        [5, 3, 2],
+      );
+      assert.equal(calls() - before, 11);
+      assert.doesNotMatch(JSON.stringify(resumed), /"running"|"attempt"/);
+      policy = limits;
+    },
+  );
+
+  await t.test("a new limit during delegated work stops the old permission before verification", async () => {
+    policy = { ...limits, parallelism: 1, maxCallsPerSpecialist: 6 };
+    proposed = parallel;
+    const task = await start();
+    const before = calls();
+    let beforeChange = 0;
+    generateHook = async () => {
+      beforeChange = (await brain().activeSpecialists(memory(), task)).length;
+      policy = { ...limits, parallelism: 1, maxCallsPerSpecialist: 1 };
+    };
+    await assert.rejects(brain().orchestrate(memory(), task));
+    generateHook = async () => {};
+    assert.equal(beforeChange, 1);
+    assert.equal(calls() - before, 3);
+    assert.deepEqual(await brain().activeSpecialists(memory(), task), []);
+    policy = limits;
+  });
+
+  await t.test("a specialist whose lease ends during disclosure is absent from the live card", async () => {
+    policy = { ...limits, parallelism: 1 };
+    proposed = parallel;
+    const task = await start();
+    let count = -1;
+    generateHook = async () => {
+      screenHook = async (text) => {
+        if (text === first)
+          await db.query(
+            "UPDATE assignment_runs SET lease_until=clock_timestamp()-interval '1 second' WHERE assignment=$1",
+            [task.id],
+          );
+      };
+      try {
+        count = (await brain().activeSpecialists(memory(), task)).length;
+      } finally {
+        screenHook = async () => {};
+      }
+    };
+    await assert.rejects(brain().orchestrate(memory(), task));
+    generateHook = async () => {};
+    policy = limits;
+    assert.equal(count, 0);
+  });
+
   const adaptive = { ...limits, revision: "adaptive", maxReplans: 2 };
+  await t.test("reordering work preserves the allowance of an unchanged specialist", async () => {
+    policy = { ...adaptive, maxCallsPerSpecialist: 3 };
+    proposed = parallel;
+    const task = await start();
+    generateHook = async (q) => {
+      if (q === first) throw new Error("interruption");
+    };
+    const initial = await brain().orchestrate(memory(), task);
+    generateHook = async () => {};
+    const next = await memory().change(task, "update", {
+      kind: "revise",
+      brief: { ...brief, objective: "Review first, then check retrieval" },
+    });
+    proposed = [search(second), search(first), review];
+    const result = await brain().orchestrate(memory(), next);
+    assert.equal(result.planRevision, 2);
+    assert.equal(result.steps[0]!.reused, true);
+    assert.equal(result.steps[1]!.specialist!.id, initial.steps[0]!.specialist!.id);
+    assert.equal(result.steps[1]!.specialist!.calls, 3);
+    assert.deepEqual(
+      result.steps.map((s) => s.status),
+      ["verified", "budget", "waiting"],
+    );
+    assert.equal(result.calls, 8);
+    policy = limits;
+  });
+
   await t.test(
     "a private correction during work replans automatically and retains only identical branches",
     async () => {
@@ -567,6 +874,9 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
         [first, follow],
       );
       assert.notEqual(report.steps[0]!.citations[0]!.version, firstRun.steps[0]!.citations[0]!.version);
+      assert.notEqual(report.steps[0]!.specialist!.id, firstRun.steps[0]!.specialist!.id);
+      assert.deepEqual(report.steps[1]!.specialist, firstRun.steps[1]!.specialist);
+      assert.notEqual(report.steps[2]!.specialist!.id, firstRun.steps[2]!.specialist!.id);
       assert.equal(report.steps[1]?.reused, true);
       assert.deepEqual(changes.at(-1), {
         reason: "evidence",
@@ -958,6 +1268,35 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       await queue().stop(id);
     },
   );
+  await t.test(
+    "an authorised background correction creates only the newly required specialists",
+    async () => {
+      policy = adaptive;
+      const { task, id } = await enrolled();
+      const latest = await edit(task, "Also check the review and reconcile both");
+      proposed = parallel;
+      const before = calls();
+      const active: number[] = [];
+      generateHook = async () => {
+        const workers = await brain().activeSpecialists(memory(), latest);
+        for (const w of workers) if (w.planRevision === 2) active.push(w.step);
+      };
+      const result = await queue().next();
+      generateHook = async () => {};
+      await queue().stop(id);
+      assert.equal(result.status, "refreshed");
+      const replay = await brain().orchestrate(memory(), latest);
+      assert.equal(replay.steps[0]!.reused, true);
+      assert.deepEqual(active, [2, 3]);
+      assert.deepEqual(
+        replay.steps.map((s) => s.specialist?.calls),
+        [undefined, 3, 2],
+      );
+      assert.equal(calls() - before, 6);
+      assert.deepEqual(await brain().activeSpecialists(memory(), latest), []);
+    },
+  );
+
   async function sharedWatch() {
     proposed = [search(first)];
     const task = await start();

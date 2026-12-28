@@ -49,6 +49,7 @@ export type * from "./drafts.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
 export type { OrchestrationPolicy, Planner, Limits as OrchestrationLimits, Capability } from "./planning.ts";
 export type { RunReport } from "./orchestration.ts";
+export type { Specialist, ActiveSpecialist } from "./specialists.ts";
 
 export { entraDirectory } from "./directory.ts";
 export type { Directory, DirectoryPerson } from "./directory.ts";
@@ -590,7 +591,11 @@ export function companyBrain({
   }
 
   const sources = JSON.stringify([space, linkedLibraries.map((link) => link.drive), !!graph, compare]);
-  const { execute, discover: inspectTurn } = orchestrator(
+  const {
+    execute,
+    discover: inspectTurn,
+    activeSpecialists: activeForTurn,
+  } = orchestrator(
     db,
     scope,
     { answer, reopen },
@@ -602,7 +607,12 @@ export function companyBrain({
     capabilityDiscovery(db, open, models, !!graph && !!conflictResolution?.authority),
   );
   const collaborate = (options: CollaborationOptions) =>
-    collaboration(db, scope.tenant, { answer, reopen, orchestrate: execute, discover: inspectTurn }, options);
+    collaboration(
+      db,
+      scope.tenant,
+      { answer, reopen, orchestrate: execute, discover: inspectTurn, activeSpecialists: activeForTurn },
+      options,
+    );
   const background = (options: BackgroundOptions) =>
     backgroundService(
       {
@@ -623,6 +633,9 @@ export function companyBrain({
   async function discover(memory: AssignmentMemory, ref: AssignmentRef) {
     return inspectTurn(await memory.orchestration(scope, ref));
   }
+  async function activeSpecialists(memory: AssignmentMemory, ref: AssignmentRef) {
+    return activeForTurn(await memory.orchestration(scope, ref));
+  }
   async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef) {
     const id = ref.id;
     return execute(await memory.orchestration(scope, ref), async () =>
@@ -642,6 +655,7 @@ export function companyBrain({
     background,
     drafts,
     discover,
+    activeSpecialists,
     orchestrate,
   };
 }

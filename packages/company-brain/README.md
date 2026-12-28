@@ -257,6 +257,32 @@ For a shared work item also pass its `item` ID in `source`. The check requires a
 
 See the [discovery tests](test/capabilities.test.ts), [draft tests](test/drafts.test.ts) and [two-person walkthrough](../../TEAM.md#dynamic-capability-discovery).
 
+### Dynamic specialist creation
+
+The [runner](src/orchestration.ts) uses the validated plan to decide when to create [temporary specialists](src/specialists.ts). One reachable question stays direct. A disabled operation and reviews waiting on it do not count towards forming a team. When multiple questions can run, each ready task gets one specialist for its own objective. `parallelism` limits concurrent work. A verified step that can be reopened needs no new worker.
+
+Each specialist gets one operation. Search uses the current audience’s authorised libraries. A procedure check gets only the matched governing passages. A reviewer gets only the verified pages from its declared dependencies. Empty review or procedure evidence blocks the task. Workers cannot plan additional work, change permissions, approve drafts or send messages. They use the organisation’s configured provider through the existing reader. Creating a specialist adds no model request.
+
+Set the optional positive integer `maxCallsPerSpecialist` in the organisation’s `orchestration` policy and advance its `revision` when changing limits. Without a separate cap, each specialist can use at most the assignment allowance remaining when it starts. The total `maxModelCalls` always applies, including the planner. Each model reservation charges the applicable counters in one PostgreSQL update. A failed call still consumes that reservation. Retries and reordering an unchanged interrupted task preserve the ID and spent calls. A replacement task gets a fresh ID within the same remaining plan budget.
+
+The host can inspect activity while orchestration is running. Use the initiating employee’s authenticated context and the current assignment reference. For a shared task, use the same group session and work item as the run.
+
+```ts
+// Personal chat
+const active = await brain.activeSpecialists(memory, task);
+const update = cards.specialists(active);
+
+// Group chat in its own authenticated request
+const sharedActive = await group.activeSpecialists(currentRef, item.id);
+const sharedUpdate = cards.specialists(sharedActive);
+```
+
+The server returns the current plan revision, step number, objective, operation, dependencies, start time, specialist ID and call counts for active work only. It checks the audience, policy, tool and lease. The English and Arabic cards display responsibility, question and dependencies. Keep IDs and usage on the server. `cards.specialists([])` returns `null`. Clear an obsolete activity display and use `cards.evidence(report)` for the outcome. Check the current version and delivery audience again before replacing a chat message. An empty list alone cannot establish completion.
+
+The final report pairs `step.specialist` (ID, calls and cap) with the step’s question, tool, dependencies, times, status and permitted citations. A successful step requires fresh verifiable evidence. An interruption, missing permission, exhausted budget or unavailable input stops work. Completed and expired workers disappear from active results. The existing assignment checkpoint holds the receipt. No database migration is needed.
+
+See the [orchestration tests](test/orchestration.test.ts) and [live walkthrough](../../TEAM.md#dynamic-specialist-creation).
+
 ### Adaptive replanning
 
 Enable this for an organisation by returning a positive integer `maxReplans` from the existing policy callback and advancing its `revision`. Omit the field or use zero to keep the single-version behaviour. Apply [assignments.sql](assignments.sql) first. The upgrade preserves existing runs. Each replacement plan counts toward `maxReplans`. Every model request, including a failed proposal, counts against the same `maxModelCalls` allowance across compatible revisions and restarts.

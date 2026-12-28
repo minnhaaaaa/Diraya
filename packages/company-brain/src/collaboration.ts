@@ -15,6 +15,7 @@ import {
 import type { Request } from "./types.ts";
 import type { Orchestrate } from "./orchestration.ts";
 import type { Discover } from "./capabilities.ts";
+import type { ActiveSpecialists } from "./specialists.ts";
 
 type Chat = PrivateChat & { kind: "personal" | "group" };
 export type Roster = (
@@ -64,6 +65,7 @@ export type AnswerReceipt = EvidenceKeys & {
 export type Passage = Citation & { quote: string };
 export type Reader = {
   discover?: Discover;
+  activeSpecialists?: ActiveSpecialists;
   orchestrate?: Orchestrate;
   answer: (request: Request, question: string, receipt: AnswerReceipt) => Promise<Answer>;
   reopen: (
@@ -671,5 +673,20 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     requireAccess(reader.discover);
     return reader.discover(await orchestrationTurn(ref.id, item, refOf(ref)));
   }
-  return { preview, confirm, summary, ask, previewFinding, change, discover, orchestrate, orchestrationTurn };
+  async function activeSpecialists(ref: SharedRef, item?: string) {
+    requireAccess(reader.activeSpecialists);
+    return reader.activeSpecialists(await orchestrationTurn(ref.id, item, refOf(ref)));
+  }
+  return {
+    preview,
+    confirm,
+    summary,
+    ask,
+    previewFinding,
+    change,
+    discover,
+    activeSpecialists,
+    orchestrate,
+    orchestrationTurn,
+  };
 }

@@ -1,6 +1,7 @@
-import { Budget, claim, stopped, type Checkpoint, type Turn } from "./runs.ts";
+import { Budget, claim, runIdentity, stopped, type Checkpoint, type Turn } from "./runs.ts";
 import type { capabilityDiscovery, Discover } from "./capabilities.ts";
-import type { AnswerReceipt, Passage, Reader } from "./collaboration.ts";
+import { activeWorkers, assign, needsSpecialists, research, type ActiveSpecialists } from "./specialists.ts";
+import type { Passage, Reader } from "./collaboration.ts";
 import type { Database } from "./db.ts";
 import type { Answer } from "./index.ts";
 import {
@@ -16,7 +17,7 @@ import { readableText } from "./ranking.ts";
 import type { Request, Scope } from "./types.ts";
 
 type Claims = Extract<Answer, { status: "answered" }>["claims"];
-type Result = Omit<Checkpoint, "proof"> & { citations: Passage[]; claims?: Claims };
+type Result = Omit<Checkpoint, "proof" | "running"> & { citations: Passage[]; claims?: Claims };
 export type RunReport = {
   mode: "direct" | "delegated";
   status: "verified" | "partial" | "blocked";
@@ -63,6 +64,8 @@ export function limits(value: Limits | null) {
     !Array.isArray(value.tools) ||
     value.tools.some((t) => !isCapability(t)) ||
     new Set(value.tools).size !== value.tools.length ||
+    (value.maxCallsPerSpecialist !== undefined &&
+      (!Number.isSafeInteger(value.maxCallsPerSpecialist) || value.maxCallsPerSpecialist < 1)) ||
     (value.maxReplans !== undefined && (!Number.isSafeInteger(value.maxReplans) || value.maxReplans < 0)) ||
     ![value.parallelism, value.maxSteps, value.maxModelCalls].every((n) => Number.isSafeInteger(n) && n > 0)
   )
@@ -74,6 +77,7 @@ export function limits(value: Limits | null) {
     maxSteps: value.maxSteps,
     maxModelCalls: value.maxModelCalls,
     maxReplans: value.maxReplans,
+    maxCallsPerSpecialist: value.maxCallsPerSpecialist,
   };
 }
 
@@ -114,7 +118,10 @@ async function reconcile(
       next.push(waiting);
       continue;
     }
-    next.push({ ...step, status: "pending" });
+    // Reordering the same interrupted task cannot refresh its budget.
+    const resume =
+      match && ["interrupted", "budget", "pending"].includes(match.status) ? match.specialist : undefined;
+    next.push({ ...step, status: "pending", ...(resume ? { specialist: resume } : {}) });
   }
   return next;
 }
@@ -173,6 +180,24 @@ export function orchestrator(
     return report;
   };
 
+  const activeSpecialists: ActiveSpecialists = async (turn) => {
+    const { source, approved, available, screened, guard } = await prepare(turn);
+    const identity = runIdentity(source, turn, approved, sources);
+    const workers = await activeWorkers(db, identity);
+    const visible = workers.filter((w) => available.tools.includes(w.tool));
+    for (const worker of visible) await screened(worker.objective);
+    if (visible.length) await available.checkSource();
+    await guard();
+    if (!visible.length) return [];
+    // Identity and content checks may outlive the job. Do not show a
+    // completed task or substitute an unscreened replacement during a poll.
+    const screenedJobs = new Map(visible.map((w) => [w.id, w]));
+    return (await activeWorkers(db, identity)).filter((w) => {
+      const prior = screenedJobs.get(w.id);
+      return prior?.planRevision === w.planRevision && prior.startedAt === w.startedAt;
+    });
+  };
+
   async function attempt(turn: Turn, hops: number): Promise<RunReport | undefined> {
     const { request, brief } = turn;
     const { source, approved, available, screened, guard } = await prepare(turn);
@@ -196,13 +221,13 @@ export function orchestrator(
       await turn.check();
       await run.check();
     }
-    async function beforeModel() {
+    async function beforeModel(index?: number) {
       await guard();
       await turn.background?.beforeModel();
       await available.checkSource();
       await authorize("generate", request);
       await check();
-      await run.spend();
+      await run.spend(index);
     }
     async function checkProcedure(keys: readonly string[]) {
       const current = await available.procedures();
@@ -233,7 +258,7 @@ export function orchestrator(
       }
       return focus;
     }
-    async function execute(i: number) {
+    async function execute(i: number, delegate: boolean) {
       const step = steps[i]!;
       if (deferred.has(step)) return;
       if (maxReplans && step.status === "evidence_changed" && limit()) return;
@@ -249,23 +274,33 @@ export function orchestrator(
             await reopen(step);
             return;
           }
+          const focus =
+            step.tool === "review"
+              ? await inputs(step)
+              : step.tool === "procedure"
+                ? await available.procedures()
+                : undefined;
+          if (focus && !focus.size) throw new EvidenceChanged();
+          if (delegate || step.specialist) assign(step, approved, approved.maxModelCalls - run.saved.calls);
+          step.status = "pending";
           step.startedAt = new Date().toISOString();
-          const procedure = step.tool === "procedure" ? await available.procedures() : undefined;
-          if (procedure && !procedure.size) throw new EvidenceChanged();
-          const receipt: AnswerReceipt = {
-            evidence: [],
-            origins: {},
-            preferred: procedure ? [...procedure.keys()] : [],
+          delete step.endedAt;
+          if (step.specialist) {
+            step.running = run.saved.attempt;
+            await run.save(i);
+          }
+          const { result, receipt } = await research(
+            step,
+            focus,
+            (objective, receipt) => reader.answer(request, objective, receipt),
             check,
-            focus: step.tool === "review" ? await inputs(step) : procedure,
-            checkAudience: async () => {
+            async () => {
               if (step.dependencies.length) await inputs(step);
-              if (procedure) await checkProcedure(receipt.preferred);
+              if (step.tool === "procedure") await checkProcedure([...focus!.keys()]);
               await screened(step.question);
-              await beforeModel();
+              await beforeModel(step.specialist ? i : undefined);
             },
-          };
-          const result = await reader.answer(request, step.question, receipt);
+          );
           await guard();
           await check();
           if (result.status === "answered") {
@@ -300,7 +335,8 @@ export function orchestrator(
         delete step.proof;
         delete step.reused;
       }
-      if (step.startedAt) step.endedAt = new Date().toISOString();
+      delete step.running;
+      if (step.startedAt && !step.endedAt) step.endedAt = new Date().toISOString();
       await run.save(i);
     }
     async function propose(change?: Revision) {
@@ -353,13 +389,14 @@ export function orchestrator(
     async function executePlan() {
       // Only ready work can start. Settle active workers before releasing
       // the lease, even when a concurrent correction stops the plan.
+      const delegate = needsSpecialists(steps, tools);
       const remaining = new Set(steps.map((_, i) => i));
       while (remaining.size) {
         const ready = [...remaining]
           .filter((i) => steps[i]!.dependencies.every((n) => !remaining.has(n - 1)))
           .slice(0, parallelism);
         if (!ready.length) throw new Error(stopped);
-        const settled = await Promise.allSettled(ready.map(execute));
+        const settled = await Promise.allSettled(ready.map((i) => execute(i, delegate)));
         const failed = settled.find((v) => v.status === "rejected");
         if (failed) throw failed.reason;
         for (const i of ready) remaining.delete(i);
@@ -367,7 +404,7 @@ export function orchestrator(
       await guard();
       const results: Result[] = [];
       for (const [index, step] of steps.entries()) {
-        const { proof: _, ...result } = step;
+        const { proof: _, running: __, ...result } = step;
         await screened(step.question);
         let citations: Passage[] = [];
         if (result.status === "verified") {
@@ -415,7 +452,7 @@ export function orchestrator(
         planRevision: 1 + history.length,
         change: history.at(-1)?.reason,
         limit: stoppedBy,
-        mode: steps.length > 1 ? "delegated" : "direct",
+        mode: results.some((s) => s.specialist) ? "delegated" : "direct",
         status: verified === 0 ? "blocked" : verified === steps.length ? "verified" : "partial",
         calls: run.saved.calls,
         steps: results,
@@ -473,5 +510,5 @@ export function orchestrator(
       turn = await reload();
     }
   };
-  return { execute, discover };
+  return { execute, discover, activeSpecialists };
 }
