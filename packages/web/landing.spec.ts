@@ -45,17 +45,13 @@ test("touch layout, manual chapters, keyboard, enterprise and FAQ", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel("Menu").click();
   await page.locator("nav").getByText("How it works").click();
-  await expect(page.locator("h1")).toContainText("source.");
+  await expect(page.locator("h1")).toContainText("already work.");
   await page.getByLabel("Next chapter").press("Enter");
-  await expect(page.locator("h1")).toContainText("a colleague.");
-  await expect(page.locator(".colleague").first()).toHaveCSS("opacity", "1");
-  await expect(page.locator(".colleague").first()).toHaveCSS(
-    "background-image",
-    /colleagues.webp/,
-  );
+  await expect(page.locator("h1")).toContainText("One agent.");
+  await expect(page.locator(".teams-demo")).toContainText("Noor joined");
   await expect(page.locator(".cinema")).toHaveCSS("opacity", "0");
   await page.getByLabel("Previous chapter").click();
-  await expect(page.locator("h1")).toContainText("source.");
+  await expect(page.locator("h1")).toContainText("already work.");
   await page.getByLabel("Menu").click();
   await page.getByRole("link", { name: "Enterprise", exact: true }).click();
   await expect(page.locator("#faq details[open]")).toContainText(
@@ -196,7 +192,7 @@ test("fresh Draft 2 shows the intro before the moving fan and continuous ink", a
   });
 });
 
-test("gallery source and verification examples work at phone and desktop widths", async ({
+test("shared chat and source previews work at phone and desktop widths", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -210,36 +206,42 @@ test("gallery source and verification examples work at phone and desktop widths"
     await page.goto("/");
     await page.getByLabel("Menu").click();
     await page.locator("nav").getByText("How it works").click();
-    const source = page.locator(".source-example");
-    await expect(source).toBeInViewport({ ratio: 0.99 });
-    await expect(source).toHaveCSS("opacity", "1");
-    await source.getByRole("button").press("Enter");
-    await expect(source.getByRole("button")).toBeFocused();
-    await expect(source).toContainText("in either language");
-    const fits = async (selector: string) =>
-      page.evaluate((sel) => {
-        const box = document.querySelector(sel)!.getBoundingClientRect();
-        const text = document.querySelector(".copy")!.getBoundingClientRect();
+    await expect(page.locator(".copy")).toContainText(
+      "nothing extra to install",
+    );
+    const chat = page.locator(".teams-demo");
+    await expect(chat).toBeInViewport({ ratio: 0.99 });
+    await expect(chat).toContainText("Mussafah");
+    await expect(chat).toContainText("Dubai");
+    const invite = chat.getByRole("button", { name: "Invite colleague" });
+    await invite.press("Enter");
+    await expect(page.locator("h1")).toContainText("One agent.");
+    await expect(chat).toContainText("Noor joined");
+    await chat.getByRole("button", { name: "Try the invitation" }).click();
+    await invite.click();
+    await expect(chat).toContainText("approved email excerpts");
+    await page.getByLabel("Next chapter").click();
+    await expect(page.locator("h1")).toContainText("One decision.");
+    await expect(chat).toContainText("10 minutes to spare");
+    for (const [name, text] of [
+      ["Site policy", "in writing"],
+      ["Your email", "Jebel Ali"],
+      ["Noor’s email", "Late entry approved"],
+    ]) {
+      await chat.getByRole("button", { name }).click();
+      await expect(chat.locator(".excerpt")).toContainText(text);
+    }
+    expect(
+      await chat.evaluate((el) => {
+        const box = el.getBoundingClientRect(),
+          text = document.querySelector(".copy")!.getBoundingClientRect();
+        const messages = el.querySelector(".messages")!;
         return (
-          box.top >=
-            document.querySelector("header")!.getBoundingClientRect().bottom &&
-          (box.bottom <= text.top || box.left >= text.right)
+          (box.bottom <= text.top || box.left >= text.right) &&
+          messages.scrollHeight <= messages.clientHeight + 1
         );
-      }, selector);
-    expect(await fits(".source-example")).toBe(true);
-    await page.getByLabel("Next chapter").click();
-    await expect(page.locator("h1")).toContainText("a colleague.");
-    await page.getByLabel("Next chapter").click();
-    await expect(page.locator("h1")).toContainText("result.");
-    const draft = page.locator(".draft-example");
-    await expect(draft).toHaveCSS("opacity", "1");
-    await draft.getByRole("button").press("Space");
-    await expect(draft.getByRole("button")).toBeFocused();
-    await expect(draft.getByRole("status")).toHaveText(/words match/);
-    await expect(draft).toContainText("Read back from draft");
-    expect(await fits(".draft-example")).toBe(true);
-    await draft.getByText("Return to draft").click();
-    await expect(draft).toContainText("Re: Language support");
+      }),
+    ).toBe(true);
   }
 });
 
@@ -330,25 +332,112 @@ test("blue title on black has a textured sand layer even with a previous palette
   );
 });
 
-test("estimated savings, evidence and future guides", async ({ page }) => {
+test("estimated savings, delivery example and future guides", async ({
+  page,
+}) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   for (const width of [320, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/");
-    await expect(page.locator("h1")).toContainText("One Company Brain.");
+    await expect(page.locator("h1")).toContainText("company’s AI agent.");
     await page.getByLabel("Menu").click();
     await page.locator("nav").getByText("Time savings").click();
     const savings = page.locator("#savings");
     await expect(savings.locator("h2")).toBeInViewport();
     await expect(savings.locator("h2")).toHaveText("16 hours.");
     await expect(savings).toContainText("Estimated monthly time savings");
-    await expect(savings).toContainText("Assumes 120 policy searches");
+    await expect(savings).toContainText("six colleagues");
+    await expect(savings).toContainText("AED 96,000");
+    await expect(savings).toContainText("800 hours");
+    await expect(page.locator("body")).not.toContainText(
+      /telecom|100% (return|ROI)/i,
+    );
+    await savings.locator("summary").click();
+    await expect(
+      savings.locator("details").getByText(/assumed AED 120/),
+    ).toBeVisible();
     await expect(savings.locator("input, output, button")).toHaveCount(0);
-    await expect(page.locator("#results")).toContainText("2.03 s");
-    await page.locator("#results summary").first().click();
-    await expect(page.getByText(/focused Arabic retest/)).toBeVisible();
+    await expect(page.locator('#results, [href="#results"]')).toHaveCount(0);
+    await page.getByLabel("Menu").click();
+    await page.getByRole("link", { name: "Delivery example" }).click();
+    await expect(page.locator("#handoff h2")).toBeInViewport();
+    await expect(page.locator("#handoff article")).toHaveCount(3);
+    await expect(page.locator("#handoff")).toContainText("Example scenario");
     await expect(page.locator("#calls")).toContainText("Opt-in");
     await expect(page.locator("#videos figure")).toHaveCount(2);
     expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width);
   }
+});
+
+test("sand stays in frame while handoff pages stack and leaves before the videos", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/#savings");
+    const grains = page.locator(".grains canvas");
+    await expect(grains).toBeInViewport();
+    await expect
+      .poll(() => grains.evaluate((el) => (el as HTMLCanvasElement).width))
+      .toBeGreaterThan(300);
+    const seek = async (id: string, offset = 0) =>
+      page.evaluate(
+        ({ id, offset }) => {
+          const y =
+            document.getElementById(id)!.getBoundingClientRect().top +
+            scrollY +
+            offset;
+          window.scrollTo({ top: y, behavior: "instant" });
+        },
+        { id, offset },
+      );
+    await expect
+      .poll(async () => (await page.locator("#savings").boundingBox())!.y)
+      .toBeCloseTo(0, 0);
+    const start = (await grains.boundingBox())!.y;
+    await seek("handoff", 840);
+    await expect
+      .poll(() =>
+        page
+          .locator(".handoff article")
+          .first()
+          .evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a),
+      )
+      .toBeLessThan(0.99);
+    expect((await grains.boundingBox())!.y).toBeCloseTo(start, 0);
+    await seek("calls");
+    await expect(grains).toBeInViewport();
+    await seek("videos");
+    await expect(grains).not.toBeInViewport();
+    await seek("savings");
+    await expect(grains).toBeInViewport();
+  }
+});
+
+test("the Teams walkthrough types, invites Noor and reaches the time estimate automatically", async ({
+  page,
+}) => {
+  test.setTimeout(85000);
+  await page.goto("/");
+  await expect(page.locator(".copy h1")).toContainText("company’s AI agent.");
+  const chat = page.locator(".teams-demo");
+  await expect(chat.locator(".typing")).toContainText("fibre", {
+    timeout: 30000,
+  });
+  await expect(chat.getByText(/20 minutes after closing/)).toBeVisible({
+    timeout: 9000,
+  });
+  await expect(chat.locator(".demo-pointer")).toBeVisible({ timeout: 13000 });
+  await expect(chat.getByText(/Noor joined/)).toBeVisible();
+  await expect(chat.getByText(/approved email excerpts/)).toBeVisible({
+    timeout: 8000,
+  });
+  await expect(chat.getByText("10 minutes to spare.")).toBeVisible({
+    timeout: 14000,
+  });
+  await expect(chat.locator(".excerpt")).toContainText("Late entry approved", {
+    timeout: 11000,
+  });
+  await expect(page.locator("#savings h2")).toBeInViewport({ timeout: 13000 });
 });

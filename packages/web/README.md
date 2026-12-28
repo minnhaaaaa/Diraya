@@ -256,3 +256,74 @@ Preview only for check 01. Replaced the calculator with a hypothetical
 16 hours per team per month using the same assumptions. Type check, build
 and focused Chromium test passed at 320 and 1280 pixels. Verified the
 estimate, assumptions and absence of controls. No employee timing study.
+
+## Continuous scroll · 28 December 2026
+
+Preview checks 01, 04, 05 and 09 only. The result pages stack as in
+[Loopsii](https://loopsii.com/). The fixed illustration area follows
+[Light Origins](https://lightorigins.fiddle.digital/en). Diraya draws its own
+grains. Time savings remain hypothetical, calls planned and videos placeholders.
+
+Type checking and production build passed after preserving the canvas null
+check across callbacks. Reviewed five positions at 390 and 1280 pixels.
+The first layout let the waveform overlap the video heading. A shared grid
+now releases it at the end of the call section. Both widths passed visual
+reinspection. Chromium passed 11 of 12 initially. The new test measured
+the illustration during smooth anchor scrolling. After waiting for the
+anchor to settle, the focused retest passed at both widths, including
+reverse scroll and the transition into videos. No live integrations tested.
+
+## Delivery example · 28 December 2026
+
+Preview only for checks 01, 04, 05 and 09. Removed the development results
+from the public story and menu. The warehouse hours, dispatch exception and
+supplier reply are illustrative. Phone alerts remain planned. The monthly
+estimate is unchanged. Type check, build and four focused Chromium tests
+passed, covering navigation, gallery examples, savings, handoff and scroll
+reversal. Reviewed the handoff and call scenes at 390 and 1280 CSS pixels.
+No customer data, live calls or outcome measurements.
+
+## Telecom billing example · 28 December 2026
+
+Website preview for checks 01, 04, 05 and 09. The cancellation clause,
+date, sample invoice reply and monetary assumptions are hypothetical.
+No named customer or live mailbox. The calculation assumes 50 teams ×
+120 monthly disputes × (12 − 4) staff minutes ÷ 60 = 800 hours, or
+16 per team. At AED 120 per hour that time is worth AED 96,000 if fully
+redeployed. The AED 8 per dispute cost assumption is independent of actual
+pricing. AED 48,000 net value divided by AED 48,000 cost gives 100% ROI.
+No measured savings, cash reduction or commercial result. Before making
+customer claims, follow the matched comparison in CHAMPIONSHIP.md and
+the measurement rules in EXECUTION_PLAN.md.
+
+Type check, production build and all 12 Chromium tests passed. Reviewed
+the rendered story and estimate at desktop and phone widths, including
+320 pixels. No model or provider calls.
+
+## Shared agent and organisation-wide estimate · 28 December 2026
+
+Preview checks 01, 04, 05 and 09. The opening now uses an illustrative
+expense claim in a shared chat. Organisation setup remains separate from
+employee installation. This replaces the telecom and percentage example.
+Eight minutes per person over 20 working days gives 16 hours for six
+people or 800 hours for 300 people. AED 120 per hour is an assumed rate.
+No measured customer savings or live connections. Type check, production
+build and all 12 Chromium tests passed. Checked the opening and shared
+agent scenes visually at 320 and 1280 pixels.
+
+## Dubai to Abu Dhabi walkthrough · 28 December 2026
+
+Preview checks 01, 04, 05, 06 and 09. The Microsoft Teams animation uses
+an illustrative Jebel Ali to Mussafah fibre delivery. All excerpts, dates,
+times and people belong to the simulation. It sends no invitations, reads
+no mail and implies no named customer. Only the approved details appear
+in the shared conversation. The time model still assumes eight minutes
+per person, AED 120 per hour and 20 working days. For 300 people that
+means 40 hours per day or 800 hours per month. No customer outcome measured.
+
+Type check and production build passed. Inspected layouts at 320, 390,
+768 and 1280 CSS pixels. Chromium passed 12 of 13 initially, including
+the 50.3-second autoplay test, manual invitation and all three sources.
+The savings assertion matched the hourly rate twice. Scoped it to the
+expanded calculation and the focused retest passed at both widths.
+No live Microsoft services, model requests or tenant acceptance checks.

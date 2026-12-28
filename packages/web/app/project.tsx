@@ -1,115 +1,101 @@
-import { Plus } from "@phosphor-icons/react";
+import { useRef, useEffect } from "react";
+import { animateGrains } from "./grains";
 
 function Savings() {
   return (
     <section id="savings" className="project-section">
       <small>Estimated monthly time savings</small>
-      <h2>16 hours<span>.</span></h2>
+      <h2>
+        16 hours<span>.</span>
+      </h2>
       <p>
-        Assumes 120 policy searches per team each month at 12 minutes manually
-        or 4 minutes with Diraya, including review.
+        If a daily check takes 4 minutes with Diraya instead of 12 manually, six
+        colleagues could save 16 hours over 20 working days.
       </p>
+      <div className="roi">
+        <small>Across your organisation</small>
+        <h3>800 hours. AED 96,000 in staff time.</h3>
+        <p>
+          For 300 people, that’s 40 hours of work each day, worth AED 4,800 at
+          an assumed AED 120 an hour.
+        </p>
+        <details>
+          <summary>How the estimate works</summary>
+          <p>
+            300 people × 8 minutes × 20 working days ÷ 60 = 800 hours. At an
+            assumed AED 120 per hour, that time is worth AED 96,000.
+          </p>
+          <p>
+            These figures illustrate the value of time available for other work.
+            Actual time savings and costs will vary. The estimate excludes
+            software costs and does not predict a reduction in payroll.
+          </p>
+        </details>
+      </div>
     </section>
   );
 }
 
 export function Project() {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => animateGrains(root.current!), []);
   return (
-    <div className="project">
-      <Savings />
-      <section className="project-section" id="results">
-        <small>Development tests / December 2026</small>
-        <h2>
-          What we’ve tested<span>.</span>
-        </h2>
-        <div className="measurements">
-          <article>
-            <strong>4/4</strong>
-            <h3>Answers verified</h3>
-            <p>
-              Two English and two Arabic answers cited the expected page and
-              version of one 12-page guide in a controlled library.
-            </p>
-          </article>
-          <article>
-            <strong>2.03 s</strong>
-            <h3>Median generation time</h3>
-            <p>
-              Across those four Gemini requests, excluding retrieval, access
-              checks and verification. Two verification requests needed a retry.
-            </p>
-          </article>
-          <article>
-            <strong>1 search</strong>
-            <h3>Shared by two AI reviewers</h3>
-            <p>
-              In a separate simulation, two agents asked for the same missing
-              fact. Both used the result of a single lookup.
-            </p>
-          </article>
-        </div>
-        <details>
-          <summary>
-            What failed and what changed
-            <Plus />
-          </summary>
-          <p>
-            On 24 December, Gemini 3.1 Flash-Lite verified all four answers
-            above after one timeout and one service error during verification.
-            The separate two-reviewer test on 28 December used 15 simulated
-            model calls across four steps and one revision.
-          </p>
-          <p>
-            In another test, three of four answerable questions passed. Diraya
-            withheld both answers with missing evidence, but its verifier missed
-            an Arabic reply that dropped “every reader” from an access rule.
-          </p>
-          <p>
-            After tightening the scope checks and changing how verification
-            retries work, a focused Arabic retest passed all three cases. Two
-            answers cited the correct pages, one preserved “كل قارئ”, and Diraya
-            declined the unsupported question. The samples differ, so we can’t
-            infer an overall accuracy rate.
-          </p>
-        </details>
-        <details>
-          <summary>
-            How we’ll measure team impact
-            <Plus />
-          </summary>
-          <p>
-            We’ll compare employees finding and citing a current policy manually
-            and with Diraya, using matched English and Arabic questions. We’ll
-            count verified completions out of all eligible assignments and track
-            whether teammates have to repeat context at handoff.
-          </p>
-          <p>
-            We’ll compare elapsed time and hands-on minutes, wrong answers and
-            citations, and the share of work people edit, approve or take over.
-            Cost per verified completion will include failed attempts and
-            retries. These employee results are still pending.
-          </p>
-        </details>
-      </section>
-      <section className="project-section project-grid" id="calls">
-        <div>
-          <small>Planned / Opt-in phone alerts</small>
-          <h2>
-            When an email can’t wait<span>.</span>
-          </h2>
+    <div className="project" ref={root}>
+      <div className="sequence">
+        <div className="grains" aria-hidden="true">
+          <canvas />
         </div>
         <div>
-          <blockquote>
-            “Call me if a supplier says today’s delivery will be late.”
-          </blockquote>
-          <p>
-            With admin approval, you’ll be able to connect your inbox, verify
-            your number and tell Diraya what’s urgent. If a delay puts the
-            deadline at risk, Diraya will call you even when Teams is closed.
-            You can pause alerts at any time.
-          </p>
+          <Savings />
+          <section className="project-section" id="handoff">
+            <small>Abu Dhabi / Example scenario</small>
+            <h2>
+              What happens next<span>?</span>
+            </h2>
+            <div className="handoff">
+              <article>
+                <small>Company Brain / Shared chat</small>
+                <h3>“Where’s that exception in writing?”</h3>
+                <p>
+                  Ask in the same chat. Diraya points both of you to the site
+                  access policy and the exception Noor shared.
+                </p>
+              </article>
+              <article>
+                <small>Dispatch / Your colleague</small>
+                <h3>“Use the loading bay at Gate 2.”</h3>
+                <p>
+                  Noor adds the gate number to the same assignment. You can both
+                  review the updated instructions before they go out.
+                </p>
+              </article>
+              <article>
+                <small>Diraya / Email draft</small>
+                <h3>“Please reach Gate 2 by 5:30.”</h3>
+                <p>
+                  Diraya uses both the policy and your colleague’s update. You
+                  review the reply and decide when to send it.
+                </p>
+              </article>
+            </div>
+          </section>
+          <section className="project-section" id="calls">
+            <small>Planned / Opt-in phone alerts</small>
+            <h2>
+              At 5:10, your phone rings<span>.</span>
+            </h2>
+            <blockquote>
+              “The supplier just emailed. The driver won’t arrive until 6.”
+            </blockquote>
+            <p>
+              Even when you’re away from your desk, Diraya could call when an
+              urgent email puts your deadline at risk. With admin approval, you
+              choose what warrants a call, verify your number and pause alerts
+              whenever you like.
+            </p>
+          </section>
         </div>
-      </section>
+      </div>
       <section className="project-section" id="videos">
         <small>Video guides</small>
         <h2>

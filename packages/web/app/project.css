@@ -1,13 +1,33 @@
-.gallery .project-section {
-  padding: clamp(64px, 8vw, 148px) 7vw;
-  border-top: 1px solid #f7f7ff38;
-  scroll-margin-top: 84px;
+.project {
+  isolation: isolate;
+  overflow: clip;
 }
-.project-grid,
-.measurements {
+.sequence {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5vw;
+  grid-template-columns: minmax(0, 1fr);
+}
+.sequence > * {
+  grid-area: 1 / 1;
+}
+.grains {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.grains canvas {
+  width: 52%;
+  height: 85%;
+  margin-right: 1vw;
+}
+.project-section {
+  position: relative;
+  margin-left: 7vw;
+  width: 41vw;
 }
 .project small {
   display: block;
@@ -18,68 +38,82 @@
   margin-bottom: 24px;
 }
 .project p {
-  max-width: 62ch;
-  font-size: clamp(16px, 1.2vw, 21px);
+  font-size: clamp(16px, 1.25vw, 21px);
   line-height: 1.55;
   margin: 1.2em 0 0;
   text-wrap: pretty;
-  color: #f7f7ffce;
 }
-.project strong {
-  display: block;
-  font-size: clamp(40px, 6.2vw, 116px);
-  line-height: 1.12;
-  letter-spacing: -0.065em;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-#savings {
-  text-align: center;
-  background: var(--blue);
+#savings,
+#calls {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100svh;
+  padding: 14svh 0;
 }
 #savings h2 {
-  font-size: clamp(48px, 11vw, 190px);
+  font-size: 8.9vw;
+  font-weight: 500;
+  white-space: nowrap;
 }
-#savings h2 span {
-  color: inherit;
+#savings p,
+#calls p {
+  max-width: 39ch;
+  color: #f7f7ffce;
 }
-#savings p {
-  margin-inline: auto;
-  color: var(--paper);
+#handoff {
+  padding: 15svh 0 3svh;
 }
-.project summary {
+#handoff h2 {
+  font-size: clamp(36px, 4.2vw, 84px);
+}
+.handoff {
+  margin: 6svh 0 3svh;
+  padding-bottom: 12svh;
+}
+.handoff article {
+  position: sticky;
+  top: 18svh;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1em;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--paper);
+  color: var(--ground);
+  min-height: clamp(340px, 58svh, 680px);
+  margin-bottom: 12svh;
+  padding: clamp(24px, 3.2vw, 66px);
+  transform-origin: center top;
 }
-.measurements {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3vw;
-  margin: 5vw 0;
-  border-bottom: 1px solid #f7f7ff38;
-  padding-bottom: 4vw;
+.handoff article:nth-child(2) {
+  top: 21svh;
+  color: var(--paper);
+  background: var(--blue);
 }
-.measurements article {
-  border-top: 3px solid var(--blue);
-  padding-top: 26px;
+.handoff article:last-child {
+  top: 24svh;
+  margin-bottom: 0;
 }
-.measurements h3 {
-  font-size: clamp(18px, 1.55vw, 28px);
-  font-weight: 600;
-  letter-spacing: -0.035em;
-  margin-top: 24px;
-}
-.project details p {
-  max-width: 76ch;
-  margin: 0 0 24px;
+.handoff h3 {
+  font-size: clamp(32px, 3.8vw, 76px);
+  font-weight: 550;
+  line-height: 1.06;
+  letter-spacing: -0.055em;
+  text-wrap: balance;
 }
 .project blockquote {
-  font-size: clamp(26px, 2.7vw, 52px);
-  letter-spacing: -0.045em;
-  line-height: 1.2;
+  font-size: clamp(24px, 2.25vw, 44px);
+  letter-spacing: -0.04em;
+  line-height: 1.23;
+  margin-top: 32px;
+}
+#videos {
+  margin: 0;
+  padding: 14svh 7vw;
+  width: 100%;
 }
 #videos .project-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-top: 48px;
   gap: 2vw;
 }
@@ -99,25 +133,17 @@
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: repeating-radial-gradient(
-    ellipse at 106% 115%,
-    transparent 0 6px,
-    #0006 7px 8px,
-    transparent 9px 13px
-  );
-  mask-image: linear-gradient(70deg, transparent 22%, black);
-}
-.project figure + figure {
-  background: black;
-  border: 1px solid var(--blue);
+  background:
+    linear-gradient(#0008, transparent, #000c),
+    url(/office.webp) center/cover;
+  filter: grayscale(1);
+  mix-blend-mode: luminosity;
+  opacity: 0.85;
 }
 .project figure + figure::before {
-  background: repeating-radial-gradient(
-    ellipse at 95% -30%,
-    transparent 0 6px,
-    var(--blue) 7px 8px,
-    transparent 9px 13px
-  );
+  background:
+    linear-gradient(#0008, transparent, #000c),
+    url(/hajar.webp) center/cover;
 }
 .project figcaption {
   font-size: clamp(32px, 4.2vw, 84px);
@@ -125,24 +151,119 @@
   font-weight: 600;
   line-height: 1.1;
 }
+.gallery #faq h2 {
+  position: sticky;
+  top: 18svh;
+  align-self: start;
+}
 @media (max-width: 767px) {
-  .project-grid,
-  .measurements,
-  #videos .project-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 32px;
+  .grains {
+    height: 40svh;
+
+    align-items: end;
+    justify-content: center;
+    z-index: 2;
+    background: linear-gradient(black 90%, transparent);
   }
-  .project strong {
-    font-size: clamp(42px, 11vw, 64px);
+  .grains canvas {
+    width: 100%;
+    height: 76%;
+    margin: 0;
   }
-  .measurements {
-    margin: 38px 0 0;
-    padding-bottom: 32px;
+  .project-section {
+    width: 86vw;
   }
-  .measurements h3 {
-    margin-top: 12px;
+  #savings,
+  #calls {
+    padding: 42svh 0 10svh;
+  }
+  #savings h2 {
+    font-size: 17vw;
+  }
+  #handoff {
+    padding-top: 42svh;
+  }
+  .handoff article {
+    top: 40svh;
+    min-height: 42svh;
+  }
+  .handoff article:nth-child(2) {
+    top: 42svh;
+  }
+  .handoff article:last-child {
+    top: 44svh;
   }
   .project small {
-    font-size: 10px;
+    font-size: 11px;
+    margin-bottom: 16px;
+  }
+  .project p {
+    font-size: 15px;
+  }
+  #videos .project-grid {
+    grid-template-columns: 1fr;
+    gap: 22px;
+  }
+  .gallery #faq h2 {
+    position: static;
+  }
+}
+@media (prefers-reduced-motion: reduce), (max-height: 650px) {
+  .handoff article:nth-child(n) {
+    position: relative;
+    top: auto;
+    margin-bottom: 22px;
+    transform: none !important;
+    filter: none !important;
+  }
+  .handoff {
+    padding-bottom: 0;
+  }
+}
+@media (max-height: 520px) and (max-width: 767px) {
+  .sequence {
+    display: block;
+  }
+  .grains {
+    position: relative;
+    margin: 0;
+    height: 52svh;
+  }
+  #savings,
+  #handoff,
+  #calls {
+    padding: 12svh 0;
+  }
+}
+.roi {
+  margin-top: clamp(24px, 4svh, 52px);
+  padding-top: clamp(20px, 3svh, 40px);
+  border-top: 1px solid #f7f7ff40;
+}
+.roi small {
+  margin-bottom: 12px;
+}
+.roi h3 {
+  font-size: clamp(26px, 2.55vw, 52px);
+  letter-spacing: -0.045em;
+  line-height: 1.12;
+  font-weight: 550;
+}
+#savings .roi p {
+  margin: 0.8em 0;
+  max-width: 48ch;
+}
+.roi b {
+  color: var(--paper);
+}
+.roi summary {
+  padding: 12px 0;
+  min-height: 44px;
+  font-size: 16px;
+  display: list-item;
+}
+@media (max-width: 767px) {
+  .roi details {
+    scroll-margin-top: 42svh;
   }
 }

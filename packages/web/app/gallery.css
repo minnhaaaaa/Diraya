@@ -252,8 +252,7 @@
   margin: 20px 0 0;
   max-width: 35ch;
 }
-.gallery [data-scene="0"] .copy,
-.gallery [data-scene="2"] .copy {
+.gallery [data-scene="0"] .copy {
   text-align: center;
 }
 .gallery [data-scene="0"] .copy {
@@ -263,20 +262,13 @@
   font-size: min(4.8vw, 8svh);
   font-weight: 800;
 }
-.gallery [data-scene="0"] p,
-.gallery [data-scene="2"] p {
+.gallery [data-scene="0"] p {
   margin-inline: auto;
 }
 .gallery [data-scene="0"] p {
   max-width: 34ch;
   font-size: clamp(15px, 1.3vw, 20px);
   color: var(--paper);
-}
-.gallery [data-scene="2"] .copy {
-  width: 32%;
-}
-.gallery [data-scene="2"] h1 {
-  font-size: 4vw;
 }
 .gallery .kicker {
   font-size: 11px;
@@ -302,109 +294,6 @@
 .gallery .director .primary:hover {
   background: var(--paper);
   color: var(--ground);
-}
-.evidence {
-  position: absolute;
-  top: 49%;
-  left: 73%;
-  width: min(40vw, 515px);
-  z-index: 3;
-  opacity: 0;
-  transform: translate(-50%, -50%);
-  border: 1px solid #f7f7ff38;
-  border-radius: 0;
-  background: var(--paper);
-  color: var(--ground);
-  --muted: var(--ground);
-  box-shadow:
-    0 35px 100px #0009,
-    0 0 85px color-mix(in srgb, var(--blue) 9%, transparent);
-  overflow: hidden;
-  font-size: clamp(15px, 1.27vw, 19px);
-  line-height: 1.5;
-}
-.evidence[inert] {
-  pointer-events: none;
-}
-.example-head,
-.evidence button {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 1.1rem 1.65rem;
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-}
-.example-head {
-  border-bottom: 1px solid #0002;
-  background: #f7f7ff05;
-}
-.example-head span + span,
-.passage small {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 430;
-}
-.passage {
-  padding: 1.7em;
-}
-.passage h3 {
-  font-size: 1.22em;
-  line-height: 1.25;
-  letter-spacing: -0.035em;
-  font-weight: 500;
-}
-.passage svg {
-  font-size: 2em;
-  color: var(--muted);
-  margin-bottom: 0.55em;
-}
-.passage p {
-  color: var(--muted);
-  margin-top: 0.7em;
-}
-.passage mark {
-  background: linear-gradient(
-      90deg,
-      color-mix(in srgb, var(--blue) 20%, transparent),
-      color-mix(in srgb, var(--blue) 15%, transparent)
-    )
-    no-repeat;
-  background-size: 100% 100%;
-  color: var(--ground);
-  box-decoration-break: clone;
-  padding: 1px 2px;
-}
-.evidence:not([inert]) mark {
-  animation: underline-citation 1s 0.22s both;
-}
-@keyframes underline-citation {
-  from {
-    background-size: 0 100%;
-  }
-}
-.passage small {
-  display: block;
-  margin-bottom: 0.45em;
-}
-.passage small:not(:first-child) {
-  margin-top: 1.45em;
-}
-.evidence button {
-  border-top: 1px solid #0002;
-  width: 100%;
-  min-height: 44px;
-}
-.evidence button:hover,
-.evidence button:focus-visible {
-  background: #0001;
-}
-.evidence button[aria-expanded="true"] svg {
-  rotate: 180deg;
-}
-.evidence button svg {
-  font-size: 18px;
 }
 @media (max-width: 767px) {
   .gallery .copy,
@@ -437,27 +326,6 @@
     margin-bottom: 10px;
     font-size: 10px;
   }
-  .evidence {
-    width: min(87vw, 420px);
-    top: 30%;
-    left: 50%;
-    font-size: clamp(12px, 1.76svh, 16px);
-    border-radius: 0;
-  }
-  .example-head,
-  .evidence button {
-    padding: 0.64em 1.25em;
-    font-size: 12px;
-  }
-  .passage {
-    padding: 1.05em 1.25em;
-  }
-  .passage svg {
-    display: none;
-  }
-  .passage small:not(:first-child) {
-    margin-top: 0.75em;
-  }
   .gallery .controls > button {
     display: flex;
   }
@@ -478,18 +346,6 @@
   }
 }
 @media (max-height: 700px) and (max-width: 767px) {
-  .evidence {
-    top: 31.5%;
-  }
-  .passage {
-    padding: 0.72em 1em;
-  }
-  .passage h3 {
-    font-size: 1.1em;
-  }
-  .passage p {
-    margin-top: 0.35em;
-  }
   .gallery .director {
     bottom: 1.5svh;
   }
@@ -503,27 +359,6 @@
 @media (max-width: 380px) {
   .gallery nav.open .small-enterprise {
     display: flex;
-  }
-}
-.gallery .evidence button:focus-visible {
-  outline-offset: -4px;
-}
-.gallery .evidence button {
-  transition: background-color 0.18s ease;
-}
-.gallery .evidence button svg {
-  transition: rotate 0.2s ease;
-}
-.gallery .evidence button[aria-pressed="true"] svg {
-  rotate: 180deg;
-}
-.gallery .evidence:not([inert]) .passage {
-  animation: passage-in 0.24s ease-out both;
-}
-@keyframes passage-in {
-  from {
-    opacity: 0;
-    transform: translateY(5px);
   }
 }
 .gallery .sound {
@@ -568,9 +403,6 @@
 }
 .gallery .kicker {
   color: var(--paper);
-}
-.gallery .evidence button {
-  color: var(--blue);
 }
 .gallery [data-scene="0"] .copy h1 {
   font-weight: 500;

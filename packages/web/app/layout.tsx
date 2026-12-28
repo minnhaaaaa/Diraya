@@ -6,7 +6,7 @@ import "./globals.css";
 export const metadata = {
   title: "Diraya | دراية — One Company Brain. Multiplayer AI.",
   description:
-    "Explore how teammates and AI agents can share research, check sources and review work together in Microsoft Teams.",
+    "Work with colleagues and one shared AI agent in the software your organisation already uses. Find company policies and review drafts together.",
   icons: { icon: "/diraya.svg" },
 };
 

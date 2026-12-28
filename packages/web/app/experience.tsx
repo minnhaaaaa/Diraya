@@ -16,27 +16,27 @@ import { Project } from "./project";
 const galleryChapters = [
   [
     "Overview",
-    "One Company Brain.",
-    "Multiplayer AI.",
-    "Skip the folder hunt. Ask in Teams and let AI agents find the page your team needs.",
+    "Diraya is your",
+    "company’s AI agent.",
+    "It finds answers in company documents and email, then works with you and your colleagues in the same chat.",
   ],
   [
     "Company Brain",
-    "Find the",
-    "source.",
-    "Unsure where to start? Ask in Teams. The Company Brain finds the policy in PDFs you can access and cites the page and version.",
+    "Where you",
+    "already work.",
+    "Ask in Microsoft Teams. Diraya checks your inbox against the latest company policy. Once your admin connects it, you have nothing extra to install.",
   ],
   [
-    "Multiplayer",
-    "Bring in",
-    "a colleague.",
-    "Invite a teammate to the same assignment. AI agents share the research and review the reply together. Private messages stay private.",
+    "Multiplayer AI",
+    "One chat.",
+    "One agent.",
+    "Invite a colleague to work with the same AI agent in one chat. Each of you chooses what to share from your own inbox.",
   ],
   [
-    "Verification",
-    "Check the",
-    "result.",
-    "After you approve a reply, Diraya checks the saved Outlook draft against your wording. You decide when to send it.",
+    "Company Brain",
+    "Three sources.",
+    "One decision.",
+    "Can the fibre reels get from Jebel Ali to Mussafah in time? Diraya checks both emails against the site policy and shows you the evidence.",
   ],
 ];
 
@@ -45,13 +45,13 @@ const chapters = [
     "Overview",
     "One AI agent for",
     "your entire company.",
-    "Built for Microsoft Teams. In English and Arabic.",
+    "In the apps you already use. In English and Arabic.",
   ],
   [
     "Company Brain",
     "Find the",
     "source.",
-    "Imagine asking in Teams for a reply based on the latest policy. Diraya checks which documents you can access and points you to the exact page and version.",
+    "Imagine asking in your work chat for a reply based on the latest policy. Diraya checks which documents you can access and points you to the exact page and version.",
   ],
   [
     "Multiplayer",
@@ -63,14 +63,14 @@ const chapters = [
     "Verification",
     "Check the",
     "result.",
-    "With your approval, Diraya saves the revised draft in Outlook and reads it back to check the wording. You open the draft and decide when to send it.",
+    "With your approval, Diraya saves the revised draft in your email app and reads it back to check the wording. You open the draft and decide when to send it.",
   ],
 ];
 
 const questions = [
   [
     "Can my team use Diraya today?",
-    "Diraya is in development for UAE teams. This preview illustrates the intended experience. Hosted Microsoft Teams access and live company connections are still pending.",
+    "Diraya is in development for UAE organisations. Once your administrator connects the software you already use, employees will be able to work with Diraya without installing another app.",
   ],
   [
     "Which languages will Diraya support?",
@@ -78,11 +78,11 @@ const questions = [
   ],
   [
     "Who decides what Diraya can read?",
-    "Your administrator selects each source separately. Planned sources include SharePoint, Teams, Outlook, Gmail and Slack. Each person’s existing permissions still apply. Connected PDFs provide page and version references.",
+    "Your administrator selects each source separately. These can include your organisation’s document libraries, email and chat. Each person’s existing permissions still apply. Connected PDFs provide page and version references.",
   ],
   [
     "What happens when someone joins?",
-    "A colleague joins the assignment with their own access. They can see what has been shared with them and contribute a finding without opening up their inbox.",
+    "You and your colleague can ask the same agent questions, add context and correct the draft in one shared chat. Private messages stay private, and Diraya checks document access for everyone in the conversation.",
   ],
   [
     "How will enterprise pricing work?",
@@ -99,13 +99,13 @@ const links = [
 const galleryLinks = [
   ...links.slice(0, 2),
   ["Time savings", "#savings"],
-  ["Test results", "#results"],
+  ["Delivery example", "#handoff"],
   ["Urgent calls", "#calls"],
   ["Videos", "#videos"],
   links[2],
 ];
 
-import { Evidence } from "./evidence";
+import { TeamsDemo } from "./teams-demo";
 import { Cover } from "./cover";
 import { Journey, animate, Sound } from "./journey";
 // The first stroke of public/diraya.svg, in the original logo coordinates.
@@ -261,19 +261,26 @@ export default function Experience({
     }
     document.addEventListener("visibilitychange", visibility);
     function play(now: number) {
-      // Both drafts use the same timeline for the four score crossfades.
+      // Hold each chat long enough to read, then follow the same scroll path as manual navigation.
       const time = Math.max(0, (now - start - 2200) / 1000);
       const first = Math.min(1, Math.max(0, (time - 1.8) / 4.2));
-      const position = Math.min(
+      let position = Math.min(
         4,
         first * first * (3 - 2 * first) + Math.max(0, time - 6) / 7.5,
       );
 
+      if (!folio && time >= 6) {
+        position = 1;
+        for (const start of [12, 22, 32, 42]) {
+          const t = Math.max(0, Math.min(1, (time - start) / 1.6));
+          position += t * t * (3 - 2 * t);
+        }
+      }
       window.scrollTo({
         top: position * stage.current!.offsetHeight,
         behavior: "instant",
       });
-      if (position >= 4) setPhase("manual");
+      if (position >= (folio ? 4 : 5)) setPhase("manual");
       else tourFrame.current = requestAnimationFrame(play);
     }
     tourFrame.current = requestAnimationFrame(play);
@@ -281,7 +288,7 @@ export default function Experience({
       cancelAnimationFrame(tourFrame.current);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [phase]);
+  }, [phase, folio]);
 
   const [label, first, second, description] = (
     folio ? chapters : galleryChapters
@@ -439,10 +446,13 @@ export default function Experience({
             <Journey folio={folio} />
             {!folio && <canvas className="sand" aria-hidden="true" />}
             {!folio && (
-              <Evidence
-                question={questions[1][0]}
-                answer={questions[1][1]}
+              <TeamsDemo
+                scene={scene}
                 pause={close}
+                invite={() => {
+                  close();
+                  jump(2);
+                }}
               />
             )}
             {folio && (
@@ -465,7 +475,8 @@ export default function Experience({
                           0{scene + 1}
                         </span>
                       )}
-                      Product preview &nbsp; / &nbsp; {label}
+                      {folio && "Product preview / "}
+                      {label}
                     </div>
                   )}
                   <h1>
@@ -480,7 +491,7 @@ export default function Experience({
             {scene === 3 && phase === "manual" && (
               <div className="director">
                 <a className="pill primary" href={folio ? "#faq" : "#savings"}>
-                  {folio ? "Explore FAQ" : "See time savings"} <ArrowDown />
+                  {folio ? "Explore FAQ" : "See time saved"} <ArrowDown />
                 </a>
               </div>
             )}
@@ -524,7 +535,9 @@ export default function Experience({
                   aria-label="Next chapter"
                   onClick={() => {
                     close();
-                    jump((scene + 1) % 4);
+                    if (!folio && scene === 3)
+                      document.getElementById("savings")?.scrollIntoView();
+                    else jump((scene + 1) % 4);
                   }}
                 >
                   <ArrowRight />

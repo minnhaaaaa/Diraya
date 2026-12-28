@@ -48,8 +48,12 @@ export function Journey({ folio }: { folio: boolean }) {
             }}
           />
         ))}
-      <div className="colleague" />
-      <div className="colleague" />
+      {folio && (
+        <>
+          <div className="colleague" />
+          <div className="colleague" />
+        </>
+      )}
       {folio && (
         <div className="paper">
           {Array.from({ length: 9 }, (_, i) => (
@@ -96,7 +100,7 @@ export function animate(
   const aperture = stage.querySelector<SVGGElement>(".title-frame g");
   const ink = stage.querySelector<SVGPathElement>(".ink");
   const sand = stage.querySelector<HTMLCanvasElement>(".sand");
-  const examples = stage.querySelectorAll<HTMLElement>(".evidence");
+  const chat = stage.querySelector<HTMLElement>(".teams-demo");
   const verbs = stage.querySelectorAll<SVGSVGElement>(".verbs svg");
 
   const prints = stage.querySelectorAll<HTMLElement>(".print");
@@ -167,14 +171,12 @@ export function animate(
       ink.style.opacity = String(1 - smooth(p / 0.27));
       cinema.style.opacity = String(1 - smooth((p - 0.79) / 0.21));
       stage.classList.toggle("title-visible", p < 0.76);
-      examples.forEach((el, i) => {
-        const delta = p - (i ? 4 : 2);
-        const focus = 1 - smooth((Math.abs(delta) - 0.15) / 0.38);
-        const inactive = focus < 0.75;
-        if (el.inert !== inactive) el.inert = inactive;
-        el.style.opacity = String(focus);
-        el.style.transform = `translate(-50%,-50%) translateY(${Math.max(-1, Math.min(1, -delta)) * height * 0.32}px) perspective(1100px) rotateY(${tilt * 6 - 12 * (1 - focus)}deg) scale(${0.85 + 0.15 * focus})`;
-      });
+      if (chat) {
+        const focus = smooth((p - 1.53) / 0.39);
+        chat.inert = focus < 0.75;
+        chat.style.opacity = String(focus);
+        chat.style.transform = `translate(-50%,-50%) translateY(${(1 - focus) * height * 0.18}px) scale(${0.88 + 0.12 * focus})`;
+      }
     }
     if (cover && architecture) {
       cover.style.transform = "translateY(" + -Math.min(1, p) * height + "px)";
@@ -285,11 +287,16 @@ export function animate(
           ? (mobile ? 74 : 79) - (mobile ? 24 : 19) * unfold + "%"
           : 40 + 10 * unfold + "%"
         : mobile
-          ? "68%"
+          ? chat
+            ? "74%"
+            : "68%"
           : flight && scene === 2
             ? "60%"
             : "49%";
-    copy.style.left = !mobile && (scene === 1 || scene === 3) ? "26%" : "50%";
+    copy.style.left =
+      !mobile && (scene === 1 || scene === 3 || (chat && scene === 2))
+        ? "26%"
+        : "50%";
     stage.style.setProperty("--travel", String(0.03 + (0.97 * p) / 4));
     frame = 0;
     if (!still && progress < 5 && !document.hidden)
