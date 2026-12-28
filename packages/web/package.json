@@ -5,6 +5,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "start:application": "NODE_ENV=production node start-application.mjs",
     "check": "next typegen && tsc --noEmit",
     "test": "playwright test"
   },

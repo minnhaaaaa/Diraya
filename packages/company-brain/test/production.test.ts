@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
@@ -13,6 +14,7 @@ import {
 import { productionProfile, boundedLimits } from "../src/production.ts";
 import { databasePool, checkStorage } from "../src/production-db.ts";
 import { pdf } from "./pdf.ts";
+import { application } from "../src/application-server.ts";
 
 const tenant = "test",
   drive = "docs",
@@ -55,6 +57,8 @@ test("strict tenant configuration rejects unregistered links, extra authority, b
     { ...profile, workers: { typo: 1000 } },
     { ...profile, workers: { librariesMs: 999 } },
     { ...profile, workers: { assignmentsMs: 2 ** 31 } },
+    { ...profile, limits: { ...limits, maxReplans: 0 } },
+    { ...profile, limits: { ...limits, maxReplans: undefined } },
     ...[
       { maxSteps: 0 },
       { parallelism: 1.1 },
@@ -73,6 +77,13 @@ test("strict tenant configuration rejects unregistered links, extra authority, b
   assert.throws(() => readProductionProfile('{"secret":"private"'), {
     message: /^DIRAYA_ORGANISATION must contain a JSON object$/,
   });
+  assert.doesNotThrow(() =>
+    productionProfile({
+      ...profile,
+      limits: { ...limits, maxReplans: 0 },
+      workers: { librariesMs: 1000 },
+    }),
+  );
   const raw = JSON.parse(JSON.stringify(profile));
   const loaded = productionProfile(raw);
   raw.operations.push("compare");
@@ -146,6 +157,29 @@ test("database settings keep migration credentials separate and reject TLS overr
   assert.equal(pool.options.password, "private@password");
   assert.deepEqual(pool.options.ssl, { rejectUnauthorized: true, ca: undefined });
   await pool.end();
+});
+
+test("production entry points fail before loading a host without approved runtime settings", () => {
+  for (const name of ["web-start", "worker-start"]) {
+    const source =
+      name === "web-start"
+        ? "import {startApplication} from './src/web-start.ts'; await startApplication()"
+        : "import './src/worker-start.ts'";
+    for (const [input, stage] of [
+      ["PRIVATE_PROFILE", "organisation profile"],
+      [JSON.stringify(profile), "runtime credentials"],
+    ] as const) {
+      const child = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+        cwd: new URL("../", import.meta.url),
+        encoding: "utf8",
+        env: { DIRAYA_ORGANISATION: input, DIRAYA_MIGRATION_DATABASE_URL: "PRIVATE_MIGRATION" },
+        timeout: 10_000,
+      });
+      assert.equal(child.status, 1);
+      assert.ok(child.stderr.includes("Diraya startup failed during " + stage));
+      assert.doesNotMatch(child.stderr + child.stdout, /PRIVATE_/);
+    }
+  }
 });
 
 test("migration reuses preinstalled pgvector when the host forbids CREATE EXTENSION", async (t) => {
@@ -401,4 +435,146 @@ test("configured Microsoft 365 host and workers with isolated database and contr
       await watches.stop(watch);
     },
   );
+
+  await t.test(
+    "a host-verified activity uses one assignment and an activity-bound receipt across delivery retries",
+    async () => {
+      const before = intake;
+      const delivered = new Set<string>();
+      let outcome: "lost" | "wrong" | "confirmed" = "lost";
+      const web = application(
+        db,
+        api,
+        {
+          host: callbacks,
+          receive: async (request) =>
+            request.headers.has("x-test-verified") ? { session: "web", event: activity } : null,
+          deliverOnce: async (session, result) => {
+            assert.equal(session, result.target.activity);
+            assert.equal(result.target.actor, "reader");
+            delivered.add(JSON.stringify(result.target));
+            if (outcome === "lost") throw new Error("private transport failure");
+            return { activity: outcome === "wrong" ? "different" : session, messageId: "receipt" };
+          },
+        },
+        async () => {},
+      );
+      const request = new Request("https://example.invalid", { headers: { "x-test-verified": "1" } });
+      assert.equal(await web.api.ready(), true);
+      assert.equal(await web.api.personal(new Request(request.url)), 401);
+      assert.equal(intake, before);
+      assert.equal(await web.api.personal(request), 503);
+      outcome = "wrong";
+      assert.equal(await web.api.personal(request), 503);
+      outcome = "confirmed";
+      assert.equal(await web.api.personal(request), 200);
+      assert.equal(delivered.size, 1);
+      assert.equal(intake, before + 1);
+      await web.stop();
+    },
+  );
+
+  await t.test("a policy denial during intake prevents storage and model use", async () => {
+    const before = intake;
+    for (const host of [
+      { ...callbacks, brain: { ...callbacks.brain, allowText: async () => false } },
+      {
+        ...callbacks,
+        teams: { ...callbacks.teams, memory: { ...callbacks.teams.memory, allowText: async () => false } },
+      },
+    ]) {
+      const service = await start(profile, host);
+      assert.equal((await service.personal("screened", activity)).status, "unavailable");
+    }
+    assert.equal(intake, before);
+    assert.deepEqual((await db.query("SELECT 1 FROM assignments WHERE start_activity='screened'")).rows, []);
+  });
+
+  await t.test("delivery rejects changed identity, lost access, expiry and stale revisions", async () => {
+    const result = await api.personal("delivery", activity);
+    if (!("card" in result)) return assert.fail();
+    const session = await callbacks.teams.verify("delivery");
+    assert.ok(session);
+    let verified = session;
+    let permitted = true,
+      sent = 0;
+    const web = application(
+      db,
+      { personal: async () => result },
+      {
+        host: {
+          ...callbacks,
+          teams: {
+            ...callbacks.teams,
+            verify: async () => verified,
+            memory: { ...callbacks.teams.memory, authorize: async () => permitted },
+          },
+        },
+        receive: async () => ({ session: "delivery", event: activity }),
+        deliverOnce: async () => {
+          sent++;
+          return null;
+        },
+      },
+      async () => {},
+    );
+    const request = new Request("https://example.invalid");
+    for (const change of [
+      { actor: "other" },
+      { conversation: "other" },
+      { tenant: "other" },
+      { kind: "group" as const },
+      { activity: "changed" },
+      { current: async () => false },
+    ]) {
+      verified = { ...session, ...change };
+      assert.equal(await web.api.personal(request), 403);
+    }
+    verified = session;
+    permitted = false;
+    assert.equal(await web.api.personal(request), 403);
+    permitted = true;
+    const where = " WHERE tenant=$1 AND id=$2";
+    const values = [tenant, result.reference.id];
+    await db.query("UPDATE assignments SET expires_at=now()" + where, values);
+    assert.equal(await web.api.personal(request), 403);
+    await db.query("UPDATE assignments SET expires_at=NULL, revision=revision+1" + where, values);
+    assert.equal(await web.api.personal(request), 403);
+    assert.equal(sent, 0);
+    await web.stop();
+  });
+
+  await t.test("shutdown drains in-flight requests, refuses new work and closes only once", async () => {
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let closed = 0;
+    const web = application(
+      db,
+      api,
+      {
+        host: callbacks,
+        receive: async () => {
+          await next;
+          return null;
+        },
+        deliverOnce: async () => null,
+      },
+      async () => {
+        closed++;
+      },
+    );
+    const request = new Request("https://example.invalid");
+    const active = web.api.personal(request);
+    const stopping = web.stop();
+    assert.equal(web.stop(), stopping);
+    assert.equal(await web.api.ready(), false);
+    assert.equal(await web.api.personal(request), 503);
+    assert.equal(closed, 0);
+    release();
+    assert.equal(await active, 401);
+    await stopping;
+    assert.equal(closed, 1);
+  });
 });

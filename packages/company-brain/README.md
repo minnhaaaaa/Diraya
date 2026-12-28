@@ -35,6 +35,33 @@ Use the [production setup](src/production.ts) on the server. The organisation su
 3. Use a `postgresql://` or `postgres://` URL with user, password, host and database. Percent-encode credentials. TLS certificate and host verification are always on. Omit URL parameters or use only `?sslmode=verify-full`. Set `DIRAYA_DATABASE_CA` to the trusted PEM certificate bundle if a private CA is needed. `DIRAYA_DATABASE_POOL_SIZE` is the maximum number of connections per runtime pool and defaults to 10. Size all replicas together.
 4. Supply one approved profile as JSON in `DIRAYA_ORGANISATION`. Run `pnpm production:check` in the execution image with the runtime identity. It checks the profile, database, pgvector, table grants, Poppler and the Arabic and English Tesseract language packs. It performs no migration or external API call. Repeat for each organisation. The check cannot establish actual Microsoft consent, provider availability or OCR accuracy.
 
+### Start the application and worker
+
+Use one approved organisation profile per process. Build the two [container targets](../../Dockerfile) from the repository root. Both use Node.js 24 and include Poppler and English and Arabic Tesseract. The worker has no web listener.
+
+```sh
+docker build --target application -t diraya-application .
+docker build --target worker -t diraya-worker .
+```
+
+1. Run the database migration separately with the migration credential. In the worker image the command is `node src/production-cli.ts migrate`. Run `node src/production-cli.ts check` with the runtime identity and profile in a separate job.
+2. Provide `DIRAYA_ORGANISATION` and `DIRAYA_DATABASE_URL` at runtime to each process. Size `DIRAYA_DATABASE_POOL_SIZE` for both processes together. Neither process accepts the migration environment variable. The runtime login must lack database and current-schema creation rights, administrative role flags and membership in the roles owning the source and assignment tables.
+3. Install the reviewed host integration as a read-only ES module at `/srv/diraya/packages/company-brain/host.mjs` in both images, using a deployment layer or a read-only mount. Provide its secrets through the hosting environment. Neither image includes a tenant, a host implementation or a test fallback. The process stops on a missing dependency or a tenant mismatch.
+4. Start the application with its default command. Route the verified personal Teams activity endpoint to `POST /api/teams`. The default port is 3000, configurable through `PORT`. Probe `GET /api/ready` for HTTP 204 after startup. A 503 indicates the application is unavailable. This probe checks database connectivity and makes no external provider requests.
+5. Start one separate worker for the same tenant with at least one configured interval. Keep it running without public ingress. Check the host's event reports and allow time for active work to drain on SIGTERM or SIGINT. An unexpected supervisor or reporting failure stops the process with a nonzero exit status.
+
+For a source checkout install both packages with `pnpm install --frozen-lockfile`. Place the same trusted module alongside this package's `package.json` and supply the same settings through the process environment. In [packages/web](../web) run `pnpm build` and `pnpm start:application`. Run `pnpm start:worker` from [packages/company-brain](.) in a separate process. Plain `pnpm start` in the web package serves the public preview. The two API routes return 503 in preview mode.
+
+#### Host integration
+
+The teammate's module exports an asynchronous `createHost(role)` matching [CreateHost](src/runtime.ts). Return the [ProductionHost](src/production.ts) under `host`, together with the role-specific methods below. Resolve the tenant from trusted host configuration independently of the profile. Both processes require current access decisions, content screening for private instructions and source material, scoped library grants, and the organisation's approved model callbacks. Keep policy checks live so withdrawal takes effect without a restart.
+
+- For `application`, `receive(request)` authenticates the entire Teams activity and returns its bound `{ session, event }` or `null`. Handle personal activities only. Derive identity and activity IDs from the verified envelope. Never accept client-supplied roles or grants.
+- `deliverOnce(session, result)` owns final source and audience checks, durable deduplication by tenant, actor, conversation and activity, and confirmation at Teams. On a retry, reconcile the prior receipt before posting. Return `{ activity, messageId }` for a confirmed effect or `null` if uncertain. The [application](src/application-server.ts) rechecks the personal destination and current assignment before calling it. The HTTP response contains no employee data. A matching receipt yields 200, ignored or in-progress work yields 202, denial yields 401 or 403, and unavailable work or unconfirmed delivery yields 503.
+- For `worker`, `report(event)` receives the [worker event](src/production.ts). Keep diagnostics internal. Register `close()` if the host has resources to release. The application waits for pending requests and the worker drains its supervisors before releasing the database pool.
+
+The [first hosted walkthrough](../../TEAM.md#production-configuration) still requires real Microsoft identities, consent, a selected library and destination receipts.
+
 ### Configure one organisation
 
 The host can also pass a trusted object matching [`ProductionProfile`](src/production.ts) from its configuration store. Resolve the tenant independently before loading it. Unknown fields, duplicate drives, unregistered links and invalid limits fail at startup.
@@ -45,7 +72,7 @@ The host can also pass a trusted object matching [`ProductionProfile`](src/produ
 | `libraries`, `primary`, `linked` | An array of `{ drive, host }` entries with Graph drive IDs and lowercase SharePoint hostnames, the primary drive ID and optional related drive IDs. Registration permits an admin to select a granted library. It gives no employee access. |
 | `operations` | Explicit subset of `read`, `generate`, `sync`, `index`, `extract` and `compare`. The first PDF question needs read and generation. Indexing needs sync and index. Enable extraction for the knowledge graph and comparison for linked evidence only with approval. |
 | `limits` | Required `revision`, `tools`, `maxSteps`, `parallelism` and `maxModelCalls`. Choose tools from the [supported capabilities](src/planning.ts). Optional fields are `maxCallsPerSpecialist`, `maxReplans`, `allowIntake` and `allowSpecialistHelp`. Omitted switches and replanning are off. New questions need intake and an applicable search tool. |
-| `workers` | Optional `librariesMs` and `assignmentsMs` polling intervals from 1,000 to 2,147,483,647 milliseconds. Omitting an interval disables that loop. Assignment refresh also needs a background permission callback and an explicit watch. |
+| `workers` | Optional `librariesMs` and `assignmentsMs` polling intervals from 1,000 to 2,147,483,647 milliseconds. Omitting an interval disables that loop. Assignment refresh requires a positive `maxReplans` in the profile and live policy, a background permission callback and an explicit watch. |
 
 The service uses only tools allowed by both the profile and the live assignment and applies the lower limit for each budget. The live host provides responders, objective checks, write intents and destinations separately. Keep the deployment profile consistent across the host and workers. Advance the profile revision and rebuild those instances when settings change. Use the live permission callbacks for immediate revocation.
 
@@ -136,7 +163,7 @@ See the [two-account live walkthrough](../../TEAM.md#microsoft-365-server-integr
 
 ## Connect the host
 
-Apply [schema.sql](schema.sql) and then [assignments.sql](assignments.sql) to the same PostgreSQL database before starting the host or workers. Reapply **both** files on existing installations. The record index covers existing text and requires no new embeddings. Allow time for PostgreSQL to build the index before restarting writes. Use a migration identity to install pgvector. The worker and application need only the appropriate data access. Keep database connections, service grants and model credentials on the server.
+Apply [schema.sql](schema.sql) and then [assignments.sql](assignments.sql) to the same PostgreSQL database before starting the host or workers. Reapply **both** files on existing installations. The record index covers existing text and requires no new embeddings. Allow time for PostgreSQL to build the index before restarting writes. Reuse an existing pgvector installation or have an authorised identity install it. The worker and application need only the appropriate data access. Keep database connections, service grants and model credentials on the server.
 
 This upgrade adds private turn leases, document destination drives and per-run library dependencies. Stop older workers before upgrading. Existing proof keys are matched to PDF revisions still in the index. A removed revision cannot be reconstructed. Removing a library also invalidates legacy pending document previews with no recoverable destination. Review them before changing the selection.
 
@@ -934,7 +961,7 @@ The full and Arabic public tests exercise recovery within their request caps. Th
 
 ## Limits before rollout
 
-- The Teams host, authenticated admin route, consent broker, content screening, secrets, hosted worker deployment and production tenant are external dependencies. Graph, Gmail, Slack and each AI provider need verification in an authorised deployment. The document path currently supports cited Word reports and an optional Outlook link handoff.
+- The Teams authentication and delivery module, authenticated admin route, consent broker, organisation screening policies, hosted secrets, deployment and production tenant remain external dependencies. Graph, Gmail, Slack and each AI provider need verification in an authorised deployment. The document path currently supports cited Word reports and an optional Outlook link handoff.
 - New files can lag until the next delta and indexing pass. Stale revisions are refused. The [optional first lookup](#finding-a-pdf-while-the-library-is-syncing) covers one PDF in the primary library. Wider live search and push notifications remain open. Multiple delegated Graph checks and exact vector search require load testing. Restricted entries can crowd permitted results out of the bounded candidate lists.
 - PDF limits are 32 MiB and 300 pages. Mixed pages with both a text layer and scanned regions still need region-level OCR. Failed or locked files require operator review. A partial citation indicates that pages were omitted.
 - Exercise [checkpoints 1–3](../../TEAM.md#checkpoints) with authorised accounts. Check two identities with different access, a shared assignment and handoff, a revised PDF, withdrawal, English and Arabic questions, time to first correct citation and cost. An offline pass does not establish live readiness.

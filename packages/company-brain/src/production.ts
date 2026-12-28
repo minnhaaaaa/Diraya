@@ -120,7 +120,11 @@ export function productionProfile(input: unknown) {
     validateInterval(librariesMs);
     requireSetting(actions.includes("sync") && actions.includes("index"), "library worker operations");
   }
-  if (assignmentsMs !== undefined) validateInterval(assignmentsMs);
+  if (assignmentsMs !== undefined) {
+    validateInterval(assignmentsMs);
+    // A watch needs a continuity key, which exists only with a positive replan allowance.
+    requireSetting(approved.maxReplans, "assignment worker replanning");
+  }
   return {
     tenant,
     hosts,

@@ -84,7 +84,7 @@ Run the [Company Brain checks](packages/company-brain/README.md#run-the-checks) 
 
 The [Microsoft 365 server integration](packages/company-brain/README.md#microsoft-365-server-integration) connects a verified Teams activity to a persistent assignment and a cited reply. It can check a permitted PDF while the first library scan runs, handle private approvals and refresh watched work. The [offline walkthrough and live test plan](TEAM.md#microsoft-365-server-integration) cover the boundary between this package and the hosted Teams app.
 
-The [production setup](packages/company-brain/README.md#production-configuration) adds a PostgreSQL migration command, checks database and PDF dependencies, and applies each organisation’s limits to the live assignment. See the [database restart and worker checks](TEAM.md#production-configuration) before connecting the hosted Teams service.
+The [application and worker](packages/company-brain/README.md#start-the-application-and-worker) run as separate processes with a shared organisation profile. The Next.js preview stays independent of Microsoft credentials. The [production setup](packages/company-brain/README.md#production-configuration) adds a PostgreSQL migration command, checks database and PDF dependencies, and applies each organisation’s limits to the live assignment. See the [database restart and worker checks](TEAM.md#production-configuration) before connecting the hosted Teams service.
 
 The first deployment milestone is a hosted service with verified work identities, administrator-controlled connections and assignments that survive interruption. See the [12 release checks](plan.md#release-evidence) for how progress will be assessed.
 

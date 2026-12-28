@@ -83,6 +83,15 @@ export async function openProductionDatabase(env: Settings = process.env) {
   const db = postgres(pool);
   try {
     await checkStorage(db);
+    // A migration URL pasted under the runtime name also passes the table checks.
+    const { rows } = await db.query(`SELECT 1 FROM pg_roles WHERE rolname = current_user
+      AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls
+        OR has_schema_privilege(current_schema(), 'CREATE')
+        OR has_database_privilege(current_database(), 'CREATE'))
+      AND NOT EXISTS (SELECT 1 FROM pg_class
+        WHERE oid IN ('brain_sources'::regclass, 'assignments'::regclass)
+          AND pg_has_role(relowner, 'MEMBER'))`);
+    if (!rows.length) throw new Error("Expected a restricted runtime role");
     return { db, close: () => pool.end() };
   } catch {
     await pool.end();
