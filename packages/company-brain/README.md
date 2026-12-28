@@ -196,11 +196,11 @@ The [card actions](https://learn.microsoft.com/en-us/microsoftteams/platform/tas
 
 ## Dynamic agent orchestration
 
-The [planner](src/planning.ts) can propose one search, independent searches or a review of earlier results. The [runner](src/orchestration.ts) can read evidence only. A request to send mail, change a record or use another unavailable operation leaves that step and its dependents blocked. Independent searches can still return useful evidence.
+The [planner](src/planning.ts) can propose a search, an approved procedure lookup, independent questions or a review of earlier results. The [runner](src/orchestration.ts) can read evidence only. A request to send mail, change a record or use another unavailable operation leaves that step and its dependents blocked. Independent searches can still return useful evidence.
 
 Apply [schema.sql](schema.sql) then [assignments.sql](assignments.sql) on the same database, including upgrades. Supply the organisation’s approved model with `plan` and a server-side `orchestration(scope, request)` callback. Omit either to leave orchestration disabled. The Gemini, OpenAI and Claude adapters support planning. Claude still requires a separately approved embedder.
 
-The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including planning, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
+The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search`, `procedure` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. An empty list disables all research tools. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including planning, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
 
 ```ts
 const brain = companyBrain({ ...approvedConfiguration, orchestration: currentLimits });
@@ -228,6 +228,34 @@ The group policy must authorise `read`, `ask` and `orchestrate`. Select a visibl
 3. Inspect `report.mode` (`direct` or `delegated`), `status` (`verified`, `partial` or `blocked`), `calls` and `steps`. Verification covers the proposed questions only. The English or Arabic attachment leaves participant reports and completion unchanged. Recheck the original chat, version, recipients and permissions before delivery. Verify the resulting message in Teams separately.
 
 See the [runner tests](test/orchestration.test.ts) and [live checkpoint](../../TEAM.md#dynamic-agent-orchestration).
+
+### Dynamic capability discovery
+
+The [discovery service](src/capabilities.ts) checks the assignment, current audience, organisation policy, connected libraries and model functions before the planner runs. Private and group runs and background refreshes do this automatically. The authenticated server can also inspect availability without spending model requests.
+
+```ts
+const availability = await brain.discover(memory, task);
+const shared = await group.discover(currentRef, item.id);
+```
+
+Each observation contains `status` (`success` or `warning`), `summary`, `next_actions` and `artifacts` with `sources`, `tools`, `procedures` and `actions`. Keep the observation on the server. It grants no permissions. The planner receives only the eligible tool names alongside the screened planning inputs. Page text, citation links, identities and grants stay out of the planning request.
+
+- **Search** requires a connected SharePoint library, the approved planner, generation, verification and query embedding. A search can still find no readable evidence.
+- **Procedure lookup** requires `procedure` in policy, the [knowledge graph](#knowledge-graph) and [live authority checks](#linked-sources-and-conflicts). Enable `knowledgeGraph: true` and run the approved extraction and verification worker first. Discovery matches a record code in the objective to either end of a procedure relationship, including codes with Arabic digits. Without a code it looks for a complete entity label in the objective. It checks up to 60 candidate passages and selects up to six that every reader can access and that `conflictResolution.authority` marks `authoritative`. The observation returns citations. The worker reads only the selected passages and rechecks authority for the actual question. A document cannot authorise an action.
+- **Review** requires a search or procedure lookup and room for at least two steps. Reviews depend on earlier verified pages.
+
+With no eligible research tools, a new run returns `blocked` with `limit: "capabilities"` before calling the model. An invalid identity, audience or denied policy can reject the request. If a procedure becomes unavailable, dependent reviews wait while independently authorised searches can finish. Replaying a run checks its evidence again. Discovery uses the existing tables and makes no model calls. Graph indexing and execution have their own model costs.
+
+After verified research, the assignment owner can check the [Outlook draft](#outlook-draft-approval) option privately.
+
+```ts
+const source = { ...report.reference, planRevision: report.planRevision };
+const options = await drafts.discover(source, approvalDeadline);
+```
+
+For a shared work item also pass its `item` ID in `source`. The check requires an enabled Outlook resource, a connector with `create` and `readByOperation`, current evidence, a future deadline and a delegated grant for the `discover` phase with null content. It makes no Outlook call. A returned `outlook_draft` action can lead to a private preview. The planner cannot select it. Preview, approval and execution still require separate checks.
+
+See the [discovery tests](test/capabilities.test.ts), [draft tests](test/drafts.test.ts) and [two-person walkthrough](../../TEAM.md#dynamic-capability-discovery).
 
 ### Adaptive replanning
 
@@ -314,7 +342,7 @@ if (decision.state === "approved") {
 }
 ```
 
-The organisation's `authorize(chat, phase, source, content, expiresAt)` callback returns `null` to deny, or `{ revision, resource, mailbox }` from current policy. Check the original actor's live delegated grant, allowed recipients, data disclosure, approval scope and deadline. Authorise `preview`, `approve`, `reject`, `create` and `verify` independently. Verification receives no content and can reconcile a prior attempt after approval expiry. The first path supports one authorised owner approving their own draft. Deny it if the organisation requires another approver.
+The organisation's `authorize(chat, phase, source, content, expiresAt)` callback returns `null` to deny, or `{ revision, resource, mailbox }` from current policy. Check the original actor's live delegated grant, allowed recipients, data disclosure, approval scope and deadline. Authorise `discover`, `preview`, `approve`, `reject`, `create` and `verify` independently. Verification receives no content and can reconcile a prior attempt after approval expiry. The first path supports one authorised owner approving their own draft. Deny it if the organisation requires another approver.
 
 ### Connector and recovery
 

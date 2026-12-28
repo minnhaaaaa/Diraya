@@ -161,15 +161,19 @@ A company administrator must allow background monitoring and outbound calls. Onc
 
 ### Current evidence workers
 
-The [read-only runner](packages/company-brain/README.md#dynamic-agent-orchestration) asks the organisation’s planner for a short dependency graph. A private assignment supplies its screened brief. An active group supplies a single eligible work item and its decision, or the shared goal if no work exists. The host supplies the available operations and limits. The server validates the graph before running any step.
+The [read-only runner](packages/company-brain/README.md#dynamic-agent-orchestration) asks the organisation’s planner for a short dependency graph. A private assignment supplies its screened brief. An active group supplies a single eligible work item and its decision, or the shared goal if no work exists. The organisation’s policy sets the maximum permissions and operating limits. The server validates the graph before running any step.
+
+[Capability discovery](packages/company-brain/README.md#dynamic-capability-discovery) narrows that policy to the configured model functions and connected SharePoint libraries at the start of a private, shared or background run. It offers a procedure lookup only when a graph relationship matches the objective and company policy confirms that the source governs the assignment. Each participant must be able to read the current page. Only operation names enter the planner’s tool list. The server checks the original evidence, permissions and authority again before using a procedure or disclosing its contents.
 
 Search workers can run concurrently. A reviewer can examine only the authorised source passages cited by its prerequisites. Each model call requires current permission and an atomic reservation against the plan’s allowance. A blocked dependency holds its reviewers while unrelated work can proceed. The host checks delivery to the original audience.
+
+The assignment owner can separately check eligibility to propose an Outlook draft after verified research. Discovery cannot approve a draft, write to the mailbox or give the planner a write operation.
 
 PostgreSQL binds a run to the organisation, assignment revision, group version, selected item, initiating actor and policy. A lease excludes simultaneous retries. Each step saves its own result so recovery can reopen confirmed evidence independently.
 
 ### Adaptive replanning
 
-The organisation enables [adaptive replanning](packages/company-brain/README.md#adaptive-replanning) through a revision limit. When an instruction changes mid-run, the previous version loses permission to save or disclose results. The runner reloads the authorised brief, waits for outstanding workers to settle before continuing and validates a replacement plan. A failed citation check can also trigger a revision. For that case, every original question must stay in the plan. The planner sees the affected questions and their dependencies. Source passages remain with the search and review workers.
+The organisation enables [adaptive replanning](packages/company-brain/README.md#adaptive-replanning) through a revision limit. When an instruction changes mid-run, the previous version loses permission to save or disclose results. The runner reloads the authorised brief, waits for outstanding workers to settle before continuing and validates a replacement plan. A failed citation check can also trigger a revision. For that case, every original question must stay in the plan. The planner sees the affected questions and their dependencies. Source passages remain with the search, procedure and review workers.
 
 The runner matches questions and dependencies across revisions, then reopens each retained citation for every reader. A changed input invalidates its downstream reviews. The [lease and checkpoints](packages/company-brain/src/runs.ts) preserve the request count across compatible revisions and record the reason, time and size of each revision. A change of authority stops automatic continuation. The host checks the final reference and confirms delivery. A revised run cannot reuse a draft approval.
 

@@ -14,6 +14,7 @@ import {
 } from "./progress.ts";
 import type { Request } from "./types.ts";
 import type { Orchestrate } from "./orchestration.ts";
+import type { Discover } from "./capabilities.ts";
 
 type Chat = PrivateChat & { kind: "personal" | "group" };
 export type Roster = (
@@ -62,6 +63,7 @@ export type AnswerReceipt = EvidenceKeys & {
 };
 export type Passage = Citation & { quote: string };
 export type Reader = {
+  discover?: Discover;
   orchestrate?: Orchestrate;
   answer: (request: Request, question: string, receipt: AnswerReceipt) => Promise<Answer>;
   reopen: (
@@ -665,5 +667,9 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       orchestrationTurn(id, item),
     );
   }
-  return { preview, confirm, summary, ask, previewFinding, change, orchestrate, orchestrationTurn };
+  async function discover(ref: SharedRef, item?: string) {
+    requireAccess(reader.discover);
+    return reader.discover(await orchestrationTurn(ref.id, item, refOf(ref)));
+  }
+  return { preview, confirm, summary, ask, previewFinding, change, discover, orchestrate, orchestrationTurn };
 }

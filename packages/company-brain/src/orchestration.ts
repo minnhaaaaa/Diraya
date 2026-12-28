@@ -1,8 +1,10 @@
 import { Budget, claim, stopped, type Checkpoint, type Turn } from "./runs.ts";
+import type { capabilityDiscovery, Discover } from "./capabilities.ts";
 import type { AnswerReceipt, Passage, Reader } from "./collaboration.ts";
 import type { Database } from "./db.ts";
 import type { Answer } from "./index.ts";
 import {
+  isCapability,
   validatedPlan,
   type Limits,
   type Revision,
@@ -22,7 +24,7 @@ export type RunReport = {
   reference: { id: string; revision: string; version?: string };
   planRevision: number;
   change?: Revision["reason"];
-  limit?: "budget" | "replans";
+  limit?: "budget" | "replans" | "capabilities";
   steps: Result[];
 };
 export type Orchestrate = (turn: Turn, reload: () => Promise<Turn>) => Promise<RunReport>;
@@ -59,8 +61,7 @@ export function limits(value: Limits | null) {
     typeof value.revision !== "string" ||
     !value.revision.trim() ||
     !Array.isArray(value.tools) ||
-    !value.tools.length ||
-    value.tools.some((t) => t !== "search" && t !== "review") ||
+    value.tools.some((t) => !isCapability(t)) ||
     new Set(value.tools).size !== value.tools.length ||
     (value.maxReplans !== undefined && (!Number.isSafeInteger(value.maxReplans) || value.maxReplans < 0)) ||
     ![value.parallelism, value.maxSteps, value.maxModelCalls].every((n) => Number.isSafeInteger(n) && n > 0)
@@ -138,15 +139,15 @@ export function orchestrator(
   allow: (text: string) => Promise<boolean>,
   authorize: (action: "read" | "generate", request: Request) => Promise<void>,
   sources: string,
-): Orchestrate {
-  async function attempt(turn: Turn, hops: number): Promise<RunReport | undefined> {
-    if (!plan || !policy) throw new Error(stopped);
-    const planner = plan;
+  resolve: ReturnType<typeof capabilityDiscovery>,
+) {
+  async function prepare(turn: Turn) {
+    if (!policy) throw new Error(stopped);
+    await turn.checkAudience();
     const { request, brief } = turn;
     const source = Object.freeze({ ...scope });
     const currentPolicy = async () => limits(await policy(source, request));
     const approved = await currentPolicy();
-    const { tools, parallelism, maxSteps } = approved;
     async function screened(text: string) {
       for (const part of new Set([text, readableText(text)]))
         if (!part.trim() || !(await allow(part)) || (await turn.allowed(part)) !== true)
@@ -158,6 +159,25 @@ export function orchestrator(
       if (JSON.stringify(await currentPolicy()) !== JSON.stringify(approved)) throw new Error(stopped);
     }
     await guard();
+    for (const field of [brief.objective, ...brief.constraints, brief.completionCheck])
+      if (field !== undefined) await screened(field);
+    const available = await resolve(turn, approved);
+    await guard();
+    return { source, approved, available, screened, guard };
+  }
+
+  const discover: Discover = async (turn) => {
+    const { available, guard } = await prepare(turn);
+    const report = await available.report();
+    await guard();
+    return report;
+  };
+
+  async function attempt(turn: Turn, hops: number): Promise<RunReport | undefined> {
+    const { request, brief } = turn;
+    const { source, approved, available, screened, guard } = await prepare(turn);
+    const { parallelism, maxSteps } = approved;
+    let tools = available.tools;
     const run = await claim(db, source, turn, approved, sources, hops > 0);
     const { steps, plan_changes: history } = run.saved;
     const maxReplans = approved.maxReplans ?? 0;
@@ -179,11 +199,20 @@ export function orchestrator(
     async function beforeModel() {
       await guard();
       await turn.background?.beforeModel();
+      await available.checkSource();
       await authorize("generate", request);
       await check();
       await run.spend();
     }
-    const reopen = (step: Checkpoint) => verifiedPages(reader, turn, step, check);
+    async function checkProcedure(keys: readonly string[]) {
+      const current = await available.procedures();
+      if (!keys.length || keys.length !== current.size || keys.some((id) => !current.has(id)))
+        throw new EvidenceChanged();
+    }
+    async function reopen(step: Checkpoint) {
+      if (step.tool === "procedure") await checkProcedure(step.proof?.preferred ?? []);
+      return verifiedPages(reader, turn, step, check);
+    }
     // Workers receive only live source passages. Never feed an earlier model
     // reply into a later model as evidence.
     async function inputs(step: Step) {
@@ -221,14 +250,17 @@ export function orchestrator(
             return;
           }
           step.startedAt = new Date().toISOString();
+          const procedure = step.tool === "procedure" ? await available.procedures() : undefined;
+          if (procedure && !procedure.size) throw new EvidenceChanged();
           const receipt: AnswerReceipt = {
             evidence: [],
             origins: {},
-            preferred: [],
+            preferred: procedure ? [...procedure.keys()] : [],
             check,
-            focus: step.tool === "review" ? await inputs(step) : undefined,
+            focus: step.tool === "review" ? await inputs(step) : procedure,
             checkAudience: async () => {
               if (step.dependencies.length) await inputs(step);
+              if (procedure) await checkProcedure(receipt.preferred);
               await screened(step.question);
               await beforeModel();
             },
@@ -258,6 +290,12 @@ export function orchestrator(
           else if (error instanceof Budget) step.status = "budget";
           else step.status = "interrupted";
         }
+      if (
+        step.tool === "procedure" &&
+        step.status === "evidence_changed" &&
+        !(await available.procedures()).size
+      )
+        step.status = "unavailable";
       if (step.status !== "verified") {
         delete step.proof;
         delete step.reused;
@@ -269,8 +307,20 @@ export function orchestrator(
       if (change?.reason === "evidence") {
         for (const step of change.steps) await screened(step.question);
       }
+      if (!plan) throw new Error(stopped);
+      if (tools.includes("procedure") && !(await available.procedures()).size) {
+        tools = tools.includes("search") ? tools.filter((name) => name !== "procedure") : [];
+      }
+      if (!tools.length) return;
+      // Evidence revisions must retain every earlier requirement. Do not
+      // ask the model to propose a tool that has just lost its authority.
+      if (
+        change?.reason === "evidence" &&
+        change.steps.some((s) => s.tool !== "unavailable" && !tools.includes(s.tool))
+      )
+        return;
       await beforeModel();
-      const raw = await planner(structuredClone(brief), [...tools], maxSteps, structuredClone(change)).catch(
+      const raw = await plan(structuredClone(brief), [...tools], maxSteps, structuredClone(change)).catch(
         () => {
           throw new Error("Planning unavailable");
         },
@@ -326,7 +376,12 @@ export function orchestrator(
             citations = await reopen(step);
           } catch (error) {
             if (!(error instanceof EvidenceChanged)) throw error;
-            step.status = result.status = "evidence_changed";
+            const waiting = step.dependencies.some((n) => steps[n - 1]?.status !== "verified");
+            step.status = result.status = waiting
+              ? "waiting"
+              : step.tool === "procedure" && !(await available.procedures()).size
+                ? "unavailable"
+                : "evidence_changed";
             delete step.proof;
             delete step.reused;
             delete result.reused;
@@ -369,8 +424,7 @@ export function orchestrator(
 
     try {
       await check();
-      for (const field of [brief.objective, ...brief.constraints, brief.completionCheck])
-        if (field !== undefined) await screened(field);
+      if (!tools.length || !plan) return report([], "capabilities");
       if (!steps.length) {
         const { prior } = run;
         if (prior && limit() && !(run.unchanged && prior.steps.length)) return report([], limit());
@@ -386,16 +440,21 @@ export function orchestrator(
         } else {
           const change = prior ? { reason: "instructions" as const } : undefined;
           const proposed = await propose(change);
+          if (!proposed) return report([], "capabilities");
           await install(proposed, prior && run.compatible ? prior.steps : [], change?.reason);
         }
       }
       for (;;) {
         // A crash may leave a durable invalidation before its replacement plan.
+        let heldForCapability = false;
         if (maxReplans && !limit() && steps.some((s) => s.status === "evidence_changed")) {
           const change = changedEvidence(steps);
-          await install(await propose(change), steps, change.reason);
+          const proposed = await propose(change);
+          if (proposed) await install(proposed, steps, change.reason);
+          else heldForCapability = true;
         }
         const results = await executePlan();
+        if (heldForCapability) return report(results);
         if (!maxReplans || !steps.some((s) => s.status === "evidence_changed")) return report(results);
         if (limit()) return report(results, limit());
       }
@@ -407,11 +466,12 @@ export function orchestrator(
       await run.release();
     }
   }
-  return async (turn, reload) => {
+  const execute: Orchestrate = async (turn, reload) => {
     for (let hops = 0; ; hops++) {
       const result = await attempt(turn, hops);
       if (result) return result;
       turn = await reload();
     }
   };
+  return { execute, discover };
 }

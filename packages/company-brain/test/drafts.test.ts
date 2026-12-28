@@ -209,6 +209,7 @@ test("approved Outlook draft handoff with assignment storage and live evidence c
 
   await t.test("the admin selection, connector and a verified stored plan are required", async () => {
     const input = await request();
+    assert.equal((await service().discover(input.source, input.expiresAt)).status, "warning");
     await assert.rejects(service().propose(input));
     await admin().run({ action: "save", source: "outlook", revision: "initial", resources: [resource] });
     await assert.rejects(
@@ -229,6 +230,58 @@ test("approved Outlook draft handoff with assignment storage and live evidence c
     ])
       await assert.rejects(service().propose({ ...input, content }));
     assert.equal(writes.length, 0);
+  });
+
+  await t.test(
+    "private discovery requires a live draft grant, connector and verified research without writing",
+    async () => {
+      const input = await request(),
+        before = modelCalls;
+      const { source, expiresAt } = input;
+      const result = await service().discover(source, expiresAt);
+      assert.equal(result.status, "success");
+      assert.deepEqual(result.next_actions, ["request_approval"]);
+      assert.deepEqual(result.artifacts.actions, ["outlook_draft"]);
+      assert.deepEqual(result.artifacts.tools, []);
+      assert.doesNotMatch(
+        JSON.stringify(result),
+        /example.org|approved-users|approval-1|owner|draft subject/,
+      );
+      phaseDenied = "discover";
+      assert.equal((await service().discover(source, expiresAt)).status, "warning");
+      phaseDenied = "";
+      assert.equal(
+        (await service({ ...identity, actor: "other" }).discover(source, expiresAt)).status,
+        "warning",
+      );
+      assert.equal((await service().discover({ ...source, planRevision: 2 }, expiresAt)).status, "warning");
+      assert.equal((await service().discover(source, new Date(0))).status, "warning");
+      assert.equal(
+        (
+          await build()
+            .drafts(memory(), { ...options(), outlook: undefined })
+            .discover(source, expiresAt)
+        ).status,
+        "warning",
+      );
+      assert.equal(modelCalls, before);
+      assert.equal((await db.query("SELECT 1 FROM assignment_drafts")).rows.length, 0);
+      assert.deepEqual([writes.length, reads.length], [0, 0]);
+      phaseDenied = "preview";
+      await assert.rejects(service().propose(input));
+      phaseDenied = "";
+    },
+  );
+
+  await t.test("draft discovery involving group research requires every reader", async () => {
+    const { source, expiresAt } = await request(true);
+    assert.equal((await service().discover(source, expiresAt)).status, "success");
+    blockedReader = "peer";
+    const report = await service().discover(source, expiresAt);
+    blockedReader = "";
+    assert.equal(report.status, "warning");
+    assert.deepEqual(report.artifacts.actions, []);
+    assert.deepEqual([writes.length, reads.length], [0, 0]);
   });
 
   await t.test(

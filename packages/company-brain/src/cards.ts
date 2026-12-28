@@ -334,7 +334,15 @@ export function collaborationCards(
               `Evidence verified for ${count} of ${total} questions`,
               `تحققنا من الأدلة (${count} من ${total})`,
             )
-          : local("Updated instructions are waiting for a new plan", "التعليمات المحدّثة بانتظار خطة جديدة"),
+          : report.limit === "capabilities"
+            ? local(
+                "I can’t check the sources for this assignment yet.",
+                "لا أستطيع التحقق من مصادر هذه المهمة حاليًا.",
+              )
+            : local(
+                "Updated instructions are waiting for a new plan",
+                "التعليمات المحدّثة بانتظار خطة جديدة",
+              ),
         true,
       ),
     ];
@@ -362,9 +370,14 @@ export function collaborationCards(
     if (report.limit)
       body.push(
         line(
-          report.limit === "budget"
-            ? labels.budget
-            : local("Replanning limit reached", "تم بلوغ حد إعادة التخطيط"),
+          report.limit === "capabilities"
+            ? local(
+                "Check access or ask an authorised colleague for help.",
+                "تحقق من صلاحيات الوصول أو اطلب المساعدة من زميل مخوّل.",
+              )
+            : report.limit === "budget"
+              ? labels.budget
+              : local("Replanning limit reached", "تم بلوغ حد إعادة التخطيط"),
         ),
       );
     for (const [i, step] of report.steps.entries()) {

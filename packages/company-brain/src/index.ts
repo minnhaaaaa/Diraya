@@ -40,6 +40,8 @@ import { permittedText as screen, sourceReader, type ContentPolicy, type ReadVie
 import { comparePlan, type AuthorityLookup } from "./conflicts.ts";
 import { linkPeople, type Directory } from "./directory.ts";
 import { orchestrator } from "./orchestration.ts";
+import { capabilityDiscovery } from "./capabilities.ts";
+export type { CapabilityReport } from "./capabilities.ts";
 import { backgroundService, type BackgroundOptions } from "./background.ts";
 export type { BackgroundEvent, BackgroundOptions, BackgroundTarget } from "./background.ts";
 import { draftService, type DraftOptions } from "./drafts.ts";
@@ -365,7 +367,9 @@ export function companyBrain({
     const direct: Hit[] = [];
     for (const p of initial) {
       if (!(await view.permitted(p))) return withhold("unavailable");
-      if (await view.active(p)) direct.push(p);
+      const active = await view.active(p);
+      if (saved?.preferred.includes(key(p)) && !view.governs(p)) return withhold("evidence_changed");
+      if (active) direct.push(p);
     }
     if (!direct.length) return withhold("no_permitted_evidence");
     if (recordIds.some((id) => !direct.some((p) => p.recordIds.includes(id))))
@@ -479,7 +483,7 @@ export function companyBrain({
     const links = await currentLinks();
     if (!links) return withhold("evidence_changed");
     if (saved) {
-      saved.preferred.push(...preferred.map(key));
+      for (const id of preferred.map(key)) if (!saved.preferred.includes(id)) saved.preferred.push(id);
       saved.evidence.push(...new Set(cited.map(({ passage }) => key(passage))));
       for (const id of saved.evidence) {
         const origin = origins.get(id);
@@ -586,7 +590,7 @@ export function companyBrain({
   }
 
   const sources = JSON.stringify([space, linkedLibraries.map((link) => link.drive), !!graph, compare]);
-  const execute = orchestrator(
+  const { execute, discover: inspectTurn } = orchestrator(
     db,
     scope,
     { answer, reopen },
@@ -595,9 +599,10 @@ export function companyBrain({
     (text) => permittedText(text, "question"),
     guard,
     sources,
+    capabilityDiscovery(db, open, models, !!graph && !!conflictResolution?.authority),
   );
   const collaborate = (options: CollaborationOptions) =>
-    collaboration(db, scope.tenant, { answer, reopen, orchestrate: execute }, options);
+    collaboration(db, scope.tenant, { answer, reopen, orchestrate: execute, discover: inspectTurn }, options);
   const background = (options: BackgroundOptions) =>
     backgroundService(
       {
@@ -615,6 +620,9 @@ export function companyBrain({
     );
   const drafts = (memory: AssignmentMemory, options: DraftOptions) =>
     draftService({ db, scope, sources, orchestration, reopen, collaborate }, memory, options);
+  async function discover(memory: AssignmentMemory, ref: AssignmentRef) {
+    return inspectTurn(await memory.orchestration(scope, ref));
+  }
   async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef) {
     const id = ref.id;
     return execute(await memory.orchestration(scope, ref), async () =>
@@ -633,6 +641,7 @@ export function companyBrain({
     collaborate,
     background,
     drafts,
+    discover,
     orchestrate,
   };
 }

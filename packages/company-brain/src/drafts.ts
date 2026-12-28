@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { unavailable as noCapability, type CapabilityReport } from "./capabilities.ts";
 import type { AssignmentMemory, PrivateChat } from "./assignments.ts";
 import type { CollaborationOptions, Reader, collaboration } from "./collaboration.ts";
 import { evidenceDrives, sourceLock, type Database, type SQL } from "./db.ts";
@@ -27,7 +28,7 @@ export type OutlookDraftConnector = {
 };
 type Source = RunReport["reference"] & { planRevision: number; item?: string };
 type Grant = Readonly<{ revision: string; resource: string; mailbox: string }>;
-type Phase = "preview" | "approve" | "reject" | "create" | "verify";
+type Phase = "discover" | "preview" | "approve" | "reject" | "create" | "verify";
 export type DraftOptions = {
   group?: CollaborationOptions;
   outlook?: OutlookDraftConnector;
@@ -217,7 +218,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
   async function guarded<T>(
     phase: Exclude<Phase, "verify">,
     ref: Source,
-    content: DraftContent,
+    content: DraftContent | null,
     expiresAt: Date,
     row: Row | undefined,
     commit: (tx: SQL, auth: Grant, evidence: string, source: string) => Promise<T>,
@@ -226,6 +227,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
       outlook && typeof outlook.create === "function" && typeof outlook.readByOperation === "function",
     );
     requireDraft(expiresAt instanceof Date && Number.isFinite(expiresAt.getTime()));
+    requireDraft((phase === "discover") === (content === null));
     if (row) requireDraft(digest(content) === row.fingerprint);
     if (phase === "create") {
       await grant("verify", ref, null, expiresAt, row);
@@ -234,8 +236,9 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     }
     const proof = await research(ref);
     if (row) requireDraft(row.evidence_digest === proof.fingerprint);
-    for (const field of [content.subject, content.body, ...content.to])
-      requireDraft(await proof.personal.allowed(field));
+    if (content)
+      for (const field of [content.subject, content.body, ...content.to])
+        requireDraft(await proof.personal.allowed(field));
     if (phase === "create") {
       await grant("verify", ref, null, expiresAt, row);
       await grant("approve", ref, content, expiresAt, row);
@@ -250,6 +253,34 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
       );
       return commit(tx, auth, proof.fingerprint, selected.revision);
     });
+  }
+
+  // A private preflight never supplies draft contents, approves an operation
+  // or calls Outlook. All later phases still require their own live grants.
+  async function discover(source: Source, deadline: Date): Promise<CapabilityReport> {
+    const { id, revision, version, item, planRevision } = source;
+    const expiresAt = new Date(deadline);
+    try {
+      return await guarded<CapabilityReport>(
+        "discover",
+        { id, revision, version, item, planRevision },
+        null,
+        expiresAt,
+        undefined,
+        async (tx) => {
+          const live = await tx.query("SELECT 1 WHERE $1::timestamptz>clock_timestamp()", [expiresAt]);
+          requireDraft(live.rows.length);
+          return {
+            status: "success",
+            summary: "An Outlook draft can be proposed for private approval.",
+            next_actions: ["request_approval"],
+            artifacts: { sources: ["outlook"], tools: [], procedures: [], actions: ["outlook_draft"] },
+          };
+        },
+      );
+    } catch {
+      return noCapability();
+    }
   }
 
   async function propose(value: DraftProposal): Promise<DraftPreview> {
@@ -535,7 +566,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
   async function reconcile(operation: string) {
     return inspect(await load(operation));
   }
-  return { propose, preview, submit, execute, reconcile };
+  return { discover, propose, preview, submit, execute, reconcile };
 }
 
 export type DraftResult = Awaited<ReturnType<ReturnType<typeof draftService>["execute"]>>;
