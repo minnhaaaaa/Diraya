@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS assignment_revisions (
 -- Withdrawing a library stops its dependent question even if a later admin
 -- reconnects the same drive. A fresh question requires a new instruction.
 ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS source_withdrawn boolean NOT NULL DEFAULT false;
+-- A pending opening has a private delivery receipt, never an executable
+-- revision. Only validated role labels travel with the accepted brief.
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS intake jsonb;
+ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS interpretation jsonb;
 -- Map a cited chunk key to the authorised chunk that led to it. Store no
 -- record identifiers, document metadata or excerpts in assignment history.
 ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS evidence_origins jsonb NOT NULL DEFAULT '{}';
@@ -171,6 +175,9 @@ CREATE TABLE IF NOT EXISTS assignment_runs (
 
 -- Existing runs remain usable under their original, single-version policy.
 -- Only compatible adaptive runs can share a request allowance and evidence.
+-- Keep an expiring proposal reservation separate from approval and dispatch.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS draft_token uuid;
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS draft_until timestamptz;
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS continuity text;
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS basis text;
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS plan_changes jsonb NOT NULL DEFAULT '[]'
@@ -212,7 +219,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS assignment_watch_target
   ON assignment_watches(tenant,assignment,(group_version>0),subject);
 CREATE INDEX IF NOT EXISTS assignment_watch_due ON assignment_watches(tenant,drive,available_at);
 
--- Only the original personal chat can review an Outlook draft. Its text
+-- The original personal chat reviews a specific Outlook action. Its text
 -- is separate from research, shared findings and the company index.
 CREATE TABLE IF NOT EXISTS assignment_drafts (
   tenant text NOT NULL,
@@ -249,6 +256,11 @@ CREATE TABLE IF NOT EXISTS assignment_drafts (
   CHECK ((content IS NOT NULL) = (state IN ('pending','approved'))),
   CHECK (state <> 'verified' OR (message_id IS NOT NULL AND message_version IS NOT NULL AND checked_at IS NOT NULL))
 );
+-- Existing approvals are always draft-only. Keep the action immutable across retries.
+ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_action text NOT NULL
+  DEFAULT 'outlook_draft' CHECK (mail_action IN ('outlook_draft','outlook_send'));
+-- Keep only the delivery kind, file count and receipt digest after dispatch.
+ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_receipt jsonb;
 -- One outstanding proposal or committed attempt per logical request.
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_draft_intent
   ON assignment_drafts(tenant,assignment,intent) WHERE state NOT IN ('rejected','superseded');

@@ -1,8 +1,9 @@
+import { isMessage, type MessageReader, type MessageSource } from "./messages.ts";
 import type { Passage } from "./collaboration.ts";
 import { key, loadPassages, type Candidate, type Database, type Hit } from "./db.ts";
 import { containsLabel } from "./graph.ts";
 import type { Citation } from "./index.ts";
-import type { Capability, Limits } from "./planning.ts";
+import type { Capability, Limits, MailAction } from "./planning.ts";
 import { readableText } from "./ranking.ts";
 import type { ReadView, sourceReader } from "./reading.ts";
 import { stopped, type Turn } from "./runs.ts";
@@ -15,10 +16,10 @@ export type CapabilityReport = {
   summary: string;
   next_actions: ("plan" | "request_approval" | "check_access")[];
   artifacts: {
-    sources: ("sharepoint" | "outlook")[];
+    sources: ("sharepoint" | MessageSource)[];
     tools: Capability[];
     procedures: Citation[];
-    actions: "outlook_draft"[];
+    actions: MailAction[];
   };
 };
 export type Discover = (turn: Turn) => Promise<CapabilityReport>;
@@ -88,13 +89,33 @@ export function capabilityDiscovery(
   open: ReturnType<typeof sourceReader>,
   models: Models,
   canCheckProcedures: boolean,
+  messages?: MessageReader,
 ) {
   return async (turn: Turn, policy: Limits) => {
     const { request, brief } = turn;
     const tools: Capability[] = [];
     const view = await open(request, brief.objective, turn.check);
+    const stamps = new Map<MessageSource, string>();
+    const ready = [models.plan, models.generate, models.verify].every((f) => typeof f === "function");
+    // Personal messages are available only on explicit foreground requests.
+    if (messages && ready && !turn.group && !turn.background && turn.groupVersion === "0") {
+      for (const source of policy.tools.filter(isMessage)) {
+        const stamp = await messages.available(source, request, turn.check);
+        if (stamp) stamps.set(source, stamp);
+      }
+    }
     async function checkSource() {
-      if (!view || !(await view.connected("generate"))) throw new Error(stopped);
+      if (view && !(await view.connected("generate"))) throw new Error(stopped);
+      if (!view && !stamps.size) throw new Error(stopped);
+    }
+    async function searchMessages(source: MessageSource, query: string) {
+      const stamp = stamps.get(source);
+      if (!messages || !stamp) throw new Error(stopped);
+      const pages = await messages.search(source, request, turn.check, query, stamp);
+      for (const page of pages.values())
+        for (const value of [page.title, page.url, page.quote])
+          if ((await turn.allowed(value)) !== true) throw new Error(stopped);
+      return pages;
     }
     let matches: Hit[] = [];
     async function procedures() {
@@ -121,7 +142,7 @@ export function capabilityDiscovery(
       }
       return pages;
     }
-    if (view && [models.plan, models.generate, models.verify].every((f) => typeof f === "function")) {
+    if (view && ready) {
       await checkSource();
       if (policy.tools.includes("search") && typeof models.embed === "function") tools.push("search");
       if (policy.tools.includes("procedure") && canCheckProcedures) {
@@ -130,26 +151,32 @@ export function capabilityDiscovery(
         matches = await procedurePages(db, view, turn).catch(() => []);
         if ((await procedures()).size) tools.push("procedure");
       }
-      // A review needs at least one earlier operation that can supply pages.
-      if (tools.length && policy.maxSteps > 1 && policy.tools.includes("review")) tools.push("review");
     }
+    tools.push(...stamps.keys());
+    if (tools.length && policy.maxSteps > 1 && policy.tools.includes("review")) tools.push("review");
     async function report(): Promise<CapabilityReport> {
       if (!tools.length) return unavailable();
       const pages = tools.includes("procedure") ? await procedures() : new Map<string, Passage>();
-      if (!pages.size && !tools.includes("search")) return unavailable();
+      const personal: MessageSource[] = [];
+      for (const [source, stamp] of stamps)
+        if ((await messages!.available(source, request, turn.check)) === stamp) personal.push(source);
+      const documents = !!pages.size || tools.includes("search");
+      if (!documents && !personal.length) return unavailable();
       await checkSource();
       return {
         status: "success",
         summary: "Evidence tools are available for this assignment.",
         next_actions: ["plan"],
         artifacts: {
-          sources: ["sharepoint"],
-          tools: tools.filter((tool) => tool !== "procedure" || pages.size > 0),
+          sources: documents ? ["sharepoint", ...personal] : personal,
+          tools: tools.filter((tool) =>
+            isMessage(tool) ? personal.includes(tool) : tool !== "procedure" || pages.size > 0,
+          ),
           procedures: [...pages.values()].map(({ quote: _, ...page }) => page),
           actions: [],
         },
       };
     }
-    return { tools, procedures, checkSource, report };
+    return { tools, procedures, checkSource, searchMessages, report };
   };
 }

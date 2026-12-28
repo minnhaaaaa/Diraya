@@ -15,12 +15,16 @@ import {
 import {
   collaboration,
   type CollaborationOptions,
+  type Reader,
   type AnswerReceipt,
   type EvidenceKeys,
 } from "./collaboration.ts";
 export type { CollaborationOptions, SharedChange, SharedRef, Roster } from "./collaboration.ts";
 export { teamsRoster } from "./teams.ts";
 export { collaborationCards, submitCollaboration } from "./cards.ts";
+import { personalMessages, isMessageKey, type MicrosoftMessages, type MessageSource } from "./messages.ts";
+export type { MicrosoftMessages, MessageSource } from "./messages.ts";
+export { outlookDraftConnector, outlookSendConnector } from "./microsoft.ts";
 import type { AssignmentMemory, AssignmentRef } from "./assignments.ts";
 import type { Candidate, Database, FileRow, Hit } from "./db.ts";
 import {
@@ -39,15 +43,25 @@ import type { Library, Link, Models, Policy, Request } from "./types.ts";
 import { permittedText as screen, sourceReader, type ContentPolicy, type ReadView } from "./reading.ts";
 import { comparePlan, type AuthorityLookup } from "./conflicts.ts";
 import { linkPeople, type Directory } from "./directory.ts";
-import { orchestrator } from "./orchestration.ts";
+import { executionLimits, orchestrator } from "./orchestration.ts";
+import type { Opening } from "./intake.ts";
+export type { DraftPlanner } from "./draft-planning.ts";
+export type { Opening, Interpreter, Interpretation, IntakeResult } from "./intake.ts";
 import { capabilityDiscovery } from "./capabilities.ts";
 export type { CapabilityReport } from "./capabilities.ts";
 import { backgroundService, type BackgroundOptions } from "./background.ts";
 export type { BackgroundEvent, BackgroundOptions, BackgroundTarget } from "./background.ts";
-import { draftService, type DraftOptions } from "./drafts.ts";
+import { draftService, type DraftOptions, type SendOptions, type MailOptions } from "./drafts.ts";
 export type * from "./drafts.ts";
+export type { MailSelection, MailFile, MailDetails } from "./mail.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
-export type { OrchestrationPolicy, Planner, Limits as OrchestrationLimits, Capability } from "./planning.ts";
+export type {
+  MailAction,
+  OrchestrationPolicy,
+  Planner,
+  Limits as OrchestrationLimits,
+  Capability,
+} from "./planning.ts";
 export type { HumanInput, InputResult } from "./clarifications.ts";
 export type { RunReport } from "./orchestration.ts";
 export type { ObjectiveVerifier, ObjectiveReport } from "./completion.ts";
@@ -85,6 +99,7 @@ export type Abstention =
 
 type Configuration = {
   orchestration?: OrchestrationPolicy;
+  microsoftMessages?: MicrosoftMessages;
   // Server-only counters. Never disclose a reason, question or source to the caller.
   onAbstention?: (reason: Abstention) => void;
   // The host must approve the cost of an additional call per stage. Both default to off.
@@ -106,7 +121,7 @@ type Configuration = {
 };
 
 type Page = Link & { page: number; version: string; partial: boolean };
-export type Citation = Page & { via?: { recordId: string; source: Page } };
+export type Citation = Page & { source?: MessageSource; via?: { recordId: string; source: Page } };
 
 function citation(hit: Hit, links: Map<string, Link>, origin?: Hit): Citation {
   const page = (p: Hit) => ({
@@ -140,6 +155,7 @@ const relatedLimit = 2;
 // Construct server-side from one organisation's approved library and model configuration.
 export function companyBrain({
   orchestration,
+  microsoftMessages,
   db,
   library,
   models,
@@ -171,6 +187,10 @@ export function companyBrain({
   if (knowledgeGraph === true && !graph) throw new Error("Relationship model unavailable");
 
   const permittedText = (text: string, kind: "page" | "question") => screen(allowText, scope, text, kind);
+
+  const messages = microsoftMessages
+    ? personalMessages(db, scope.tenant, microsoftMessages, (value) => permittedText(value, "page"))
+    : undefined;
 
   async function guard(action: Parameters<Policy>[1], request?: Request) {
     if ((await authorize(scope, action, request)) !== true) throw new Error("Access denied");
@@ -328,6 +348,8 @@ export function companyBrain({
     }
     if (typeof question !== "string" || !question.trim() || question.length > 2000)
       throw new Error("Invalid question context");
+    if (saved?.focus && [...saved.focus.keys()].some(isMessageKey))
+      return answerMessages(request, question, saved);
     const view = await open(request, question, saved?.check);
     if (!view && saved) throw new Error("Source disconnected");
     if (!view || !(await permittedText(question, "question"))) return withhold("unavailable");
@@ -582,7 +604,29 @@ export function companyBrain({
     return pages.map(({ quote: _, ...citation }) => citation);
   }
 
-  async function reopen(
+  const reopen: Reader["reopen"] = async (request, question, proof, check) => {
+    const privateKeys = proof.evidence.filter(isMessageKey);
+    if (!privateKeys.length) return reopenDocuments(request, question, proof, check);
+    if (!messages || !orchestration || !(await permittedText(question, "question"))) return [];
+    async function allowed() {
+      await check();
+      await guard("read", request);
+    }
+    await allowed();
+    const policy = executionLimits(await orchestration(Object.freeze({ ...scope }), request), request);
+    const items = await messages.reopen(request, privateKeys, allowed, policy.tools).catch(() => null);
+    if (!items) return [];
+    const evidence = proof.evidence.filter((k) => !isMessageKey(k));
+    if (evidence.length) {
+      const pages = await reopenDocuments(request, question, { ...proof, evidence }, check);
+      if (pages.length !== evidence.length) return [];
+      pages.forEach((page, i) => items.set(evidence[i]!, page));
+    }
+    await allowed();
+    return proof.evidence.map((k) => items.get(k)!);
+  };
+
+  async function reopenDocuments(
     request: Request,
     question: string,
     { evidence: cited, origins, preferred }: EvidenceKeys,
@@ -609,6 +653,66 @@ export function companyBrain({
     }));
   }
 
+  // Private mail and chats stay out of the document index. A review can
+  // combine them with authorised pages, always reopening the original records.
+  async function answerMessages(request: Request, question: string, saved: AnswerReceipt): Promise<Answer> {
+    const focus = saved.focus!;
+    const keys = [...focus.keys()];
+    const proof = { evidence: keys, origins: {}, preferred: [] };
+    async function currentPages() {
+      const pages = await reopen(request, question, proof, saved.check);
+      if (pages.length !== keys.length || pages.some((p, i) => p.quote !== focus.get(keys[i]!)?.quote)) {
+        saved.evidenceChanged = true;
+        return;
+      }
+      return pages;
+    }
+    if (!(await permittedText(question, "question"))) return insufficient;
+    const pages = await currentPages();
+    if (!pages) return insufficient;
+    await saved.checkAudience!();
+    const claims = await models.generate(
+      readableText(question),
+      pages.map((p, i) => ({ id: i + 1, text: p.quote })),
+      () => {
+        saved.needsEvidence = true;
+      },
+    );
+    if (!Array.isArray(claims) || !claims.length || claims.length > 8) return insufficient;
+    for (const claim of claims) {
+      if (
+        !claim ||
+        !Number.isSafeInteger(claim.evidence) ||
+        typeof claim.quote !== "string" ||
+        !claim.quote.trim() ||
+        typeof claim.statement !== "string" ||
+        !claim.statement.trim() ||
+        !pages[claim.evidence - 1]?.quote.includes(claim.quote) ||
+        answerProblem(question, claim.statement, claim.quote) ||
+        !(await permittedText(claim.statement, "question"))
+      )
+        return insufficient;
+    }
+    if (!(await currentPages())) return insufficient;
+    await saved.checkAudience!();
+    const checks = await models.verify(
+      question,
+      claims.map(({ statement, quote }) => ({ statement, quote })),
+    );
+    if (!Array.isArray(checks) || checks.length !== claims.length || !checks.every((x) => x === true))
+      return insufficient;
+    const confirmed = await currentPages();
+    if (!confirmed) return insufficient;
+    saved.evidence.push(...new Set(claims.map((c) => keys[c.evidence - 1]!)));
+    return {
+      status: "answered",
+      claims: claims.map((c) => ({
+        statement: c.statement,
+        citation: { ...confirmed[c.evidence - 1]!, quote: c.quote },
+      })),
+    };
+  }
+
   const sources = JSON.stringify([space, linkedLibraries.map((link) => link.drive), !!graph, compare]);
   const {
     execute,
@@ -629,7 +733,7 @@ export function companyBrain({
     (text) => permittedText(text, "question"),
     guard,
     sources,
-    capabilityDiscovery(db, open, models, !!graph && !!conflictResolution?.authority),
+    capabilityDiscovery(db, open, models, !!graph && !!conflictResolution?.authority, messages),
   );
   const collaborate = (options: CollaborationOptions) =>
     collaboration(
@@ -660,8 +764,24 @@ export function companyBrain({
       },
       options,
     );
-  const drafts = (memory: AssignmentMemory, options: DraftOptions) =>
-    draftService({ db, scope, sources, orchestration, reopen, collaborate }, memory, options);
+  const mail = (memory: AssignmentMemory, options: MailOptions) =>
+    draftService(
+      {
+        db,
+        scope,
+        sources,
+        orchestration,
+        reopen,
+        collaborate,
+        orchestrate,
+        planDraft: models.planDraft,
+        mailSources: { messages, libraries: [library, ...linkedLibraries], authorize },
+        generate: (request) => guard("generate", request),
+        permit: (text, kind = "question") => permittedText(text, kind),
+      },
+      memory,
+      options,
+    );
   async function discover(memory: AssignmentMemory, ref: AssignmentRef) {
     return inspectTurn(await memory.orchestration(scope, ref));
   }
@@ -673,6 +793,22 @@ export function companyBrain({
   }
   async function activeSpecialists(memory: AssignmentMemory, ref: AssignmentRef) {
     return activeForTurn(await memory.orchestration(scope, ref));
+  }
+  // Called only for a verified personal opening. Replies and card submissions
+  // carry references and must continue through their existing handlers.
+  async function intake(memory: AssignmentMemory, opening: Opening) {
+    if (!orchestration || !models.interpret) throw new Error("Assignment intake unavailable");
+    const source = Object.freeze({ ...scope });
+    return memory.intake(source, opening, {
+      interpret: models.interpret,
+      allow: (text) => permittedText(text, "question"),
+      approve: async (request) => {
+        const approved = executionLimits(await orchestration(source, request), request, true);
+        await guard("read", request);
+        await guard("generate", request);
+        return approved;
+      },
+    });
   }
   async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef) {
     const id = ref.id;
@@ -691,11 +827,15 @@ export function companyBrain({
     relationships,
     collaborate,
     background,
-    drafts,
+    drafts: (memory: AssignmentMemory, options: DraftOptions) =>
+      mail(memory, { ...options, action: "outlook_draft" }),
+    outbox: (memory: AssignmentMemory, options: SendOptions) =>
+      mail(memory, { ...options, action: "outlook_send" }),
     discover,
     activeSpecialists,
     pendingInput,
     submitInput,
+    intake,
     orchestrate,
   };
 }

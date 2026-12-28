@@ -91,7 +91,7 @@ export default async function SourcePage() {
 - A narrower scope or disconnect first returns an impact review. The same administrator must confirm it within ten minutes. Changed scope, affected counts or permissions require a fresh review. A full disconnect remains possible if the provider is unavailable. The transaction removes affected SharePoint indexes and cursors, clears evidence references and cancels dependent questions. Original files and private assignment briefs survive. An old question stays withdrawn after reconnection.
 - `reconcile({ tenant, source, revision })` notifies the host **after** commit. At startup, on notification and after missed notifications, load `selectedResources(db, tenant, source)` and reconcile workers with the latest selection. Abort removed workers and start one `runWorker` per approved library. An interrupted notification leaves the saved selection intact. Monitor and retry reconciliation in the host.
 - The selection limits what a connector can use. Always verify live grants, eligibility, individual reader access and the delivery audience independently. Enforce revocation in the host immediately, even if a worker is offline. Apply the organisation’s retention rules to audit records, expired reviews and backups.
-- SharePoint displays progress, extraction gaps, failed scans and the oldest successful scan across selected libraries in UTC. A scan timestamp describes discovery. Some PDFs may still be pending. [Entra directory links](#directory-links) require a separately approved scope. Teams, Gmail, Slack and Outlook mail retrieval have selection controls only. [Outlook draft approval](#outlook-draft-approval) has a separate connector contract. Keep them unavailable until the host supplies approved connectors. Never use this configuration to copy personal mail or chat into the shared index.
+- SharePoint displays progress, extraction gaps, failed scans and the oldest successful scan across selected libraries in UTC. A scan timestamp describes discovery. Some PDFs may still be pending. [Entra directory links](#directory-links) require a separately approved scope. [Private Microsoft 365 search](#private-microsoft-365-search) and [draft approval](#outlook-draft-approval) require independent grants. Gmail and Slack have selection controls only. Never use this configuration to copy personal mail or chat into the shared index.
 
 ## Private assignment memory
 
@@ -131,6 +131,40 @@ if (current.checkedAt) {
 - Only the saved question and freshly authorised passages enter the answer flow. Keep the objective, constraints and private history separate from the shared index. The host supplies a self-contained follow-up question. The package does not automatically send chat history to a model.
 - `checkedAt` records a finished answer attempt, including abstention. A conflict leaves the question pending. A finished attempt never proves delivery or assignment completion. The database keeps opaque passage keys, the governing references and the IDs of the libraries they depend on. Reopening them rechecks delegated access, revision and content policy without model calls. A missing or revoked source yields no citation. A fresh answer requires a new authorised question. Keep `begin` and `references` internal to the server.
 - Set `expiresAt` from the organisation's retention policy. Pass `null` only when the policy allows retention without a fixed deadline. Expiry blocks reads. An authorised `remove(current)` deletes the assignment and its revisions, including after expiry. Scheduled deletion, backups and offboarding remain deployment responsibilities.
+
+## Natural language assignment intake
+
+Use [intake](src/intake.ts) for a new request in the employee’s verified personal chat. Route replies, card submissions and group messages through their existing handlers. The host resolves the activity ID, permitted purpose, retention deadline, identity and provider. Keep the [structured start](#private-assignment-memory) for a brief the host already has.
+
+Apply [assignments.sql](assignments.sql) before starting the updated server. Set `allowIntake: true` in the organisation’s [orchestration policy](#dynamic-agent-orchestration) and advance its revision. The configured model needs `interpret` for intake and `plan` for execution. OpenAI, Gemini and Claude support both. The private policy must allow `start`, `read`, `orchestrate` and `answer`. The Company Brain checks `read` and `generate` against the reserved assignment ID, revision 1 and the employee alone. During intake the owner row exists before the first instruction does.
+
+```ts
+// Build memory and brain on the server for this authorised personal chat.
+const opening = await brain.intake(memory, {
+  activity: openingActivityId,
+  message: employeeText,
+  purpose: authorisedPurpose,
+  expiresAt,
+});
+
+if (opening.status === "ready" && !opening.replayed) {
+  const task = opening.assignment;
+  const summary = cards.privateBrief(task);
+  const report = await brain.orchestrate(memory, task);
+  const response = report.humanInput
+    ? cards.clarification(report.humanInput)
+    : cards.evidence(report);
+  // Recheck the current revision, permissions and private destination before delivery.
+}
+```
+
+- **What enters the model.** One screened message of up to 2,000 UTF-16 code units. The server checks both original and readable forms. Only the readable text goes to the interpreter. It receives no other chat turns, source passages, actor IDs or host purpose.
+- **What is saved.** The interpreter labels a question, investigation, deliverable, external action or unresolved request. The server matches every part in order against the employee’s words, allowing whitespace between parts. It rejects missing words, paraphrases and unknown fields. The private brief separates the objective, context, sources, audience, deadlines, other constraints, work reserved for the employee and explicit completion checks. Without a separate check, the objective itself defines success and enters verification once. Review the optional `cards.privateBrief(task)` only in the original chat. A full revision replaces the labels.
+- **What can happen next.** A requested source or audience grants no permissions. A deadline stays in the employee’s words. Intake never schedules work, invites people, writes to a destination or updates company knowledge. An unresolved request can only produce a [clarification](#human-clarification-and-escalation) with a configured responder and replan allowance. Otherwise research stays blocked. If objective verification is enabled, an external action still requires destination evidence.
+- **Redelivery and recovery.** `ignored` means conversational text with no runnable assignment. `in_progress` means another worker holds the opening. A ready replay returns the current private revision with `replayed: true`. Reconcile the existing run and Teams delivery before resuming unfinished work. Never send a second reply solely because Teams redelivered an event. Reusing the activity with different text, purpose or library fails.
+- **Storage and cost.** A five-minute lease and a fingerprint bind the opening to its chat. Failed and interrupted attempts consume the same `maxModelCalls` allowance as the first private plan. The host can retry the same message after a failure or an expired lease. Failed and ignored messages leave only an owner row with delivery metadata and no executable instruction. Include those rows in retention cleanup.
+
+See the [intake tests](test/intake.test.ts) and [live walkthrough](../../TEAM.md#natural-language-assignment-intake).
 
 ## Multiplayer collaboration
 
@@ -196,11 +230,11 @@ The [card actions](https://learn.microsoft.com/en-us/microsoftteams/platform/tas
 
 ## Dynamic agent orchestration
 
-The [planner](src/planning.ts) can propose a search, an approved procedure lookup, independent questions or a review of earlier results. The [runner](src/orchestration.ts) can read evidence only. A request to send mail, change a record or use another unavailable operation leaves that step and its dependents blocked. Independent searches can still return useful evidence.
+The [planner](src/planning.ts) can propose a SharePoint, Outlook or Teams search, an approved procedure lookup, independent questions or a review of earlier results. The [runner](src/orchestration.ts) can read evidence only. A request to send mail, change a record or use another unavailable operation leaves that step and its dependents blocked. Independent searches can still return useful evidence.
 
 Apply [schema.sql](schema.sql) then [assignments.sql](assignments.sql) on the same database, including upgrades. Supply the organisation’s approved model with `plan` and a server-side `orchestration(scope, request)` callback. Omit either to leave orchestration disabled. The Gemini, OpenAI and Claude adapters support planning. Claude still requires a separately approved embedder.
 
-The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search`, `procedure` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. An empty list disables all research tools. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including planning, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
+The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search`, `outlook`, `teams`, `procedure` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. An empty list disables all research tools. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including interpretation, evidence planning, draft composition, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
 
 ```ts
 const brain = companyBrain({ ...approvedConfiguration, orchestration: currentLimits });
@@ -212,7 +246,7 @@ const report = await brain.orchestrate(memory, task);
 const personalAttachment = cards.evidence(report);
 ```
 
-The private planner receives the screened objective, constraints and completion check. Use [askAssignment](#private-assignment-memory) for a saved single question. The private policy must authorise `read`, `answer` and `orchestrate`.
+The private planner receives the screened objective, constraints, any explicit completion check and the private interpretation labels when available. Use [askAssignment](#private-assignment-memory) for a saved single question. The private policy must authorise `read`, `answer` and `orchestrate`.
 
 ```ts
 // In a separate authenticated group activity, build the session for that group.
@@ -242,7 +276,8 @@ Each observation contains `status` (`success` or `warning`), `summary`, `next_ac
 
 - **Search** requires a connected SharePoint library, the approved planner, generation, verification and query embedding. A search can still find no readable evidence.
 - **Procedure lookup** requires `procedure` in policy, the [knowledge graph](#knowledge-graph) and [live authority checks](#linked-sources-and-conflicts). Enable `knowledgeGraph: true` and run the approved extraction and verification worker first. Discovery matches a record code in the objective to either end of a procedure relationship, including codes with Arabic digits. Without a code it looks for a complete entity label in the objective. It checks up to 60 candidate passages and selects up to six that every reader can access and that `conflictResolution.authority` marks `authoritative`. The observation returns citations. The worker reads only the selected passages and rechecks authority for the actual question. A document cannot authorise an action.
-- **Review** requires a search or procedure lookup and room for at least two steps. Reviews depend on earlier verified pages.
+- **Private message search** requires the [Microsoft 365 reader](#private-microsoft-365-search) and a current delegated grant for that source. It can operate before a SharePoint index exists.
+- **Review** requires a document search, private message search or procedure lookup and room for at least two steps. Reviews depend on earlier verified evidence.
 
 With no eligible research tools, a new run returns `blocked` with `limit: "capabilities"` before calling the model. An invalid identity, audience or denied policy can reject the request. If a procedure becomes unavailable, dependent reviews wait while independently authorised searches can finish. Replaying a run checks its evidence again. Discovery uses the existing tables and makes no model calls. Graph indexing and execution have their own model costs.
 
@@ -253,9 +288,36 @@ const source = { ...report.reference, planRevision: report.planRevision };
 const options = await drafts.discover(source, approvalDeadline);
 ```
 
-For a shared work item also pass its `item` ID in `source`. The check requires an enabled Outlook resource, a connector with `create` and `readByOperation`, current evidence, a future deadline and a delegated grant for the `discover` phase with null content. It makes no Outlook call. A returned `outlook_draft` action can lead to a private preview. The planner cannot select it. Preview, approval and execution still require separate checks.
+For a shared work item also pass its `item` ID in `source`. The check requires an enabled Outlook resource, a connector with `create` and `readByOperation`, current evidence, a future deadline and a delegated grant for the `discover` phase with null content. It cannot create a draft. Rechecking mail evidence can require Outlook reads. A returned `outlook_draft` action can lead to a private preview. The [private action planner](#plan-a-draft-from-verified-research) can prepare the proposal. Preview, approval and execution still require separate checks.
 
 See the [discovery tests](test/capabilities.test.ts), [draft tests](test/drafts.test.ts) and [two-person walkthrough](../../TEAM.md#dynamic-capability-discovery).
+
+### Private Microsoft 365 search
+
+The [message reader](src/messages.ts) runs on demand in the original employee’s private assignment. Select Outlook and Teams independently in [source management](#source-management). Add `outlook` or `teams` to that assignment’s allowed tools and advance its policy revision. Offer only sources the employee requested and the organisation permits. For Teams select individual chat IDs. For Outlook select the resource covering the employee’s own mailbox. A shared mailbox, Teams channel, group run or background watch cannot use this path.
+
+```ts
+const brain = companyBrain({
+  ...approvedConfiguration,
+  orchestration: currentLimits,
+  microsoftMessages: {
+    delegated: async (tenant, source, request) =>
+      broker.currentMessageAccess(tenant, source, request),
+  },
+});
+
+const available = await brain.discover(memory, task);
+const report = await brain.orchestrate(memory, task);
+```
+
+The broker is a host dependency. It must verify the delegated token, tenant, employee, assignment, permitted purpose and current consent on each call. Return `null` to deny, or `{ tenant, actor, revision, resources, token }`. Return only admin-selected resource IDs this employee can use. Advance `revision` whenever authority changes. The server compares the grant and selection again on each read. Keep the token out of application logs.
+
+- **Outlook** uses delegated `Mail.Read` for [mailbox search](https://learn.microsoft.com/en-us/graph/search-query-parameter) and [current message text](https://learn.microsoft.com/en-us/graph/api/message-get?view=graph-rest-1.0). Search returns up to six identifiers. Drafts are excluded.
+- **Teams** uses delegated `Chat.Read` for [message search](https://learn.microsoft.com/en-us/graph/search-concept-chat-messages) and [individual chat reads](https://learn.microsoft.com/en-us/graph/api/chatmessage-get?view=graph-rest-1.0). The server filters up to 25 search hits against allowed chat IDs before fetching at most six messages. It discards snippets. When a message link is absent it builds a [Teams link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams) from the checked chat and message IDs.
+
+A message step has a self-contained `question`, no dependencies and a short literal `query` of up to 160 characters. The server rejects arbitrary fields and search operators. A review can combine current messages with SharePoint passages. A stored reference binds the message ID, source revision, grant and content fingerprint. The runner checks the original again before model use, disclosure and draft approval. The private assignment stores questions, search phrases and references. It keeps message text out of the shared index and the saved plan.
+
+These bounded searches cannot prove that a mailbox is empty or that every match was found. The reader uses the first 2,400 UTF-16 code units of screened message text and metadata. Attachments, linked files and shared mailbox access remain outside this reader. See the [operations checks](test/operations.test.ts) and [live walkthrough](../../TEAM.md#microsoft-365-operations-and-destination-checks).
 
 ### Dynamic specialist creation
 
@@ -308,8 +370,9 @@ Apply the updated [assignments.sql](assignments.sql) after [schema.sql](schema.s
 | `"research"` | Whether the cited passages cover the research objective, constraints and completion check. |
 | `"destination"` | Assess research and keep the external outcome open for independent confirmation. |
 | `{ outlookDraftIntent: expectedIntent }` | Use only when the requested outcome is saving that specific approved Outlook draft. Bind the same stable `intent` used for the [draft proposal](#outlook-draft-approval). |
+| `{ outlookSendIntent: expectedIntent }` | Verify one [approved email](#send-an-outlook-email) against the employee’s Sent Items. The send intent must be independent of any saved draft. |
 
-Once all planned steps have verified evidence, the [verifier](src/completion.ts) uses one additional call from `maxModelCalls`. The Gemini, Claude and OpenAI adapters implement `Models.verifyObjective`. A custom adapter must return one ordered check per requirement. The provider gets the requirements and deduplicated cited passages with partial extraction flags. A draft target adds only the operation type. Group reviews use the shared goal or the selected item and decision. The model never receives the private assignment behind that item, draft content or mailbox details from this check.
+Once all planned steps have verified evidence, the [verifier](src/completion.ts) uses one additional call from `maxModelCalls`. The Gemini, Claude and OpenAI adapters implement `Models.verifyObjective`. A custom adapter must return one ordered check per requirement. The provider gets the requirements and deduplicated cited passages with partial extraction flags. An Outlook target adds only the operation type. Group reviews use the shared goal or the selected item and decision. The model never receives the private assignment behind that item, draft content or mailbox details from this check.
 
 | `report.completion.status` | Interpretation |
 |---|---|
@@ -318,7 +381,7 @@ Once all planned steps have verified evidence, the [verifier](src/completion.ts)
 | `destination_required` | The result still needs confirmation at its destination. |
 | `blocked` | Some steps lack evidence, the budget ran out or the verifier could not return a valid result. |
 
-A failed check leaves authorised research visible. Incomplete or blocked research cannot authorise a new draft or advance a background watch. The service reopens the cited pages and checks permissions before reusing a receipt. The model assesses meaning. Server checks enforce the response shape, verbatim excerpts and explicit record references, including Arabic digit variants. These checks cannot guarantee a model has recognised every implicit requirement.
+A failed check leaves authorised research visible. Incomplete or blocked research cannot authorise a new draft or email or advance a background watch. The service reopens the cited pages and checks permissions before reusing a receipt. The model assesses meaning. Server checks enforce the response shape, verbatim excerpts and explicit record references, including Arabic digit variants. These checks cannot guarantee a model has recognised every implicit requirement.
 
 For a bound draft, use the latest private `drafts.execute(operation)` or `drafts.reconcile(operation)` result. Only the matching intent with current evidence and independent Outlook read-back returns `result.completion?.status === "verified"`. The research report stays separate. Confirming a draft never means a message was sent.
 
@@ -412,7 +475,44 @@ See the [offline evidence and live test](../../TEAM.md#background-orchestration)
 
 ## Outlook draft approval
 
-The [draft service](src/drafts.ts) accepts one plain-text Outlook draft proposal for an authorised assignment owner. It uses a verified private or shared research plan. The employee reviews the exact mailbox, recipients, subject, body and expiry in the original personal Teams chat. A group chat never receives the approval card. Creating a draft is the only write exposed. There is no operation to send or update mail.
+The [draft service](src/drafts.ts) accepts one plain-text Outlook draft proposal for an authorised assignment owner. It uses a verified private or shared research plan. The employee reviews the exact mailbox, recipients, subject, body and expiry in the original personal Teams chat. A group chat never receives the approval card. This service only saves drafts. [Sending](#send-an-outlook-email) requires a separate request and approval.
+
+### Plan a draft from verified research
+
+For a private draft request, configure `objectiveVerification: { outlookDraftIntent: stableIntent }` in current policy, enable the selected Outlook resource and apply the updated [assignment schema](assignments.sql). Use the same intent for one logical draft across corrections and retries. The organisation’s model needs `plan`, `verifyObjective` and `planDraft`. The OpenAI, Gemini and Claude adapters implement these methods. Resolve recipients from the authenticated interaction and company policy. Never take a destination from a retrieved message or a model response.
+
+```ts
+const drafts = brain.drafts(memory, {
+  outlook: outlookDraftConnector(resolveDelegatedMailbox),
+  authorize: currentDraftGrant,
+});
+
+const planned = await drafts.plan(task, {
+  activity: verifiedActivityId,
+  to: confirmedRecipients,
+  expiresAt: approvalDeadline,
+});
+
+if (planned.state === "pending") {
+  const privateCard = cards.draft(planned.preview);
+  // Bind the preview to the original private Teams conversation and operation.
+}
+
+// In the verified handler for a later approval or rejection in that chat.
+const outcome = await drafts.decide(activity.value);
+if (outcome.state !== "rejected") {
+  const resultCard = cards.draftResult(outcome);
+  // Recheck the current audience and verify delivery separately.
+}
+```
+
+`plan` runs or reopens the evidence plan. A `blocked` result carries its report, including any pending question. An exhausted allowance returns `budget`. An unavailable grant, invalid proposal or competing attempt can return `unavailable`. Only `pending` has a preview. The [action planner](src/draft-planning.ts) receives the private brief and freshly authorised excerpts. It can decline or propose a subject and plain text with exact evidence references. The server checks quotation matches and rejects extra fields. The employee must review the facts, wording and recipients before approving.
+
+The composition request reserves one call from the same run. Redelivering a pending request with matching activity, deadline and recipients reopens it. A new activity after a correction needs a new approval. An attempted write keeps its operation ID even if its outcome is unknown. `decide` rejects or saves exactly the approved draft and independently checks Outlook. A repeated approval after dispatch only reconciles the original operation. Use `reconcile(operation)` to check it again after an outage.
+
+The host implements `resolveDelegatedMailbox(target, phase)`. Return a fresh `{ tenant, actor, mailbox, token }` for the verified owner’s own mailbox or `null`. Bind the mailbox to the delegated account at the token broker. The [Graph connector](src/microsoft.ts) uses [draft creation](https://learn.microsoft.com/en-us/graph/api/user-post-messages?view=graph-rest-1.0) with delegated `Mail.ReadWrite`. It stores a [single-value property](https://learn.microsoft.com/en-us/graph/api/singlevaluelegacyextendedproperty-post-singlevalueextendedproperties?view=graph-rest-1.0) on the draft. Verification [looks up the operation](https://learn.microsoft.com/en-us/graph/api/singlevaluelegacyextendedproperty-get?view=graph-rest-1.0), checks [attachment IDs](https://learn.microsoft.com/en-us/graph/api/message-list-attachments?view=graph-rest-1.0) including inline files and reads the same version back. Only a current verified result can offer an Outlook link. This connector only creates and verifies drafts.
+
+### Review a host-supplied proposal
 
 Apply [schema.sql](schema.sql) and [assignments.sql](assignments.sql) in order on the same database. Enable the correct Outlook resource in [source management](#source-management). The authenticated host supplies the proposed text, recipients, deadline and stable logical request ID. The evidence planner remains read-only. A proposal can originate in the authorised interaction, but a model response or a PDF cannot approve it.
 
@@ -446,17 +546,93 @@ if (decision.state === "approved") {
 }
 ```
 
-The organisation's `authorize(chat, phase, source, content, expiresAt)` callback returns `null` to deny, or `{ revision, resource, mailbox }` from current policy. Check the original actor's live delegated grant, allowed recipients, data disclosure, approval scope and deadline. Authorise `discover`, `preview`, `approve`, `reject`, `create` and `verify` independently. Verification receives no content and can reconcile a prior attempt after approval expiry. The first path supports one authorised owner approving their own draft. Deny it if the organisation requires another approver.
+The organisation's `authorize(chat, phase, source, content, expiresAt)` callback returns `null` to deny, or `{ revision, resource, mailbox }` from current policy. Check the original actor's live delegated grant, allowed recipients, data disclosure, approval scope and deadline. Authorise `discover`, `compose`, `preview`, `approve`, `reject`, `create` and `verify` independently. Discovery, composition and verification receive no content. Verification can reconcile a prior attempt after approval expiry. The first path supports one authorised owner approving their own draft. Deny it if the organisation requires another approver.
 
 ### Connector and recovery
 
-The teammate implements [OutlookDraftConnector](src/drafts.ts) on the server. Both methods operate under the verified tenant, actor and mailbox. The connector must recheck the delegated grant at the destination, associate the operation ID with the saved draft, and avoid automatic create retries.
+The server includes a [Microsoft Graph adapter](src/microsoft.ts) for [OutlookDraftConnector](src/drafts.ts). The teammate owns the live identity and consent integration. Both methods operate under the verified tenant, actor and mailbox. The connector must recheck the delegated grant at the destination, associate the operation ID with the saved draft, and avoid automatic create retries.
 
 - `create(target, content)` saves only the exact plain-text proposal. No CC, BCC, attachments or send operation. A returned success does not establish completion.
 - `readByOperation(target)` independently retrieves that operation, including after a lost response. Return `null` when the result cannot be established uniquely. The service compares the identity, mailbox, operation, message ID, version, draft flag, recipients, text, copies and attachment flag. It normalises CRLF to LF. Changes require human review. It never overwrites a manual edit.
 - `drafts.reconcile(operation)` reads only. A dispatch reserves the operation before contacting the connector. A crash between those events can leave an uncertain operation even if no draft exists. Keep it unresolved until the destination can confirm the effect. Never use a new intent to bypass an uncertain outcome.
 
 A verified result covers only the approved draft. A stale result records a historical effect separately from the current assignment. An uncertain or changed result leaves the assignment open. The [database](assignments.sql) stores private proposal text only while pending or approved. Rejection, supersession or dispatch clears it. Expired rows still need scheduled retention cleanup. Keep the content out of diagnostics, shared work, model inputs and company knowledge. See the [offline tests](test/drafts.test.ts) and [live handoff](../../TEAM.md#outlook-draft-approval).
+
+## Send an Outlook email
+
+Use this path for an explicit request to send a new email, reply or forward from the employee’s own Outlook account. The proposal uses verified private assignment evidence. The employee approves the exact message in their original personal Teams chat. Saving a draft remains a separate operation. See [attachments, replies and forwarding](#attachments-replies-and-forwarding) for the additional authorisation checks. The send service uses plain text and cannot send an existing draft by ID, add copies or send from a background worker.
+
+1. Apply the updated [assignment schema](assignments.sql) before enabling the service. It marks existing approvals as `outlook_draft`. Enable the employee’s Outlook resource, confirm delegated access for the sender and advance the organisation’s policy revision.
+2. Bind `objectiveVerification: { outlookSendIntent: stableIntent }` to the verified request. Keep the same ID across retries and corrections of that request. The host must verify the employee requested sending and confirm the recipients independently. A model, source, tool response or draft approval cannot grant send authority.
+3. Provide a separate `authorizeSend(chat, phase, source, content, expiresAt)` policy. Return `null` to deny or `{ revision, resource, mailbox }` for the current employee’s verified primary SMTP address. Check the organisation, assignment, permitted recipients, disclosure rules, employee authority and expiry. Deny this path when the organisation requires additional approvers. Check `discover`, `compose`, `preview`, `approve`, `reject`, `send` and `verify` independently. Discovery, composition and verification receive null content. Read-back can continue after approval expires.
+4. The host’s `resolveSendMailbox(target, phase)` must validate a fresh delegated token bound to the same tenant, employee and mailbox on every call. Return `{ tenant, actor, mailbox, token }` or `null`. Check delegated [Mail.Send for submission](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) and [Mail.Read for verification](https://learn.microsoft.com/en-us/graph/api/message-get?view=graph-rest-1.0). Do not retry POST requests in the host, HTTP transport or proxy.
+
+```ts
+const outbox = brain.outbox(memory, {
+  outlook: outlookSendConnector(resolveSendMailbox),
+  authorizeSend: currentSendGrant,
+});
+
+const planned = await outbox.plan(task, {
+  activity: verifiedActivityId,
+  to: confirmedRecipients,
+  expiresAt: approvalDeadline,
+});
+if (planned.state === "pending") {
+  const approvalCard = cards.draft(planned.preview);
+  // Deliver privately and bind the card to this actor, conversation and operation.
+}
+
+// In the later authenticated handler, verify that binding before calling decide.
+const outcome = await outbox.decide(activity.value);
+if (outcome.state !== "rejected") {
+  const receiptCard = cards.draftResult(outcome);
+  // Check the audience again and verify delivery of the card separately.
+}
+```
+
+The planner can propose only the subject and text with supporting quotes. The send preview lists the sender, every recipient, subject, body and expiry. The main button reads **Send email**, **Send reply** or **Forward email**. The employee can also choose **Reject**. The only accepted card data is the action (`approveSend` or `rejectSend`) and the operation ID. For corrected content, use a new activity and require a fresh preview. Restore a pending card with `outbox.preview(operation)`.
+
+The [connector](src/microsoft.ts) submits the approved message once through the corresponding Microsoft Graph operation. The outgoing [custom header](https://learn.microsoft.com/en-us/graph/api/resources/message?view=graph-rest-1.0) `x-diraya-reference` contains a hash of the random operation ID. Recipients may see it. A [202 response](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) leaves the outcome open. The connector checks up to 50 [Sent Items](https://learn.microsoft.com/en-us/graph/api/mailfolder-list-messages?view=graph-rest-1.0) header records starting five minutes before dispatch to allow for clock differences. A truncated page, missing header or ambiguous match leaves the result uncertain. A previously confirmed operation uses its stored message ID.
+
+Use `outbox.reconcile(operation)` after a timeout or delayed mailbox update. It only reads. Verification checks the unique reference, sending account, sent time, non-draft status, recipients, subject, body, copies, reply addresses, attachments and version. `completion.target === "outlook_send"` confirms the matching Sent Items copy for the current assignment. Recipient delivery and reading remain unverified. Keep uncertain, changed or stale outcomes open for review. Never issue a second send to resolve an unclear result.
+
+See the [controlled tests](test/operations.test.ts) and [live acceptance steps](../../TEAM.md#approved-outlook-sending).
+
+### Attachments, replies and forwarding
+
+The [private send service](src/drafts.ts) accepts an optional `delivery` on `outbox.plan` and `outbox.propose`. Omit it for a plain new email. Apply the [migration](assignments.sql) first. Configure the existing `microsoftMessages` delegated reader for Outlook originals and attachments. For SharePoint PDFs, use a connected, selected library with current access for the employee.
+
+```ts
+const outbox = brain.outbox(memory, {
+  outlook: outlookSendConnector(resolveSendMailbox),
+  authorizeSend: currentSendGrant,
+  authorizeDelivery: checkSelectedSourcesAndRecipients,
+});
+
+const proposal = await outbox.plan(task, {
+  activity: verifiedActivityId,
+  to: confirmedRecipients,
+  expiresAt: approvalDeadline,
+  delivery: {
+    thread: { kind: "reply", message: original.id, version: original.changeKey },
+    attachments: [
+      { source: "sharepoint", drive: library.drive, item: document.id, version: document.eTag },
+      { source: "outlook", message: email.id, version: email.changeKey, attachment: file.id },
+    ],
+  },
+});
+```
+
+The Teams host must resolve these references from the authenticated employee’s selection. It must also bind the operation to the original personal conversation and require a fresh approval for any correction. Pass a new activity for a replacement proposal. Preserve the logical intent and replay an unchanged request with its original activity. Use the same private `cards.draft`, `outbox.decide` and `cards.draftResult` handoff as above.
+
+- **Authority.** Implement `authorizeDelivery(chat, source, mailbox, to, selected)` as a live check of the sender, assignment, employee-selected originals, individual files, destination addresses and disclosure rules. Only explicit `true` permits the reads. The existing `authorizeSend` receives a sixth argument with resolved details during preview, decision and send. Check the full message and files against the request and policy. Deny missing or unexpected files. No source document, message text or model response may supply authority. The model only receives the delivery kind and file count in addition to its normal brief and evidence.
+- **Reply.** Use `kind: "reply"`. The confirmed addresses must match the original Reply-To list in order, falling back to From. A different Reply-To triggers a warning. The [reply action](https://learn.microsoft.com/en-us/graph/api/message-reply?view=graph-rest-1.0) targets the original message ID. Verification also checks the parent’s Internet message ID against the sent In-Reply-To header. Reply-all and extra copy recipients are unsupported.
+- **Forward.** Use `kind: "forward"` and confirm the new recipients. The preview includes the plain-text original, sender, date and subject. A source without files uses [forward](https://learn.microsoft.com/en-us/graph/api/message-forward?view=graph-rest-1.0). If the source contains files or inline content, the connector uses [sendMail](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0) with the reviewed quotation and only selected files. This avoids carrying hidden files automatically. The original may lack a native forwarded indicator in that case.
+- **Files.** Omit `thread` to attach files to a new email. Omit `attachments` to send a reply or forward without files. This single-request implementation accepts up to 10 files totalling 2,800,000 bytes. It supports [Outlook file attachments](https://learn.microsoft.com/en-us/graph/api/resources/fileattachment?view=graph-rest-1.0) and SharePoint PDFs. It rejects manual bytes, URLs, inline files, duplicate names, empty files and embedded Outlook items. No large-file upload session is started.
+- **Verification.** The [resolver](src/mail.ts) checks versions and permissions again at review, approval and dispatch. It keeps binary data in memory. A pending record holds the approved text, source references and file metadata. Dispatch clears those fields and keeps the delivery kind, count and digest for recovery. The connector [lists sent files](https://learn.microsoft.com/en-us/graph/api/message-list-attachments?view=graph-rest-1.0) and checks names, content types, lengths and SHA-256 digests before confirming the message version. File order may change. Missing evidence leaves the operation open. Never resend to resolve a missing header or an Outlook formatting difference.
+
+See the [joint acceptance checklist](../../TEAM.md#outlook-attachments-replies-and-forwarding) for live testing with an approved sender and recipient.
 
 ## Retrieval and answers
 

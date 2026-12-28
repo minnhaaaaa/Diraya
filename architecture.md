@@ -115,7 +115,7 @@ In **Company Brain → Sources**, an authorised company administrator can connec
 
 **Connect** starts provider authorisation or shows an existing grant. **Configure** lets admins choose eligible groups, permitted resources and operations within the available grant. **Save changes** validates the selection, records who changed it and shows the resulting status. An enabled source can still require an individual employee’s consent.
 
-The [current implementation](packages/company-brain/README.md#source-management) stores a separate revision history for each organisation and source. The host resolves live consent and supplies selectable resources. A committed SharePoint selection controls the library rows used by the PDF worker. Scan failures, pending files and incomplete extraction remain visible independently of consent. The host must reconcile running workers after a configuration change and on restart. Other services have configuration support only.
+The [current implementation](packages/company-brain/README.md#source-management) stores a separate revision history for each organisation and source. The host resolves live consent and supplies selectable resources. A committed SharePoint selection controls the library rows used by the PDF worker. Scan failures, pending files and incomplete extraction remain visible independently of consent. The host must reconcile running workers after a configuration change and on restart. The [Microsoft 365 reader](packages/company-brain/src/messages.ts) uses the Outlook and Teams selections on each private lookup. Gmail and Slack still have configuration support only.
 
 **Disconnect** previews the affected work and asks for confirmation. Stop new retrieval, synchronisation and dependent actions, invalidate cached access and apply retention rules. Preserve independent work. Enforce the same limits when an administrator narrows access. Check authority on the server for every change.
 
@@ -159,11 +159,21 @@ A company administrator must allow background monitoring and outbound calls. Onc
 5. Allow authorised people to pause, resume, correct, approve, reject, take over, hand off or cancel. Pause only conflicting work. A human takeover stops competing automated actions. When a participant leaves, suspend steps that depended on their authority.
 6. On a material change, create a plan revision, cancel affected pending work, invalidate stale approvals and retain still-valid results. Close temporary workers after verification.
 
+### Natural language assignment intake
+
+The [private intake service](packages/company-brain/src/intake.ts) reserves a new opening against the verified organisation, employee, conversation and activity. The server binds the intended purpose and library to that delivery. A short lease prevents concurrent interpretations. The first plan inherits the calls spent interpreting the opening. A failed attempt leaves no executable revision.
+
+The organisation’s model receives one screened message. It labels consecutive passages in the original language. The service rejects additions, omissions and reordered passages before saving the objective, constraints and completion check. This verifies the wording. The employee can check the meaning in a private [summary card](packages/company-brain/src/cards.ts). Requests for particular people, sources or dates confer no authority. Sharing still requires the normal audience preview and confirmation.
+
+An unresolved opening can only ask for a material choice. The [clarification service](#human-clarification-and-escalation) binds the answer to the same private assignment. When part of a request is already clear, the ordinary planner can start independent checks. An external action still needs a separate approval and destination check.
+
 ### Current evidence workers
 
 The [read-only runner](packages/company-brain/README.md#dynamic-agent-orchestration) asks the organisation’s planner for a short dependency graph. A private assignment supplies its screened brief. An active group supplies a single eligible work item and its decision, or the shared goal if no work exists. The organisation’s policy sets the maximum permissions and operating limits. The server validates the graph before running any step.
 
-[Capability discovery](packages/company-brain/README.md#dynamic-capability-discovery) narrows that policy to the configured model functions and connected SharePoint libraries at the start of a private, shared or background run. It offers a procedure lookup only when a graph relationship matches the objective and company policy confirms that the source governs the assignment. Each participant must be able to read the current page. Only operation names enter the planner’s tool list. The server checks the original evidence, permissions and authority again before using a procedure or disclosing its contents.
+[Capability discovery](packages/company-brain/README.md#dynamic-capability-discovery) narrows that policy to the configured model functions and connected SharePoint libraries and eligible personal sources at the start of a private, shared or background run. It offers a procedure lookup only when a graph relationship matches the objective and company policy confirms that the source governs the assignment. Each participant must be able to read the current page. Only operation names enter the planner’s tool list. The server checks the original evidence, permissions and authority again before using a procedure or disclosing its contents.
+
+For personal Outlook and Teams searches the [message reader](packages/company-brain/src/messages.ts) requires a foreground private turn, a selected source, the relevant operation in policy and a verified delegated identity. It reads the original record for each selected hit. Reviews can combine this evidence with SharePoint pages in the same private assignment. The plan stores opaque references, versions and fingerprints. Message bodies remain outside the company index. A shared plan and a background refresh cannot select personal search tools.
 
 For a single reachable task the runner works directly. With multiple reachable questions it creates [temporary specialists](packages/company-brain/README.md#dynamic-specialist-creation) as each task becomes ready. The screened question defines the objective and the assigned operation bounds its evidence. Search workers can run concurrently. A reviewer gets only freshly authorised source passages from verified prerequisites. A blocked dependency holds its reviewers while unrelated work can proceed.
 
@@ -171,7 +181,7 @@ The server assigns a worker ID, checks a single operation and reserves each mode
 
 The host can read current responsibilities using the initiating identity, original conversation and current assignment or group work item. An active entry must still belong to the running attempt after permission and content checks. Finishing work, losing the lease or releasing the attempt removes it from the live list. The host checks delivery to the original audience.
 
-The assignment owner can separately check eligibility to propose an Outlook draft after verified research. Discovery cannot approve a draft, write to the mailbox or give the planner a write operation.
+The assignment owner can separately check eligibility to propose an Outlook draft or an independently authorised private email after verified research. Discovery cannot approve a draft, write to the mailbox or give the planner a write operation.
 
 PostgreSQL binds a run to the organisation, assignment revision, group version, selected item, initiating actor and policy. A lease excludes simultaneous retries. Each step saves its own result so recovery can reopen confirmed evidence independently.
 
@@ -187,7 +197,7 @@ An organisation can enable a [separate assessment](packages/company-brain/src/co
 
 The runner reserves one assignment call and reopens the evidence after the response. It requires a result for every requirement, matches exact excerpts and checks explicit record IDs against the cited passages. A failed or incomplete assessment prevents the run from qualifying for a background refresh or a draft proposal. The [checkpoint](packages/company-brain/src/runs.ts) stores the plan revision, a fingerprint, verdicts and excerpt offsets. Changing a step invalidates the assessment. Replaying an unchanged assessment still requires live source access.
 
-Only research objectives can be verified by citations alone. For an approved Outlook draft, the host binds the expected logical intent in policy. The [draft service](packages/company-brain/src/drafts.ts) can confirm that outcome only after reading the exact approved draft from the authorised mailbox, checking its intent and revalidating the original research. Other destination outcomes remain open. Delivery to Teams and participant progress are separate checks.
+Only research objectives can be verified by citations alone. For an approved Outlook draft, the host binds the expected logical intent in policy. The [draft service](packages/company-brain/src/drafts.ts) can confirm that outcome only after reading the exact approved draft from the authorised mailbox, checking its intent and revalidating the original research. For a send request, the receipt must match the specific approved email in the owner’s Sent Items. Other destination outcomes remain open. Delivery to Teams and participant progress are separate checks.
 
 ### Human clarification and escalation
 
@@ -213,9 +223,19 @@ A refresh advances the research checkpoint. The host receives an opaque watch ID
 
 ### Outlook draft approval
 
+The [private draft planner](packages/company-brain/src/draft-planning.ts) runs only for an intended Outlook draft or send with verified research and a current authorisation to compose. The host resolves recipients and the approval deadline. A database reservation charges the proposal to the same assignment. The model can decline or propose a subject and body with source references. Only the employee can approve the exact message.
+
 The [approval service](packages/company-brain/README.md#outlook-draft-approval) accepts an exact proposal in the owner's personal chat after checking all stored research steps. The organisation authorises preview, decision, creation and verification independently. A group assignment also requires the original group version, eligible work item, live membership and access to the evidence for every reader. A revised proposal supersedes the old one. A failed pre-dispatch check requires fresh approval.
 
-A transaction locks the assignment, rechecks its version, plan, source selection, evidence keys, decision and expiry, then marks the operation uncertain before calling the connector. No database transaction stays open during the external call. A unique request prevents a second creation. Only independent destination read-back can verify the draft. A later edit leaves the saved message untouched. The connector and hosted Teams delivery still require live verification.
+A transaction locks the assignment, rechecks its version, plan, source selection, evidence keys, decision and expiry, then marks the operation uncertain before calling the connector. No database transaction stays open during the external call. A unique request prevents a second creation. The [Graph connector](packages/company-brain/src/microsoft.ts) searches the mailbox for the unique operation property, checks attachment IDs and reopens the same message version. Verification compares approved recipients, copies, subject, text and draft status. Missing or ambiguous evidence leaves the result uncertain. A later edit leaves the saved message untouched. The connector and hosted Teams delivery still require live verification.
+
+### Outlook send approval
+
+The [private send service](packages/company-brain/README.md#send-an-outlook-email) binds an explicit send objective, independent policy, employee, mailbox and confirmed recipients. Every stored proposal carries its action type. Existing approvals remain draft-only. The database reserves one attempt for the logical request before dispatch. A repeated approval after dispatch only reads the destination.
+
+The Graph adapter sends the approved text directly so later edits to a mailbox draft cannot change the outgoing message. A unique opaque header links it to the Sent Items copy. The service checks the sender, recipients, message, attachments and version before confirming the outcome. A missing or ambiguous copy requires reconciliation. A Sent Items receipt establishes sending only. It cannot confirm arrival in the recipient’s inbox.
+
+[Replies, forwards and files](packages/company-brain/README.md#attachments-replies-and-forwarding) use a separate check for the employee’s selected sources and destinations. The host supplies versioned references. The server checks the source message, Reply-To addresses, file permissions and contents before sending. A forward includes the approved plain-text original. Messages containing attachments use an explicit copy with only the reviewed files to prevent implicit forwarding. Binary content stays out of model requests and assignment storage. Reconciliation compares the sent file digests and the parent header of any reply.
 
 ## Persistent records
 

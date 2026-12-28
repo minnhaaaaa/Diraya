@@ -6,6 +6,7 @@ import {
   type HumanInput,
   type InputRecord,
 } from "./clarifications.ts";
+import { isMessage } from "./messages.ts";
 import { Budget, claim, runIdentity, stopped, type Change, type Checkpoint, type Turn } from "./runs.ts";
 import { helpOptions, linkHelp, lookup, addsEvidence, type RequestHelp } from "./coordination.ts";
 import {
@@ -22,7 +23,10 @@ import type { Database } from "./db.ts";
 import type { Answer } from "./index.ts";
 import {
   isCapability,
+  mailAction,
+  mailIntent,
   validatedPlan,
+  needsChoice,
   type Limits,
   type Revision,
   type OrchestrationPolicy,
@@ -75,17 +79,18 @@ export async function verifiedPages(
 }
 
 export function limits(value: Limits | null) {
-  const target = value?.objectiveVerification;
+  const raw = value?.objectiveVerification;
+  const target = raw && typeof raw === "object" ? { ...raw } : raw;
   if (
     target !== undefined &&
     target !== "research" &&
     target !== "destination" &&
     (!target ||
       typeof target !== "object" ||
-      Object.keys(target).join(",") !== "outlookDraftIntent" ||
-      typeof target.outlookDraftIntent !== "string" ||
-      !target.outlookDraftIntent.trim() ||
-      target.outlookDraftIntent.includes("\0"))
+      !["outlookDraftIntent", "outlookSendIntent"].includes(Object.keys(target).join(",")) ||
+      typeof mailIntent(target) !== "string" ||
+      !mailIntent(target).trim() ||
+      mailIntent(target).includes("\0"))
   )
     throw new Error(stopped);
   if (
@@ -95,6 +100,7 @@ export function limits(value: Limits | null) {
     !Array.isArray(value.tools) ||
     value.tools.some((t) => !isCapability(t)) ||
     new Set(value.tools).size !== value.tools.length ||
+    (value.allowIntake !== undefined && typeof value.allowIntake !== "boolean") ||
     (value.allowSpecialistHelp !== undefined && typeof value.allowSpecialistHelp !== "boolean") ||
     (value.maxCallsPerSpecialist !== undefined &&
       (!Number.isSafeInteger(value.maxCallsPerSpecialist) || value.maxCallsPerSpecialist < 1)) ||
@@ -112,9 +118,23 @@ export function limits(value: Limits | null) {
     maxReplans: value.maxReplans,
     maxCallsPerSpecialist: value.maxCallsPerSpecialist,
     allowSpecialistHelp: value.allowSpecialistHelp,
-    objectiveVerification:
-      typeof target === "object" ? { outlookDraftIntent: target.outlookDraftIntent } : target,
+    allowIntake: value.allowIntake,
+    objectiveVerification: target,
   };
+}
+
+export function executionLimits(value: Limits | null, request: Request, interpreted = false) {
+  const approved = limits(value);
+  if (interpreted && !approved.allowIntake) throw new Error(stopped);
+  const routing = approved.humanInput;
+  if (
+    routing &&
+    (!approved.maxReplans ||
+      !request.audience.includes(routing.responder) ||
+      (routing.escalateTo && !request.audience.includes(routing.escalateTo)))
+  )
+    throw new Error(stopped);
+  return approved;
 }
 
 // Remap dependencies by identity, not by position. Even an unchanged review
@@ -133,6 +153,7 @@ async function reconcile(
       (old) =>
         old.tool === step.tool &&
         old.question === step.question &&
+        old.query === step.query &&
         old.dependencies.length === parents.length &&
         old.dependencies.every((n) => parents.includes(n)),
     );
@@ -166,9 +187,9 @@ function changedEvidence(steps: Checkpoint[]): Revision {
   const affected = new Set<number>();
   return {
     reason: "evidence",
-    steps: steps.map(({ tool, question, dependencies, status }, i) => {
+    steps: steps.map(({ tool, question, query, dependencies, status }, i) => {
       if (status === "evidence_changed" || dependencies.some((n) => affected.has(n))) affected.add(i + 1);
-      return { tool, question, dependencies, affected: affected.has(i + 1) };
+      return { tool, question, ...(query ? { query } : {}), dependencies, affected: affected.has(i + 1) };
     }),
   };
 }
@@ -194,16 +215,9 @@ export function orchestrator(
     await turn.checkAudience();
     const { request, brief } = turn;
     const source = Object.freeze({ ...scope });
-    const currentPolicy = async () => limits(await policy(source, request));
+    const currentPolicy = async () =>
+      executionLimits(await policy(source, request), request, !!brief.interpretation);
     const approved = await currentPolicy();
-    const routing = approved.humanInput;
-    if (
-      routing &&
-      (!approved.maxReplans ||
-        !request.audience.includes(routing.responder) ||
-        (routing.escalateTo && !request.audience.includes(routing.escalateTo)))
-    )
-      throw new Error(stopped);
     async function screened(text: string) {
       for (const part of new Set([text, readableText(text)]))
         if (!part.trim() || !(await allow(part)) || (await turn.allowed(part)) !== true)
@@ -233,6 +247,7 @@ export function orchestrator(
 
   const discover: Discover = async (turn) => {
     const { available, guard } = await prepare(turn);
+    if (available.tools.some(isMessage)) await authorize("generate", turn.request);
     const report = await available.report();
     await guard();
     return report;
@@ -321,6 +336,7 @@ export function orchestrator(
           await guard();
           await check();
           await screened(step.question);
+          if (step.query) await screened(step.query);
           if (step.help === "requested" && step.status === "insufficient_evidence") {
             await inputs(step);
             return;
@@ -330,12 +346,21 @@ export function orchestrator(
             await reopen(step);
             return;
           }
-          const focus =
-            step.tool === "review"
+          if (isMessage(step.tool) && run.saved.calls >= approved.maxModelCalls)
+            throw new Budget("Plan budget exhausted");
+          const focus = isMessage(step.tool)
+            ? await available.searchMessages(step.tool, step.query!)
+            : step.tool === "review"
               ? await inputs(step)
               : step.tool === "procedure"
                 ? await available.procedures()
                 : undefined;
+          if (isMessage(step.tool) && !focus?.size) {
+            step.status = "insufficient_evidence";
+            if (approved.humanInput) step.needsEvidence = true;
+            await run.save(i);
+            return;
+          }
           if (focus && !focus.size) throw new EvidenceChanged();
           if ((step.help === "added" || step.help === "reused") && !addsEvidence(steps, step)) {
             step.status = "insufficient_evidence";
@@ -420,11 +445,16 @@ export function orchestrator(
     }
     async function propose(change?: Revision) {
       if (change?.reason === "evidence") {
-        for (const step of change.steps) await screened(step.question);
+        for (const step of change.steps) {
+          await screened(step.question);
+          if (step.query) await screened(step.query);
+        }
       }
       if (!plan) throw new Error(stopped);
       if (tools.includes("procedure") && !(await available.procedures()).size) {
-        tools = tools.includes("search") ? tools.filter((name) => name !== "procedure") : [];
+        tools = tools.some((t) => t === "search" || isMessage(t))
+          ? tools.filter((name) => name !== "procedure")
+          : [];
       }
       if (!tools.length) return;
       // Evidence revisions must retain every earlier requirement. Do not
@@ -434,24 +464,36 @@ export function orchestrator(
         change.steps.some((s) => isCapability(s.tool) && !tools.includes(s.tool))
       )
         return;
-      await beforeModel();
       const canAsk =
         !!approved.humanInput &&
         (history.length + Number(!!change) < maxReplans ||
           (change?.reason === "evidence" && change.steps.some((s) => s.tool === "clarify")));
+      if (needsChoice(brief.interpretation) && !canAsk) return;
+      await beforeModel();
       const raw = await plan(
         structuredClone(brief),
         [...tools],
         maxSteps,
         structuredClone(change),
         canAsk,
+        ...(typeof approved.objectiveVerification === "object" && !turn.background && !turn.group
+          ? ([mailAction(approved.objectiveVerification)] as const)
+          : []),
       ).catch(() => {
         throw new Error("Planning unavailable");
       });
       await guard();
       await check();
       const proposed = validatedPlan(raw, maxSteps, change, canAsk);
-      for (const step of proposed) await screened(step.question);
+      if (needsChoice(brief.interpretation) && (proposed.length !== 1 || proposed[0]?.tool !== "clarify"))
+        throw new Error("Invalid orchestration plan");
+      for (const step of proposed) {
+        await screened(step.question);
+        if (isMessage(step.tool)) {
+          if (!tools.includes(step.tool)) throw new Error("Invalid orchestration plan");
+          await screened(step.query!);
+        }
+      }
       return proposed;
     }
 
@@ -579,7 +621,7 @@ export function orchestrator(
       await guard();
       const results: Result[] = [];
       for (const [index, step] of steps.entries()) {
-        const { proof: _, running: __, ...result } = step;
+        const { proof: _, running: __, query: _query, ...result } = step;
         await screened(step.question);
         let citations: Passage[] = [];
         if (result.status === "verified" || (result.status === "conflict" && step.proof)) {
@@ -624,7 +666,10 @@ export function orchestrator(
       results: Result[],
       cachedOnly = false,
     ): Promise<{ results: Result[]; completion?: ObjectiveReport }> {
-      const target = approved.objectiveVerification;
+      const target =
+        brief.interpretation?.intent === "action" && approved.objectiveVerification === "research"
+          ? "destination"
+          : approved.objectiveVerification;
       if (!target || !results.length || results.some((r) => r.status !== "verified")) return { results };
       const unavailable: ObjectiveReport = { status: "blocked", reason: "unavailable" };
       const input = objectiveInput(brief, target, history.length + 1, steps, results);
@@ -646,7 +691,7 @@ export function orchestrator(
         const raw = await verifyObjective(
           structuredClone(input.requirements),
           structuredClone(input.sources),
-          ...(typeof target === "object" ? (["outlook_draft"] as const) : []),
+          ...(typeof target === "object" ? ([mailAction(target)] as const) : []),
         ).catch(() => null);
         // A source, policy, member or instruction may have changed while
         // the provider was working. Discard the original disclosure too.
@@ -727,6 +772,7 @@ export function orchestrator(
       }
       if (!steps.length) {
         const { prior } = run;
+        if (!prior && run.saved.calls >= approved.maxModelCalls) return report([], "budget");
         if (prior && limit() && !(run.unchanged && prior.steps.length)) return report([], limit());
         if (prior && run.unchanged && prior.steps.length) {
           // An unrelated group edit advanced the version. Keep the graph and

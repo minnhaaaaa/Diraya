@@ -4,6 +4,7 @@ import type { Candidate, Database } from "./db.ts";
 import { limits, verifiedPages, type Orchestrate, type RunReport } from "./orchestration.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
 import type { sourceReader } from "./reading.ts";
+import { isMessage, isMessageKey } from "./messages.ts";
 import { runIdentity, stopped, verifiedRun, type Turn } from "./runs.ts";
 import type { Scope } from "./types.ts";
 
@@ -131,6 +132,7 @@ export function backgroundService(
     requireWatch(steps);
     const revisions = new Set<string>();
     for (const step of steps) {
+      requireWatch(!isMessage(step.tool) && !step.proof?.evidence.some(isMessageKey));
       if (!watch) {
         requireWatch(await turn.allowed(step.question));
         await verifiedPages({ reopen }, turn, step, turn.check);

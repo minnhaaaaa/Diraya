@@ -1,3 +1,5 @@
+import { safeUrl } from "./microsoft.ts";
+import type { Assignment } from "./assignments.ts";
 import type { collaboration } from "./collaboration.ts";
 import type { WorkChange } from "./progress.ts";
 import type { Citation } from "./index.ts";
@@ -56,7 +58,9 @@ export function collaborationCards(
   function source(page: Citation) {
     const url = new URL(page.url);
     if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
-    const label = [page.title, local("Page ", "صفحة ") + page.page, page.version];
+    const label = page.source
+      ? [page.source === "outlook" ? "Outlook" : "Teams", page.title]
+      : [page.title, local("Page ", "صفحة ") + page.page, page.version];
     if (page.partial) label.push(local("Partial extraction", "استخراج جزئي"));
     return line(label.join(" · "), false, url.href);
   }
@@ -92,6 +96,43 @@ export function collaborationCards(
         body,
         actions: [{ type: "Action.Submit", title, data }, ...extra] as const,
       },
+    };
+  }
+  // Render only in the original personal chat after a fresh authorised read.
+  // A request is neither a grant to act nor a claim that work has finished.
+  function privateBrief(assignment: Assignment) {
+    const { interpretation, objective, constraints, completionCheck } = assignment;
+    if (!interpretation) return null;
+    const headings = {
+      question: local("Your question", "سؤالك"),
+      research: local("What to investigate", "موضوع البحث"),
+      deliverable: local("What to prepare", "المطلوب إعداده"),
+      action: local("Requested action", "الإجراء المطلوب"),
+      unclear: local("What I understood so far", "ما فهمته حتى الآن"),
+    };
+    const labels = {
+      context: local("Context", "السياق"),
+      source: local("Requested source", "المصدر المطلوب"),
+      deadline: local("Due", "الموعد المطلوب"),
+      audience: local("Intended audience", "الجمهور المقصود"),
+      reserved: local("Outside my task", "خارج نطاق مهمتي"),
+      constraint: local("Instruction", "تعليمات"),
+      answer: local("Clarification", "توضيح"),
+    };
+    const body = [line(headings[interpretation.intent], true), messageLine(objective)];
+    for (const [i, value] of constraints.entries()) {
+      const role = interpretation.constraintRoles[i]!;
+      if (role !== interpretation.constraintRoles[i - 1]) body.push(line(labels[role], true));
+      body.push(messageLine(value));
+    }
+    if (interpretation.explicitCompletion)
+      body.push(
+        line(local("How to check the result", "كيفية التحقق من النتيجة"), true),
+        messageLine(completionCheck),
+      );
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
     };
   }
   function invitation(p: Result<"preview">) {
@@ -314,6 +355,8 @@ export function collaborationCards(
   }
   const responsibilities = {
     search: local("Source search", "البحث في المصادر"),
+    outlook: local("Outlook mail search", "البحث في بريد Outlook"),
+    teams: local("Teams chat search", "البحث في محادثات Teams"),
     procedure: local("Procedure check", "التحقق من الإجراء"),
     review: local("Evidence review", "مراجعة الأدلة"),
   };
@@ -567,26 +610,99 @@ export function collaborationCards(
   }
   function draft(preview: DraftPreview) {
     const { operation, content, mailbox, expiresAt } = preview;
+    const sending = preview.action === "outlook_send";
+    const { original, selected, files = [] } = preview.details ?? {};
+    const mode = selected?.thread?.kind;
+    const button =
+      mode === "reply"
+        ? local("Send reply", "إرسال الرد")
+        : mode === "forward"
+          ? local("Forward email", "إعادة التوجيه")
+          : local("Send email", "إرسال البريد الإلكتروني");
     const actions = [
       {
         type: "Action.Submit",
-        title: local("Approve draft", "اعتماد المسودة"),
-        data: { action: "approveDraft", operation },
+        title: sending ? button : local("Approve draft", "اعتماد المسودة"),
+        data: { action: sending ? "approveSend" : "approveDraft", operation },
       },
-      { type: "Action.Submit", title: local("Reject", "رفض"), data: { action: "rejectDraft", operation } },
+      {
+        type: "Action.Submit",
+        title: local("Reject", "رفض"),
+        data: { action: sending ? "rejectSend" : "rejectDraft", operation },
+      },
     ];
     const body = [
-      line(local("Review Outlook draft", "مراجعة مسودة Outlook"), true),
       line(
-        local(
-          "Approval saves a draft only. Nothing will be sent.",
-          "الموافقة تحفظ المسودة فقط. لن تُرسل الرسالة.",
-        ),
+        sending
+          ? mode === "reply"
+            ? local("Review reply", "مراجعة الرد")
+            : mode === "forward"
+              ? local("Review forward", "مراجعة إعادة التوجيه")
+              : local("Review email before sending", "مراجعة الرسالة قبل الإرسال")
+          : local("Review Outlook draft", "مراجعة مسودة Outlook"),
+        true,
       ),
-      line(local("Mailbox", "صندوق البريد"), true),
+      line(
+        sending
+          ? local(
+              "Selecting “" + button + "” sends this message immediately to all listed recipients.",
+              "عند اختيار الإرسال، ستُرسل هذه الرسالة فورًا إلى جميع المستلمين أدناه.",
+            )
+          : local(
+              "Approval saves a draft only. Nothing will be sent.",
+              "الموافقة تحفظ المسودة فقط. لن تُرسل الرسالة.",
+            ),
+      ),
+      ...(original
+        ? [
+            line(
+              mode === "reply" ? local("Replying to", "الرد على") : local("Forwarding", "الرسالة الأصلية"),
+              true,
+            ),
+            messageLine(original.subject),
+            messageLine(original.from),
+            messageLine(time.format(new Date(original.sentAt))),
+            ...(mode === "reply" &&
+            (content.to.length !== 1 || content.to[0]?.toLowerCase() !== original.from.toLowerCase())
+              ? [
+                  line(
+                    local(
+                      "The Reply-To address differs from the sender. Check the recipients below.",
+                      "يختلف عنوان الرد عن عنوان المرسل. تحقّق من المستلمين أدناه.",
+                    ),
+                    true,
+                  ),
+                ]
+              : []),
+            ...(mode === "forward" && original.hasFiles
+              ? [
+                  line(
+                    local("Only files listed below will be forwarded.", "ستُرسل فقط الملفات المدرجة أدناه."),
+                  ),
+                ]
+              : []),
+          ]
+        : []),
+      line(sending ? local("From", "من") : local("Mailbox", "صندوق البريد"), true),
       messageLine(mailbox),
       line(local("To", "إلى"), true),
       ...content.to.map((address) => messageLine(address)),
+      ...(files.length || original
+        ? [
+            line(local("Attachments", "المرفقات") + " (" + files.length + ")", true),
+            ...files.flatMap((file, i) => [
+              messageLine(file.name),
+              messageLine(
+                (selected?.attachments?.[i]?.source === "sharepoint" ? "SharePoint" : "Outlook") +
+                  " · " +
+                  file.contentType +
+                  " · " +
+                  file.size +
+                  local(" bytes", " بايت"),
+              ),
+            ]),
+          ]
+        : []),
       line(local("Subject", "الموضوع"), true),
       messageLine(content.subject),
       line(local("Message", "الرسالة"), true),
@@ -606,24 +722,44 @@ export function collaborationCards(
     };
   }
   function draftResult(result: DraftResult) {
-    const messages = {
-      verified: local(
-        "Draft verified in Outlook. Nothing was sent.",
-        "تم التحقق من المسودة في Outlook. لم تُرسل الرسالة.",
-      ),
-      uncertain: local(
-        "The draft is unconfirmed. Check Outlook before proceeding.",
-        "لم يتم تأكيد حفظ المسودة. تحقّق من Outlook قبل المتابعة.",
-      ),
-      stale: local(
-        "The original draft was found. Review the updated assignment.",
-        "عثرنا على المسودة الأصلية. راجع المهمة المحدّثة.",
-      ),
-      changed: local(
-        "The saved message differs from the approval. Review it in Outlook.",
-        "تختلف الرسالة المحفوظة عن المسودة المعتمدة. راجعها في Outlook.",
-      ),
-    };
+    const sending = result.action === "outlook_send";
+    const messages = sending
+      ? {
+          verified: local(
+            "Outlook confirmed this email in Sent Items. Delivery to recipients is unconfirmed.",
+            "تم التحقق من الرسالة في العناصر المرسلة في Outlook. لم يتأكّد وصولها إلى المستلمين.",
+          ),
+          uncertain: local(
+            "Sending is unconfirmed. Check Sent Items before sending again.",
+            "لم يتأكّد الإرسال. تحقّق من العناصر المرسلة قبل إعادة الإرسال.",
+          ),
+          stale: local(
+            "The email is in Sent Items. Review the updated assignment.",
+            "الرسالة في العناصر المرسلة. راجع المهمة المحدّثة.",
+          ),
+          changed: local(
+            "The Sent Items copy differs from your approval. Review it in Outlook.",
+            "تختلف نسخة الرسالة في العناصر المرسلة عمّا وافقت عليه. راجعها في Outlook.",
+          ),
+        }
+      : {
+          verified: local(
+            "Draft verified in Outlook. Nothing was sent.",
+            "تم التحقق من المسودة في Outlook. لم تُرسل الرسالة.",
+          ),
+          uncertain: local(
+            "The draft is unconfirmed. Check Outlook before proceeding.",
+            "لم يتم تأكيد حفظ المسودة. تحقّق من Outlook قبل المتابعة.",
+          ),
+          stale: local(
+            "The original draft was found. Review the updated assignment.",
+            "عثرنا على المسودة الأصلية. راجع المهمة المحدّثة.",
+          ),
+          changed: local(
+            "The saved message differs from the approval. Review it in Outlook.",
+            "تختلف الرسالة المحفوظة عن المسودة المعتمدة. راجعها في Outlook.",
+          ),
+        };
     return {
       contentType: "application/vnd.microsoft.card.adaptive",
       content: {
@@ -633,7 +769,16 @@ export function collaborationCards(
         rtl: ar,
         body: [
           line(messages[result.state], true),
-          ...(result.state === "verified" && result.completion
+          ...(result.state === "verified" && result.artifacts.webLink
+            ? [
+                line(
+                  local("Open in Outlook", "فتح في Outlook"),
+                  false,
+                  safeUrl(result.artifacts.webLink, "outlook"),
+                ),
+              ]
+            : []),
+          ...(!sending && result.state === "verified" && result.completion
             ? [
                 line(
                   local(
@@ -647,7 +792,17 @@ export function collaborationCards(
       },
     };
   }
-  return { invitation, contribution, summary, specialists, evidence, clarification, draft, draftResult };
+  return {
+    privateBrief,
+    invitation,
+    contribution,
+    summary,
+    specialists,
+    evidence,
+    clarification,
+    draft,
+    draftResult,
+  };
 }
 
 // The activity ID and session are supplied by the authenticated host.

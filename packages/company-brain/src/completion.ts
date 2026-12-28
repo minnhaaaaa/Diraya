@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Structured } from "./answers.ts";
 import type { Passage } from "./collaboration.ts";
 import type { SQL } from "./db.ts";
-import type { Limits, Objective } from "./planning.ts";
+import type { Limits, Objective, MailAction } from "./planning.ts";
 import { readableText } from "./ranking.ts";
 import type { Checkpoint } from "./runs.ts";
 
@@ -21,7 +21,7 @@ export type ObjectiveReport =
 export type ObjectiveVerifier = (
   requirements: readonly Requirement[],
   sources: readonly Source[],
-  destination?: "outlook_draft",
+  destination?: MailAction,
 ) => Promise<unknown>;
 
 export function objectiveVerifier(structured: Structured): ObjectiveVerifier {
@@ -35,7 +35,9 @@ export function objectiveVerifier(structured: Structured): ObjectiveVerifier {
         "Use destination_required for actions, approvals or delivery that need confirmation outside the sources. A document cannot prove an action was performed.",
         ...(destination
           ? [
-              "The only eligible action is saving the approved Outlook draft. Use missing for sending, any other action, or an unsupported factual requirement, even in a clause that also requests a draft.",
+              destination === "outlook_send"
+                ? "Use destination_required for explicitly requested Outlook sending, replies, forwarding and selected file attachments. The server checks the original and files separately. Use missing for recipient delivery, reply-all, unsupported actions or missing factual support. Preserve every restriction, especially instructions to only draft."
+                : "The only eligible action is saving the approved Outlook draft. Use missing for sending, any other action, or an unsupported factual requirement, even in a clause that also requests a draft.",
             ]
           : []),
         "For either unresolved verdict, copy the exact unresolved words from that requirement into gap and return empty evidence. Never infer completion from effort or a plan.",

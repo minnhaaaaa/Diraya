@@ -22,6 +22,7 @@ export type Turn = {
     beforeModel: () => Promise<void>;
   };
   brief: Objective;
+  intakeCalls?: number;
   groupVersion: string;
   subject: string;
   group?: { destination: string; lead: string; context: string };
@@ -162,7 +163,14 @@ export function runIdentity(scope: Scope, turn: Turn, policy: Limits, sources: s
         policy,
       ])
     : null;
-  const basis = continuity ? digest([brief.constraints, brief.completionCheck, group?.context]) : null;
+  const basis = continuity
+    ? digest([
+        brief.constraints,
+        brief.completionCheck,
+        group?.context,
+        ...(brief.interpretation ? [brief.interpretation] : []),
+      ])
+    : null;
   const signature = digest(
     continuity ? [scope, request, brief, policy, continuity, basis] : [scope, request, brief, policy],
   );
@@ -242,9 +250,17 @@ export async function claim(
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,gen_random_uuid(),clock_timestamp()+interval '5 minutes',$9,$10,$11,$12::jsonb)
  ON CONFLICT(tenant,assignment,revision,group_version,subject,policy_revision)
  DO UPDATE SET attempt=excluded.attempt,lease_until=excluded.lease_until
- WHERE p.signature=excluded.signature AND p.actor=excluded.actor AND (p.attempt IS NULL OR p.lease_until<=clock_timestamp())
+ WHERE p.signature=excluded.signature AND p.actor=excluded.actor
+ AND (p.draft_until IS NULL OR p.draft_until<=clock_timestamp()) AND (p.attempt IS NULL OR p.lease_until<=clock_timestamp())
  RETURNING attempt,steps,calls,plan_changes${policy.objectiveVerification ? ",objective_check" : ""}${policy.humanInput ? ",human_input" : ""}`,
-      [...key, signature, continuity, basis, prior?.calls ?? 0, JSON.stringify(prior?.plan_changes ?? [])],
+      [
+        ...key,
+        signature,
+        continuity,
+        basis,
+        prior?.calls ?? turn.intakeCalls ?? 0,
+        JSON.stringify(prior?.plan_changes ?? []),
+      ],
     );
     if (!saved) throw new Error(stopped);
     if (

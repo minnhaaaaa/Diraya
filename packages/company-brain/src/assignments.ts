@@ -1,3 +1,4 @@
+import { intakeService, type Interpretation } from "./intake.ts";
 import { consumeInput, type InputClaim } from "./clarifications.ts";
 import type { Decide } from "./runs.ts";
 import type { Database } from "./db.ts";
@@ -28,9 +29,14 @@ type Settings = {
   allowText: (chat: PrivateChat, text: string) => Promise<boolean>;
 };
 
-type Instruction = Brief & { waitingFor: string | null; drive: string | null; question: string | null };
+type Instruction = Brief & {
+  interpretation?: Interpretation;
+  waitingFor: string | null;
+  drive: string | null;
+  question: string | null;
+};
 export type Assignment = AssignmentRef & Instruction & { checkedAt: Date | null; sourceWithdrawn: boolean };
-type RecordRow = Assignment & { activity: string };
+type RecordRow = Assignment & { activity: string; intakeCalls: number };
 export type AssignmentMemory = ReturnType<typeof assignmentMemory>;
 
 const owned = "a.tenant=$1 AND a.owner_id=$2 AND a.conversation=$3 AND a.id=$4";
@@ -39,7 +45,8 @@ const latest = `FROM assignments a JOIN assignment_revisions r
   ON r.tenant=a.tenant AND r.assignment=a.id AND r.revision=a.revision`;
 const fields = `a.id, a.revision::text, r.objective, r.constraints, r.completion_check AS "completionCheck",
   r.purpose, r.waiting_for AS "waitingFor", r.drive, r.question, r.checked_at AS "checkedAt",
-  r.source_withdrawn AS "sourceWithdrawn", r.activity`;
+  r.source_withdrawn AS "sourceWithdrawn", r.activity, r.interpretation,
+  COALESCE((a.intake->>'calls')::int,0) AS "intakeCalls"`;
 const unavailable = "Assignment unavailable";
 
 function text(value: unknown): asserts value is string {
@@ -77,8 +84,8 @@ function insert(
 ) {
   return tx.query(
     `INSERT INTO assignment_revisions
-      (tenant,assignment,revision,activity,objective,constraints,completion_check,purpose,waiting_for,drive,question)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      (tenant,assignment,revision,activity,objective,constraints,completion_check,purpose,waiting_for,drive,question,interpretation)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)`,
     [
       tenant,
       ref.id,
@@ -91,6 +98,7 @@ function insert(
       input.waitingFor,
       input.drive,
       input.question,
+      input.interpretation ? JSON.stringify(input.interpretation) : null,
     ],
   );
 }
@@ -107,6 +115,12 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     if ((await authorize(identity, action, id)) !== true) throw new Error(unavailable);
   }
 
+  async function screenText(value: string) {
+    for (const version of new Set([value, readableText(value)])) {
+      if (!version.trim() || (await allowText(identity, version)) !== true) throw new Error(unavailable);
+    }
+  }
+
   async function screen(input: Instruction) {
     for (const value of [
       input.objective,
@@ -116,10 +130,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       input.waitingFor,
       input.question,
     ]) {
-      if (value === null) continue;
-      for (const version of new Set([value, readableText(value)])) {
-        if (!version.trim() || (await allowText(identity, version)) !== true) throw new Error(unavailable);
-      }
+      if (value !== null) await screenText(value);
     }
   }
 
@@ -132,13 +143,14 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     ]);
     const row = rows[0];
     if (!row) throw new Error(unavailable);
+    if (!row.interpretation) delete row.interpretation;
     await screen(row);
     await confirm(id, row.revision, row.sourceWithdrawn);
     return row;
   }
 
   async function resume(id: string): Promise<Assignment> {
-    const { activity: _, ...state } = await load(id);
+    const { activity: _, intakeCalls: _calls, ...state } = await load(id);
     return state;
   }
 
@@ -180,6 +192,24 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     return id ? resume(id) : fromActivity(activity);
   }
 
+  const intake = intakeService({
+    db,
+    chat: identity,
+    resume,
+    screen: screenText,
+    guard: async (id) => {
+      await guard("start");
+      if (id) {
+        await guard("read", id);
+        await guard("orchestrate", id);
+        await guard("answer", id);
+      }
+    },
+    save: async (tx, ref, activity, brief, interpretation) => {
+      await insert(tx, tenant, ref, activity, { ...instruction(brief), interpretation });
+    },
+  });
+
   function change(ref: AssignmentRef, activity: string, edit: AssignmentChange) {
     return applyChange(ref, activity, edit);
   }
@@ -201,6 +231,11 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       edit.kind === "ask" ? edit : undefined,
     );
     const carry = edit.kind === "wait" || edit.kind === "continue";
+    // A full edit replaces the interpretation. A reply adds one new instruction.
+    if (state.interpretation && (edit.kind !== "revise" || accept)) {
+      input.interpretation = structuredClone(state.interpretation);
+      if (accept) input.interpretation.constraintRoles.push("answer");
+    }
     if (carry && !state.sourceWithdrawn) {
       input.question = state.question;
       input.drive = state.drive;
@@ -258,7 +293,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       ]);
       if (!replay.rows.length) throw new Error("Assignment changed");
     });
-    const { activity: saved, ...latestState } = await load(id);
+    const { activity: saved, intakeCalls: _calls, ...latestState } = await load(id);
     if (saved !== activity) throw new Error("Assignment changed");
     return latestState;
   }
@@ -384,11 +419,11 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
 
   async function orchestration(scope: Scope, { id, revision }: AssignmentRef) {
     if (scope.tenant !== tenant) throw new Error(unavailable);
-    const state = await resume(id);
+    const state = await load(id);
     // A saved single question already has its own claim and recovery path.
     if (state.revision !== revision || state.waitingFor || state.sourceWithdrawn || state.question)
       throw new Error(unavailable);
-    const { objective, constraints, completionCheck, purpose } = state;
+    const { objective, constraints, completionCheck, purpose, interpretation } = state;
     const request: Request = Object.freeze({
       actor,
       audience: Object.freeze([actor]),
@@ -417,7 +452,13 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     return {
       request,
       decide,
-      brief: { objective, constraints, completionCheck },
+      brief: {
+        objective,
+        constraints,
+        ...(interpretation?.explicitCompletion === false ? {} : { completionCheck }),
+        ...(interpretation ? { interpretation } : {}),
+      },
+      intakeCalls: state.intakeCalls,
       groupVersion: "0",
       subject: "",
       check,
@@ -425,5 +466,5 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       allowed: (value: string) => allowText(identity, value),
     };
   }
-  return { identity, start, resume, fromActivity, change, remove, begin, references, orchestration };
+  return { identity, start, intake, resume, fromActivity, change, remove, begin, references, orchestration };
 }
