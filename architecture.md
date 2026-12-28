@@ -181,6 +181,14 @@ An organisation can enable [reviewer requests](packages/company-brain/README.md#
 
 The [coordinator](packages/company-brain/src/coordination.ts) can reuse a permitted lookup or add a search or governing procedure check without dependencies. It validates the new graph, keeps each worker’s identity and spend, and saves the revised dependencies and history together. The existing revision check protects downstream approvals. The reviewer can resume only with fresh pages and additional evidence. Helpers cannot delegate or write. A denied request leaves independent results available.
 
+### Objective completion verification
+
+An organisation can enable a [separate assessment](packages/company-brain/src/completion.ts) for an assignment. A planner can omit a requirement. The verifier therefore starts from the screened objective, constraints and completion check. For group work it uses only the visible goal or selected item and its decision. It receives the distinct permitted passages cited by verified steps. Earlier generated answers, private notes, destination contents and identifiers stay outside the request.
+
+The runner reserves one assignment call and reopens the evidence after the response. It requires a result for every requirement, matches exact excerpts and checks explicit record IDs against the cited passages. A failed or incomplete assessment prevents the run from qualifying for a background refresh or a draft proposal. The [checkpoint](packages/company-brain/src/runs.ts) stores the plan revision, a fingerprint, verdicts and excerpt offsets. Changing a step invalidates the assessment. Replaying an unchanged assessment still requires live source access.
+
+Only research objectives can be verified by citations alone. For an approved Outlook draft, the host binds the expected logical intent in policy. The [draft service](packages/company-brain/src/drafts.ts) can confirm that outcome only after reading the exact approved draft from the authorised mailbox, checking its intent and revalidating the original research. Other destination outcomes remain open. Delivery to Teams and participant progress are separate checks.
+
 ### Adaptive replanning
 
 The organisation enables [adaptive replanning](packages/company-brain/README.md#adaptive-replanning) through a revision limit. When an instruction changes mid-run, the previous version loses permission to save or disclose results. The runner reloads the authorised brief, waits for outstanding workers to settle before continuing and validates a replacement plan. A failed citation check can also trigger a revision. For that case, every original question must stay in the plan. The planner sees the affected questions and their dependencies. Source passages remain with the search, procedure and review workers.

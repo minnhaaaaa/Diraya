@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { EvidenceKeys } from "./collaboration.ts";
 import type { Specialist } from "./specialists.ts";
+import type { ObjectiveReceipt, ObjectiveReport } from "./completion.ts";
 import type { Database, SQL } from "./db.ts";
 import type { Limits, Objective, Revision, Step } from "./planning.ts";
 import type { Request, Scope } from "./types.ts";
@@ -48,7 +49,17 @@ export type Change = {
   retained: number;
   steps: number;
 };
-type Saved = { attempt: string; steps: Checkpoint[]; calls: number; plan_changes: Change[] };
+type StoredCheck = ObjectiveReceipt & {
+  status: Exclude<ObjectiveReport["status"], "blocked">;
+  planRevision: number;
+};
+type Saved = {
+  attempt: string;
+  steps: Checkpoint[];
+  calls: number;
+  plan_changes: Change[];
+  objective_check?: StoredCheck | null;
+};
 type Prior = Saved & {
   revision: string;
   group_version: string;
@@ -142,25 +153,42 @@ export function runIdentity(scope: Scope, turn: Turn, policy: Limits, sources: s
     policy.revision,
     request.actor,
   ];
-  return { key, signature, continuity, basis };
+  const requirements = policy.objectiveVerification
+    ? 1 + brief.constraints.length + Number(brief.completionCheck !== undefined)
+    : 0;
+  return { key, signature, continuity, basis, requirements };
 }
 
 // Re-read the exact server checkpoint. A report supplied by the host cannot
 // attest to the plan, the actor or the cited evidence.
 export async function verifiedRun(
   sql: SQL,
-  { key, signature }: ReturnType<typeof runIdentity>,
+  { key, signature, requirements }: ReturnType<typeof runIdentity>,
   planRevision: number,
   lock = false,
 ) {
   const {
     rows: [run],
-  } = await sql.query<{ steps: Checkpoint[] }>(
-    `SELECT steps FROM assignment_runs WHERE tenant=$1 AND assignment=$2 AND revision=$3
+  } = await sql.query<Pick<Saved, "steps" | "objective_check">>(
+    `SELECT steps${requirements ? ",objective_check" : ""} FROM assignment_runs WHERE tenant=$1 AND assignment=$2 AND revision=$3
      AND group_version=$4 AND subject=$5 AND policy_revision=$6 AND actor=$7 AND signature=$8
      AND jsonb_array_length(plan_changes)+1=$9 AND attempt IS NULL ${lock ? "FOR SHARE" : ""}`,
     [...key, signature, planRevision],
   );
+  // Destination work can still proceed to its own approval and read-back.
+  // A missing research requirement cannot be cleared by a caller's report.
+  if (requirements) {
+    const receipt = run?.objective_check;
+    if (
+      !receipt ||
+      receipt.planRevision !== planRevision ||
+      !Array.isArray(receipt.checks) ||
+      receipt.checks.length !== requirements ||
+      receipt.checks.some((c) => c.verdict !== "supported" && c.verdict !== "destination_required") ||
+      (receipt.status !== "verified" && receipt.status !== "destination_required")
+    )
+      return;
+  }
   if (run?.steps.length && run.steps.every((s) => s.status === "verified" && s.proof?.evidence.length))
     return run.steps;
 }
@@ -193,7 +221,7 @@ export async function claim(
  ON CONFLICT(tenant,assignment,revision,group_version,subject,policy_revision)
  DO UPDATE SET attempt=excluded.attempt,lease_until=excluded.lease_until
  WHERE p.signature=excluded.signature AND p.actor=excluded.actor AND (p.attempt IS NULL OR p.lease_until<=clock_timestamp())
- RETURNING attempt,steps,calls,plan_changes`,
+ RETURNING attempt,steps,calls,plan_changes${policy.objectiveVerification ? ",objective_check" : ""}`,
       [...key, signature, continuity, basis, prior?.calls ?? 0, JSON.stringify(prior?.plan_changes ?? [])],
     );
     if (!saved) throw new Error(stopped);
@@ -247,14 +275,15 @@ export async function claim(
     if (worker) worker.calls++;
   }
   async function save(index?: number) {
+    const invalidate = policy.objectiveVerification ? ",objective_check=NULL" : "";
     const result =
       index === undefined
         ? await db.query(
-            `UPDATE assignment_runs SET steps=$9::jsonb,plan_changes=$10::jsonb WHERE ${current} RETURNING attempt`,
+            `UPDATE assignment_runs SET steps=$9::jsonb,plan_changes=$10::jsonb${invalidate} WHERE ${current} RETURNING attempt`,
             [...params, JSON.stringify(saved.steps), JSON.stringify(saved.plan_changes)],
           )
         : await db.query(
-            `UPDATE assignment_runs SET steps=jsonb_set(steps,ARRAY[$10::text],$9::jsonb,false)
+            `UPDATE assignment_runs SET steps=jsonb_set(steps,ARRAY[$10::text],$9::jsonb,false)${invalidate}
        WHERE ${current}
        AND COALESCE((steps #>> ARRAY[$10::text,'specialist','calls'])::integer,0)
           <= COALESCE(($9::jsonb #>> '{specialist,calls}')::integer,0)
@@ -262,6 +291,17 @@ export async function claim(
             [...params, JSON.stringify(saved.steps[index]), String(index)],
           );
     if (!result.rows.length) throw new Error(stopped);
+    saved.objective_check = null;
+  }
+  async function saveObjective(receipt: ObjectiveReceipt, status: StoredCheck["status"]) {
+    const record = { ...receipt, status, planRevision: saved.plan_changes.length + 1 };
+    const result = await db.query(
+      `UPDATE assignment_runs SET objective_check=$9::jsonb WHERE ${current}
+       AND jsonb_array_length(plan_changes)=$10 AND steps=$11::jsonb RETURNING attempt`,
+      [...params, JSON.stringify(record), saved.plan_changes.length, JSON.stringify(saved.steps)],
+    );
+    if (!result.rows.length) throw new Error(stopped);
+    saved.objective_check = record;
   }
   async function release() {
     await db.query(`UPDATE assignment_runs SET attempt=NULL,lease_until=NULL WHERE ${owned}`, params);
@@ -282,6 +322,7 @@ export async function claim(
     check,
     spend,
     save,
+    saveObjective,
     release,
     superseded,
     prior,

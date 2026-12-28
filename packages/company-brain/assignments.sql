@@ -176,6 +176,11 @@ ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS basis text;
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS plan_changes jsonb NOT NULL DEFAULT '[]'
   CHECK (jsonb_typeof(plan_changes) = 'array');
 
+-- A coverage receipt contains only a fingerprint, verdicts and offsets
+-- into the current requirements and evidence. Reopen sources on each use.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS objective_check jsonb
+  CHECK (jsonb_typeof(objective_check) = 'object');
+
 -- An explicit subscription points at a verified run. Only the worker holding
 -- the current lease can advance it. No prompts, responses or credentials.
 CREATE TABLE IF NOT EXISTS assignment_watches (

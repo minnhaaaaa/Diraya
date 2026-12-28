@@ -31,6 +31,7 @@ export type Claim = { statement: string; evidence: number; quote: string };
 export interface Models {
   plan?: import("./planning.ts").Planner;
   requestHelp?: import("./coordination.ts").RequestHelp;
+  verifyObjective?: import("./completion.ts").ObjectiveVerifier;
   compare?: import("./conflicts.ts").Comparison;
   // Optional structured extraction uses this organisation's answer provider.
   graph?: import("./graph.ts").GraphModel;

@@ -357,7 +357,7 @@ export function collaborationCards(
       line(
         total
           ? local(
-              `Evidence verified for ${count} of ${total} questions`,
+              `Evidence verified for ${count} of ${total} ${total === 1 ? "question" : "questions"}`,
               `تحققنا من الأدلة (${count} من ${total})`,
             )
           : report.limit === "capabilities"
@@ -372,6 +372,48 @@ export function collaborationCards(
         true,
       ),
     ];
+    const completion = report.completion;
+    if (completion?.status === "blocked") {
+      const reasons = {
+        steps: local(
+          "The objective is still open. Some questions lack verified evidence.",
+          "لا يزال الهدف قيد المراجعة. بعض الأسئلة تفتقر إلى أدلة موثّقة.",
+        ),
+        budget: local(
+          "The model allowance ran out before the objective check.",
+          "نفد حد استخدام النموذج قبل التحقق من الهدف.",
+        ),
+        unavailable: local("The objective check is unavailable.", "تعذّر التحقق من الهدف."),
+      };
+      body.push(line(reasons[completion.reason], true));
+    } else if (completion) {
+      const outcomes = {
+        verified: local("Research objective verified", "تم التحقق من هدف البحث"),
+        incomplete: local("Part of the request is still open", "لم يُستوفَ الطلب بالكامل"),
+        destination_required: local(
+          "Confirmation from the destination is still required.",
+          "لا يزال تأكيد النتيجة من النظام المستهدف مطلوبًا.",
+        ),
+      };
+      body.push(line(outcomes[completion.status], true));
+      const labels = {
+        objective: local("Missing evidence", "الدليل المطلوب"),
+        constraint: local("Unverified constraint", "شرط لم يتم التحقق منه"),
+        completion_check: local("Unmet completion check", "معيار إتمام لم يتحقق"),
+      };
+      for (const check of completion.checks)
+        if (check.gap) {
+          body.push(
+            line(
+              check.verdict === "destination_required"
+                ? local("Awaiting confirmation", "بانتظار التأكيد")
+                : labels[check.kind],
+              true,
+            ),
+            messageLine(check.gap),
+          );
+        }
+    }
     if (total && report.planRevision > 1) {
       const retained = report.steps.filter((s) => s.reused).length;
       const reason =
@@ -507,7 +549,19 @@ export function collaborationCards(
         version: "1.2",
         lang: locale,
         rtl: ar,
-        body: [line(messages[result.state], true)],
+        body: [
+          line(messages[result.state], true),
+          ...(result.state === "verified" && result.completion
+            ? [
+                line(
+                  local(
+                    "The approved draft meets the requested outcome.",
+                    "تفي المسودة المعتمدة بالنتيجة المطلوبة.",
+                  ),
+                ),
+              ]
+            : []),
+        ],
       },
     };
   }

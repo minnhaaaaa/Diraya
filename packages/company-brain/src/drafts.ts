@@ -56,6 +56,7 @@ export type DraftProposal = {
 type State = "pending" | "approved" | "rejected" | "superseded" | "uncertain" | "verified" | "changed";
 type Row = {
   actor: string;
+  intent: string;
   conversation: string;
   operation: string;
   assignment: string;
@@ -192,6 +193,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     requireDraft(JSON.stringify(await policy()) === JSON.stringify(approved));
     return {
       fingerprint,
+      objective: approved.objectiveVerification,
       personal,
       async lock(tx: SQL) {
         const { rows } = await tx.query(
@@ -500,8 +502,12 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     // A historical receipt can resolve a lost response but cannot complete a
     // newer assignment or restore withdrawn evidence.
     let valid = false;
+    let objectiveMatched = false;
     try {
-      valid = (await research(ref)).fingerprint === row.evidence_digest;
+      const proof = await research(ref);
+      valid = proof.fingerprint === row.evidence_digest;
+      objectiveMatched =
+        typeof proof.objective === "object" && proof.objective.outlookDraftIntent === row.intent;
     } catch {
       /* stale or unavailable */
     }
@@ -518,6 +524,9 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
       status: "success",
       state: "verified",
       summary: "Outlook confirmed the approved draft.",
+      ...(objectiveMatched
+        ? { completion: { status: "verified", target: "outlook_draft", reference: ref } as const }
+        : {}),
       next_actions: [],
       artifacts: { operation, messageId: found.messageId, version: found.version },
     } as const;

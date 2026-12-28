@@ -4,6 +4,7 @@ import { graphModel, type GraphModel } from "./graph.ts";
 import { compareEvidence, type Comparison } from "./conflicts.ts";
 import { planner, type Planner } from "./planning.ts";
 import { helpPlanner, type RequestHelp } from "./coordination.ts";
+import { objectiveVerifier, type ObjectiveVerifier } from "./completion.ts";
 
 // Only transient transport failures can be retried. A refusal or negative verdict is final.
 export class GenerationUnavailable extends Error {}
@@ -39,6 +40,7 @@ export type Structured = (
   steps?: unknown;
   tool?: unknown;
   question?: unknown;
+  checks?: unknown;
 } | null>;
 
 export function groundedAnswers(
@@ -49,10 +51,12 @@ export function groundedAnswers(
   compare: Comparison;
   plan: Planner;
   requestHelp: RequestHelp;
+  verifyObjective: ObjectiveVerifier;
 } {
   return {
     plan: planner(structured),
     requestHelp: helpPlanner(structured),
+    verifyObjective: objectiveVerifier(structured),
     compare: compareEvidence(structured),
     graph: graphModel(structured),
     async generate(question, passages, onMissingEvidence) {

@@ -49,6 +49,7 @@ export type * from "./drafts.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
 export type { OrchestrationPolicy, Planner, Limits as OrchestrationLimits, Capability } from "./planning.ts";
 export type { RunReport } from "./orchestration.ts";
+export type { ObjectiveVerifier, ObjectiveReport } from "./completion.ts";
 export type { Specialist, ActiveSpecialist } from "./specialists.ts";
 
 export { entraDirectory } from "./directory.ts";
@@ -610,6 +611,7 @@ export function companyBrain({
     { answer, reopen },
     {
       plan: models.plan,
+      verifyObjective: models.verifyObjective,
       requestHelp: !compare || models.compare ? models.requestHelp : undefined,
       compare,
     },

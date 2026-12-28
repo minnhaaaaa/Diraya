@@ -22,6 +22,7 @@ export type Limits = Readonly<{
   maxCallsPerSpecialist?: number;
   maxReplans?: number;
   allowSpecialistHelp?: boolean;
+  objectiveVerification?: "research" | "destination" | Readonly<{ outlookDraftIntent: string }>;
 }>;
 export type OrchestrationPolicy = (scope: Readonly<Scope>, request: Request) => Promise<Limits | null>;
 export type Objective = Readonly<{

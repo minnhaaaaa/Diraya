@@ -78,7 +78,7 @@ export function gemini(apiKey: () => Promise<string>, model: string, request: ty
             // Verification returns at most eight short enum values.
             maxOutputTokens: verifying
               ? 128
-              : name === "extract_relationships" || name === "plan_evidence"
+              : name === "extract_relationships" || name === "plan_evidence" || name === "verify_objective"
                 ? 1536
                 : 512,
             responseMimeType: "application/json",

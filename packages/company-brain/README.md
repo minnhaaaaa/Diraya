@@ -225,7 +225,7 @@ The group policy must authorise `read`, `ask` and `orchestrate`. Select a visibl
 
 1. The server validates the proposed questions and rejects duplicate steps, cycles, forward references and oversized plans. Independent searches use the existing permission-filtered retrieval. Reviews use only freshly authorised citations from their declared inputs. A generated answer never becomes another worker’s source.
 2. Call the same method with the same authorised actor, scope, reference and policy to resume interrupted work. A five-minute database lease excludes competing attempts. Each model reservation renews it. The database stores the plan, timing, status, request count and evidence references. On replay, successful steps reopen the original pages without regenerating prose. A changed assignment or group version stops stale work. With automatic replanning disabled, reload the current state and request a new plan explicitly.
-3. Inspect `report.mode` (`direct` or `delegated`), `status` (`verified`, `partial` or `blocked`), `calls` and `steps`. Verification covers the proposed questions only. The English or Arabic attachment leaves participant reports and completion unchanged. Recheck the original chat, version, recipients and permissions before delivery. Verify the resulting message in Teams separately.
+3. Inspect `report.mode` (`direct` or `delegated`), `status` (`verified`, `partial` or `blocked`), `calls` and `steps`. The step status covers the proposed questions only. See [objective completion verification](#objective-completion-verification) to check the original request. The English or Arabic attachment leaves participant reports and completion unchanged. Recheck the original chat, version, recipients and permissions before delivery. Verify the resulting message in Teams separately.
 
 See the [runner tests](test/orchestration.test.ts) and [live checkpoint](../../TEAM.md#dynamic-agent-orchestration).
 
@@ -295,6 +295,34 @@ A reviewer can request help once when a named record is missing from its inputs 
 4. Check `report.change === "help"` for the latest revision and `step.help` for `added`, `reused`, `declined` or `limit`. A lost proposal consumes its reserved call. The runner does not repeat it on replay. An interrupted helper can resume from its checkpoint. A verified review confirms the cited evidence only.
 
 See the [coordination tests](test/orchestration.test.ts), [procedure authority checks](test/capabilities.test.ts) and [two-person walkthrough](../../TEAM.md#autonomous-specialist-coordination).
+
+### Objective completion verification
+
+A plan can succeed while omitting part of an assignment. `report.status` describes the planned evidence steps. Use `report.completion` for the separate assessment of the original request. Neither field changes a participant’s progress or confirms delivery in Teams.
+
+Apply the updated [assignments.sql](assignments.sql) after [schema.sql](schema.sql). Enable the check through the organisation’s existing server-side `orchestration` callback and advance its policy `revision`. Choose the target from the authorised assignment before running the planner.
+
+| `objectiveVerification` | What the host can verify |
+|---|---|
+| Omitted | Existing behaviour. No assessment or additional provider call. |
+| `"research"` | Whether the cited passages cover the research objective, constraints and completion check. |
+| `"destination"` | Assess research and keep the external outcome open for independent confirmation. |
+| `{ outlookDraftIntent: expectedIntent }` | Use only when the requested outcome is saving that specific approved Outlook draft. Bind the same stable `intent` used for the [draft proposal](#outlook-draft-approval). |
+
+Once all planned steps have verified evidence, the [verifier](src/completion.ts) uses one additional call from `maxModelCalls`. The Gemini, Claude and OpenAI adapters implement `Models.verifyObjective`. A custom adapter must return one ordered check per requirement. The provider gets the requirements and deduplicated cited passages with partial extraction flags. A draft target adds only the operation type. Group reviews use the shared goal or the selected item and decision. The model never receives the private assignment behind that item, draft content or mailbox details from this check.
+
+| `report.completion.status` | Interpretation |
+|---|---|
+| `verified` | Research coverage passed. Each requirement has evidence with one-based `step` and `citation` numbers and a verbatim excerpt. |
+| `incomplete` | Inspect `checks` for missing requirements. Each `gap` quotes the original wording. |
+| `destination_required` | The result still needs confirmation at its destination. |
+| `blocked` | Some steps lack evidence, the budget ran out or the verifier could not return a valid result. |
+
+A failed check leaves authorised research visible. Incomplete or blocked research cannot authorise a new draft or advance a background watch. The service reopens the cited pages and checks permissions before reusing a receipt. The model assesses meaning. Server checks enforce the response shape, verbatim excerpts and explicit record references, including Arabic digit variants. These checks cannot guarantee a model has recognised every implicit requirement.
+
+For a bound draft, use the latest private `drafts.execute(operation)` or `drafts.reconcile(operation)` result. Only the matching intent with current evidence and independent Outlook read-back returns `result.completion?.status === "verified"`. The research report stays separate. Confirming a draft never means a message was sent.
+
+See the [orchestration tests](test/orchestration.test.ts), [draft tests](test/drafts.test.ts) and [live walkthrough](../../TEAM.md#objective-completion-verification).
 
 ### Adaptive replanning
 

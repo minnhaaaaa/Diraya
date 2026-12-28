@@ -83,16 +83,30 @@ test("only an explicit evidence gap can request help, never refusal, malformed o
   assert.equal(gaps, 1);
 });
 
-test("three planner adapters isolate planning and requests for one permitted lookup", async () => {
+test("three adapters isolate objective verification from planning and helper requests", async () => {
   const key = async () => "test-only";
   const objective = { objective: first, constraints: [] };
   const help = { tool: "search", question: first };
+  const requirements = [{ kind: "objective" as const, text: first }];
+  const sources = [{ text: "RRF-60 uses a constant of 60.", partial: false }];
+  const coverage = {
+    checks: [
+      { requirement: 1, verdict: "supported", gap: "", evidence: [{ source: 1, quote: "constant of 60" }] },
+    ],
+  };
   const request: typeof fetch = async (_, init) => {
     const b = JSON.parse(String(init?.body));
     const input = JSON.parse(b.input ?? b.messages?.[0].content ?? b.contents[0].parts[0].text);
     const shape =
       b.text?.format.schema ?? b.output_config?.format.schema ?? b.generationConfig.responseJsonSchema;
-    if (shape.properties.steps) {
+    if (shape.properties.checks) {
+      assert.deepEqual(input, { requirements, sources });
+      assert.equal(shape.additionalProperties, false);
+      const item = shape.properties.checks.items;
+      assert.equal(item.additionalProperties, false);
+      assert.deepEqual(item.properties.verdict.enum, ["supported", "missing", "destination_required"]);
+      assert.deepEqual(item.properties.evidence.items.required, ["source", "quote"]);
+    } else if (shape.properties.steps) {
       assert.deepEqual(input, { ...objective, tools: ["search"], maxSteps: 2 });
       assert.deepEqual(shape.properties.steps.items.properties.tool.enum, ["search", "unavailable"]);
     } else {
@@ -106,7 +120,9 @@ test("three planner adapters isolate planning and requests for one permitted loo
       assert.deepEqual(shape.required, ["tool", "question"]);
       assert.equal(shape.additionalProperties, false);
     }
-    const text = JSON.stringify(shape.properties.steps ? { steps: [search(first)] } : help);
+    const text = JSON.stringify(
+      shape.properties.checks ? coverage : shape.properties.steps ? { steps: [search(first)] } : help,
+    );
     if (b.messages) return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text }] });
     if (b.contents)
       return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text }] } }] });
@@ -123,6 +139,7 @@ test("three planner adapters isolate planning and requests for one permitted loo
   ]) {
     assert.deepEqual(await m.plan!(objective, ["search"], 2), [search(first)]);
     assert.deepEqual(await m.requestHelp!(objective, follow, [second], ["search"]), help);
+    assert.deepEqual(await m.verifyObjective!(requirements, sources), coverage);
   }
 });
 
@@ -254,7 +271,8 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
   let number = 0;
   const start = async () => memory().start("activity-" + number++, brief, null);
   const requests: Parameters<NonNullable<Models["requestHelp"]>>[] = [];
-  const calls = () => plans.length + embeds + generations.length + checks + requests.length;
+  const reviews: Parameters<NonNullable<Models["verifyObjective"]>>[] = [];
+  const calls = () => plans.length + embeds + generations.length + checks + requests.length + reviews.length;
   await brain().connect();
   await brain().syncPage();
   for (const _ of Object.keys(docs)) assert.equal(await brain().indexNext(), "indexed");
@@ -1155,6 +1173,317 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
     });
   });
 
+  await t.test("objective completion verification", async (t) => {
+    const enabled: OrchestrationLimits = {
+      ...limits,
+      revision: "check-objective",
+      objectiveVerification: "research",
+    };
+    const rank = { source: 1, quote: "rank fusion constant of 60" };
+    const qa = { source: 2, quote: "checks each claim" };
+    const supported = (requirement: number, ...evidence: (typeof rank)[]) => ({
+      requirement,
+      verdict: "supported",
+      gap: "",
+      evidence,
+    });
+    const unresolved = (requirement: number, gap: string, verdict = "missing") => ({
+      requirement,
+      verdict,
+      gap,
+      evidence: [],
+    });
+    const taskFor = (objective: string, constraints: string[] = [], completionCheck = "Cite the constant") =>
+      memory().start("objective-" + number++, { ...brief, objective, constraints, completionCheck }, null);
+    const verify = (response: unknown) => {
+      models.verifyObjective = async (...args) => {
+        reviews.push(args);
+        return response;
+      };
+    };
+    const optimistic = { checks: [supported(1, rank), supported(2, rank)] };
+    t.beforeEach(() => {
+      policy = enabled;
+      proposed = [search(first)];
+      verify(optimistic);
+    });
+    t.afterEach(() => {
+      policy = limits;
+      delete models.verifyObjective;
+      revoked = rejected = "";
+      roster = [actor, "peer"];
+    });
+
+    await t.test(
+      "a bilingual goal, constraint and completion check are independently cited and survive restart",
+      async () => {
+        proposed = parallel;
+        const task = await taskFor(first, ["تحقق من QA-١٠"], "Cite both source pages");
+        verify({ checks: [supported(1, rank), supported(2, qa), supported(3, rank, qa)] });
+        const before = calls();
+        const report = await brain().orchestrate(memory(), task);
+        assert.equal(report.status, "verified");
+        assert.equal(report.calls, 10);
+        assert.equal(calls() - before, 10);
+        assert.deepEqual(reviews.at(-1), [
+          [
+            { kind: "objective", text: first },
+            { kind: "constraint", text: "تحقق من QA-١٠" },
+            { kind: "completion_check", text: "Cite both source pages" },
+          ],
+          [
+            { text: docs.rank, partial: false },
+            { text: docs.review, partial: false },
+          ],
+        ]);
+        assert.doesNotMatch(
+          JSON.stringify(reviews.at(-1)),
+          /private purpose|example.org|The constant is 60|Private text|owner|specialist/,
+        );
+        const coverage = report.completion;
+        assert.ok(coverage?.status === "verified");
+        assert.deepEqual(coverage.checks[2]!.evidence, [
+          { step: 1, citation: 1, quote: rank.quote },
+          { step: 2, citation: 1, quote: qa.quote },
+        ]);
+        const row = await db.query("SELECT objective_check FROM assignment_runs WHERE assignment=$1", [
+          task.id,
+        ]);
+        assert.doesNotMatch(
+          JSON.stringify(row.rows),
+          /private purpose|example.org|Cite both|RRF-60|QA-10|rank fusion|تحقق/,
+        );
+        await db.close();
+        db = open();
+        const replay = await brain().orchestrate(memory(), task);
+        assert.deepEqual(replay.completion, coverage);
+        assert.equal(replay.calls, 10);
+        assert.equal(calls() - before, 10);
+        assert.match(
+          JSON.stringify(collaborationCards("ar", new Map()).evidence(replay)),
+          /تم التحقق من هدف البحث/,
+        );
+        revoked = "rank/" + actor;
+        const lost = await brain().orchestrate(memory(), task);
+        assert.deepEqual(lost.completion, { status: "blocked", reason: "steps" });
+        assert.doesNotMatch(JSON.stringify(lost), /rank fusion constant|example.org\/rank/);
+      },
+    );
+
+    await t.test("a completely verified plan can omit a record the model says is covered", async () => {
+      for (const id of ["QA-10", "QA-١٠", "QA‑۱۰"]) {
+        const goal = "Check RRF-60 and " + id;
+        const result = await brain().orchestrate(memory(), await taskFor(goal));
+        assert.equal(result.status, "verified");
+        assert.ok(result.completion?.status === "incomplete");
+        assert.equal(result.completion.checks[0]?.gap, goal);
+        assert.deepEqual(result.completion.checks[0]?.evidence, []);
+        assert.equal(result.completion.checks[1]?.verdict, "supported");
+      }
+    });
+
+    await t.test("unmet clauses are quoted from the original brief and surfaced on both cards", async () => {
+      const task = await taskFor("Check retrieval and review", ["Include the exception"], "Cite both pages");
+      verify({
+        checks: [unresolved(1, "review"), unresolved(2, "the exception"), unresolved(3, "both pages")],
+      });
+      const result = await brain().orchestrate(memory(), task);
+      assert.ok(result.completion?.status === "incomplete");
+      assert.deepEqual(
+        result.completion.checks.map((c) => c.gap),
+        ["review", "the exception", "both pages"],
+      );
+      for (const lang of ["en", "ar"] as const) {
+        const card = collaborationCards(lang, new Map()).evidence(result);
+        const text = JSON.stringify(card);
+        assert.match(text, lang === "en" ? /Part of the request is still open/ : /لم يُستوفَ الطلب بالكامل/);
+        assert.match(text, /the exception/);
+        assert.match(text, /both pages/);
+        assert.doesNotMatch(text, /Research objective verified|تم التحقق من هدف البحث/);
+      }
+    });
+
+    await t.test(
+      "a model cannot confirm delivery or override a host requirement for destination evidence",
+      async () => {
+        const task = await taskFor("Check the constant and save an Outlook draft");
+        policy = { ...enabled, objectiveVerification: "destination" };
+        const pending = await brain().orchestrate(memory(), task);
+        assert.equal(pending.completion?.status, "destination_required");
+        assert.match(
+          JSON.stringify(collaborationCards("en", new Map()).evidence(pending)),
+          /Confirmation from the destination/,
+        );
+        policy = enabled;
+        verify({
+          checks: [unresolved(1, "save an Outlook draft", "destination_required"), supported(2, rank)],
+        });
+        const external = await brain().orchestrate(memory(), await taskFor(task.objective));
+        assert.ok(external.completion?.status === "destination_required");
+        assert.equal(external.completion.checks[0]?.gap, "save an Outlook draft");
+        assert.equal((await db.query("SELECT 1 FROM assignment_drafts")).rows.length, 0);
+      },
+    );
+
+    await t.test(
+      "no hidden spend when disabled, short of budget, missing a verifier or blocked on a step",
+      async () => {
+        const before = reviews.length;
+        policy = limits;
+        assert.equal((await brain().orchestrate(memory(), await taskFor(first))).completion, undefined);
+        policy = { ...enabled, objectiveVerification: "done" as "research" };
+        await assert.rejects(brain().orchestrate(memory(), await taskFor(first)));
+        policy = { ...enabled, maxModelCalls: 4 };
+        const atLimit = await brain().orchestrate(memory(), await taskFor(first));
+        assert.deepEqual(atLimit.completion, { status: "blocked", reason: "budget" });
+        assert.equal(atLimit.calls, 4);
+        policy = enabled;
+        proposed = [search(first), { ...search(second), tool: "unavailable" }];
+        const partial = await brain().orchestrate(memory(), await taskFor(first));
+        assert.deepEqual(partial.completion, { status: "blocked", reason: "steps" });
+        proposed = [search(first)];
+        delete models.verifyObjective;
+        const absent = await brain().orchestrate(memory(), await taskFor(first));
+        assert.deepEqual(absent.completion, { status: "blocked", reason: "unavailable" });
+        assert.equal(reviews.length, before);
+      },
+    );
+
+    await t.test(
+      "malformed coverage, invented quotes, extra fields and unsupported gaps fail closed",
+      async () => {
+        const secondCheck = supported(2, rank);
+        for (const raw of [
+          null,
+          { checks: [] },
+          { checks: [supported(1, rank)] },
+          { checks: [secondCheck, secondCheck] },
+          { checks: [supported(1), secondCheck] },
+          { checks: [supported(1, qa), secondCheck] },
+          { checks: [supported(1, { ...rank, quote: "private invention" }), secondCheck] },
+          { checks: [unresolved(1, "private invention"), secondCheck] },
+          { checks: [{ ...supported(1, rank), action: "send" }, secondCheck] },
+          { ...optimistic, complete: true },
+        ]) {
+          verify(raw);
+          const result = await brain().orchestrate(memory(), await taskFor(first));
+          assert.equal(result.status, "verified");
+          assert.deepEqual(result.completion, { status: "blocked", reason: "unavailable" });
+          assert.doesNotMatch(JSON.stringify(result), /private invention/);
+          assert.equal(result.calls, 5);
+        }
+      },
+    );
+
+    await t.test("an interrupted coverage call stays charged, only the check needs retrying", async () => {
+      policy = { ...enabled, maxModelCalls: 6 };
+      const task = await taskFor(first);
+      const before = calls();
+      models.verifyObjective = async (...args) => {
+        reviews.push(args);
+        throw new Error("private upstream details");
+      };
+      const unavailable = await brain().orchestrate(memory(), task);
+      assert.deepEqual(unavailable.completion, { status: "blocked", reason: "unavailable" });
+      assert.equal(unavailable.calls, 5);
+      assert.doesNotMatch(JSON.stringify(unavailable), /private upstream/);
+      verify(optimistic);
+      const recovered = await brain().orchestrate(memory(), task);
+      assert.equal(recovered.completion?.status, "verified");
+      assert.equal(recovered.calls, 6);
+      assert.deepEqual((await brain().orchestrate(memory(), task)).completion, recovered.completion);
+      assert.equal(calls() - before, 6);
+    });
+
+    await t.test(
+      "losing a source during verification removes both the verdict and the old citation",
+      async () => {
+        models.verifyObjective = async (...args) => {
+          reviews.push(args);
+          revoked = "rank/" + actor;
+          return optimistic;
+        };
+        const task = await taskFor(first);
+        const result = await brain().orchestrate(memory(), task);
+        assert.equal(result.steps[0]?.status, "evidence_changed");
+        assert.deepEqual(result.completion, { status: "blocked", reason: "steps" });
+        assert.doesNotMatch(
+          JSON.stringify(result),
+          /rank fusion constant|example.org\/rank|The constant is 60/,
+        );
+        const stored = await db.query("SELECT objective_check FROM assignment_runs WHERE assignment=$1", [
+          task.id,
+        ]);
+        assert.deepEqual(stored.rows, [{ objective_check: null }]);
+      },
+    );
+
+    await t.test(
+      "a correction keeps the evidence and rechecks the new objective on the original allowance",
+      async () => {
+        policy = { ...enabled, maxReplans: 1, maxModelCalls: 7 };
+        const task = await taskFor(first);
+        const initial = await brain().orchestrate(memory(), task);
+        assert.equal(initial.completion?.status, "verified");
+        const next = await memory().change(task, "reassess", {
+          kind: "revise",
+          brief: {
+            ...brief,
+            objective: "Check RRF-60 and QA-10",
+            constraints: [],
+            completionCheck: task.completionCheck,
+          },
+        });
+        const result = await brain().orchestrate(memory(), next);
+        assert.equal(result.planRevision, 2);
+        assert.equal(result.steps[0]?.reused, true);
+        assert.equal(result.completion?.status, "incomplete");
+        assert.equal(result.calls, 7);
+        assert.equal(reviews.at(-1)?.[0][0]?.text, next.objective);
+      },
+    );
+
+    await t.test(
+      "a group review uses only the shared item and decision, and stops on membership change",
+      async () => {
+        const task = await taskFor("Private goal");
+        const personal = group(actor, true);
+        const joined = await personal.confirm((await personal.preview(task, "group", roster)).token);
+        const added = await group().change(joined, "add", { kind: "add", text: first });
+        const item = (await group().summary(task.id)).work[0]!.id;
+        const prior = await group().change(added, "decide", {
+          kind: "decide",
+          item,
+          text: "Use the source wording",
+        });
+        const result = await group().orchestrate(prior, item);
+        assert.equal(result.completion?.status, "verified");
+        assert.deepEqual(reviews.at(-1)?.[0], [
+          { kind: "objective", text: first },
+          { kind: "constraint", text: "Use the source wording" },
+        ]);
+        assert.doesNotMatch(
+          JSON.stringify(reviews.at(-1)),
+          /Private goal|Cite the constant|private purpose|owner|peer/,
+        );
+        assert.equal((await group().summary(task.id)).work[0]!.state, "open");
+        const edited = await group().change(prior, "correct", {
+          kind: "correct",
+          item,
+          text: "What is the retrieval constant?",
+        });
+        models.verifyObjective = async (...args) => {
+          reviews.push(args);
+          roster = [actor, "other"];
+          return optimistic;
+        };
+        const before = reviews.length;
+        await assert.rejects(group().orchestrate(edited, item));
+        assert.equal(reviews.length - before, 1);
+      },
+    );
+  });
+
   const adaptive = { ...limits, revision: "adaptive", maxReplans: 2 };
   await t.test("reordering work preserves the allowance of an unchanged specialist", async () => {
     policy = { ...adaptive, maxCallsPerSpecialist: 3 };
@@ -1698,6 +2027,35 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       await queue().stop(id);
     },
   );
+
+  await t.test("background work cannot advance a saved objective past an omitted record", async (t) => {
+    policy = { ...adaptive, objectiveVerification: "research" };
+    models.verifyObjective = async (...args) => {
+      reviews.push(args);
+      return {
+        checks: args[0].map((_, i) => ({
+          requirement: i + 1,
+          verdict: "supported",
+          gap: "",
+          evidence: [{ source: 1, quote: "RRF-60" }],
+        })),
+      };
+    };
+    t.after(() => {
+      policy = adaptive;
+      delete models.verifyObjective;
+    });
+    const { task } = await enrolled();
+    const latest = await edit(task, "Check RRF-60 and QA-١٠");
+    const before = calls();
+    assert.equal((await queue().next()).status, "stopped");
+    const result = await brain().orchestrate(memory(), latest);
+    assert.equal(result.completion?.status, "incomplete");
+    assert.equal(calls() - before, 2);
+    const forged = { ...result, completion: { status: "verified" } };
+    await assert.rejects(queue().watch(privateOrigin, forged));
+    assert.equal((await queue().next()).status, "idle");
+  });
 
   async function sharedWatch() {
     proposed = [search(first)];

@@ -1,5 +1,12 @@
 import { Budget, claim, runIdentity, stopped, type Change, type Checkpoint, type Turn } from "./runs.ts";
 import { helpOptions, linkHelp, lookup, addsEvidence, type RequestHelp } from "./coordination.ts";
+import {
+  objectiveInput,
+  objectiveReport,
+  validatedReceipt,
+  type ObjectiveReport,
+  type ObjectiveVerifier,
+} from "./completion.ts";
 import type { capabilityDiscovery, Discover } from "./capabilities.ts";
 import { activeWorkers, assign, needsSpecialists, research, type ActiveSpecialists } from "./specialists.ts";
 import type { Passage, Reader } from "./collaboration.ts";
@@ -22,6 +29,7 @@ type Result = Omit<Checkpoint, "proof" | "running"> & { citations: Passage[]; cl
 export type RunReport = {
   mode: "direct" | "delegated";
   status: "verified" | "partial" | "blocked";
+  completion?: ObjectiveReport;
   calls: number;
   reference: { id: string; revision: string; version?: string };
   planRevision: number;
@@ -58,6 +66,19 @@ export async function verifiedPages(
 }
 
 export function limits(value: Limits | null) {
+  const target = value?.objectiveVerification;
+  if (
+    target !== undefined &&
+    target !== "research" &&
+    target !== "destination" &&
+    (!target ||
+      typeof target !== "object" ||
+      Object.keys(target).join(",") !== "outlookDraftIntent" ||
+      typeof target.outlookDraftIntent !== "string" ||
+      !target.outlookDraftIntent.trim() ||
+      target.outlookDraftIntent.includes("\0"))
+  )
+    throw new Error(stopped);
   if (
     !value ||
     typeof value.revision !== "string" ||
@@ -81,6 +102,8 @@ export function limits(value: Limits | null) {
     maxReplans: value.maxReplans,
     maxCallsPerSpecialist: value.maxCallsPerSpecialist,
     allowSpecialistHelp: value.allowSpecialistHelp,
+    objectiveVerification:
+      typeof target === "object" ? { outlookDraftIntent: target.outlookDraftIntent } : target,
   };
 }
 
@@ -144,7 +167,12 @@ export function orchestrator(
   db: Database,
   scope: Scope,
   reader: Reader,
-  { plan, requestHelp, compare }: { plan?: Planner; requestHelp?: RequestHelp; compare: boolean },
+  {
+    plan,
+    requestHelp,
+    compare,
+    verifyObjective,
+  }: { plan?: Planner; requestHelp?: RequestHelp; compare: boolean; verifyObjective?: ObjectiveVerifier },
   policy: OrchestrationPolicy | undefined,
   allow: (text: string) => Promise<boolean>,
   authorize: (action: "read" | "generate", request: Request) => Promise<void>,
@@ -509,6 +537,10 @@ export function orchestrator(
           remaining,
         );
       }
+      return collectResults();
+    }
+
+    async function collectResults() {
       await guard();
       const results: Result[] = [];
       for (const [index, step] of steps.entries()) {
@@ -553,7 +585,59 @@ export function orchestrator(
       return results;
     }
 
-    function report(results: Result[], stoppedBy?: RunReport["limit"]): RunReport {
+    async function assess(results: Result[]): Promise<{ results: Result[]; completion?: ObjectiveReport }> {
+      const target = approved.objectiveVerification;
+      if (!target || !results.length || results.some((r) => r.status !== "verified")) return { results };
+      const unavailable: ObjectiveReport = { status: "blocked", reason: "unavailable" };
+      const input = objectiveInput(brief, target, history.length + 1, steps, results);
+      for (const requirement of input.requirements) await screened(requirement.text);
+      const cached = run.saved.objective_check;
+      let receipt =
+        cached?.fingerprint === input.fingerprint &&
+        cached.planRevision === history.length + 1 &&
+        Array.isArray(cached.checks) &&
+        cached.checks.length === input.requirements.length
+          ? { fingerprint: cached.fingerprint, checks: cached.checks }
+          : undefined;
+      const reused = !!receipt;
+      if (!receipt) {
+        if (!verifyObjective) return { results, completion: unavailable };
+        if (run.saved.calls >= approved.maxModelCalls)
+          return { results, completion: { status: "blocked", reason: "budget" } };
+        await beforeModel();
+        const raw = await verifyObjective(
+          structuredClone(input.requirements),
+          structuredClone(input.sources),
+          ...(typeof target === "object" ? (["outlook_draft"] as const) : []),
+        ).catch(() => null);
+        // A source, policy, member or instruction may have changed while
+        // the provider was working. Discard the original disclosure too.
+        results = await collectResults();
+        if (results.some((r) => r.status !== "verified")) return { results };
+        if (
+          objectiveInput(brief, target, history.length + 1, steps, results).fingerprint !== input.fingerprint
+        )
+          return { results, completion: unavailable };
+        receipt = await validatedReceipt(db, raw, input);
+        if (!receipt) return { results, completion: unavailable };
+      }
+      const completion = objectiveReport(input, receipt);
+      for (const item of completion.checks) {
+        if (item.gap) await screened(item.gap);
+        for (const ref of item.evidence)
+          if ((await turn.allowed(ref.quote)) !== true) throw new Error(stopped);
+      }
+      await guard();
+      await check();
+      if (!reused) await run.saveObjective(receipt, completion.status);
+      return { results, completion };
+    }
+
+    function report(
+      results: Result[],
+      stoppedBy?: RunReport["limit"],
+      completion?: ObjectiveReport,
+    ): RunReport {
       const verified = results.filter((r) => r.status === "verified").length;
       return {
         reference,
@@ -562,6 +646,9 @@ export function orchestrator(
         limit: stoppedBy,
         mode: results.some((s) => s.specialist) ? "delegated" : "direct",
         status: verified === 0 ? "blocked" : verified === steps.length ? "verified" : "partial",
+        ...(approved.objectiveVerification
+          ? { completion: completion ?? { status: "blocked" as const, reason: "steps" as const } }
+          : {}),
         calls: run.saved.calls,
         steps: results,
       };
@@ -598,9 +685,10 @@ export function orchestrator(
           if (proposed) await install(proposed, steps, change.reason);
           else heldForCapability = true;
         }
-        const results = await executePlan();
-        if (heldForCapability) return report(results);
-        if (!maxReplans || !steps.some((s) => s.status === "evidence_changed")) return report(results);
+        const { results, completion } = await assess(await executePlan());
+        if (heldForCapability) return report(results, undefined, completion);
+        if (!maxReplans || !steps.some((s) => s.status === "evidence_changed"))
+          return report(results, undefined, completion);
         if (limit()) return report(results, limit());
       }
     } catch (error) {

@@ -12,6 +12,7 @@ import {
   sourceManagement,
   type Library,
   type Models,
+  type OrchestrationLimits,
   type DraftProposal,
   type DraftSnapshot,
   type DraftOptions,
@@ -62,6 +63,7 @@ test("approved Outlook draft handoff with assignment storage and live evidence c
         : { title: "Guide", url: "https://example.org/guide" },
   };
   let modelCalls = 0;
+  let objectiveVerification: OrchestrationLimits["objectiveVerification"];
   const models: Models = {
     dimensions: 2,
     space: "test",
@@ -92,6 +94,7 @@ test("approved Outlook draft handoff with assignment storage and live evidence c
       orchestration: async () => ({
         tools: ["search"],
         revision: runPolicy,
+        objectiveVerification,
         parallelism: 1,
         maxSteps: 2,
         maxModelCalls: 12,
@@ -348,6 +351,106 @@ test("approved Outlook draft handoff with assignment storage and live evidence c
       assert.deepEqual(audit.rows, [
         { decided_by: actor, content: null, state: "verified", message_version: "1" },
       ]);
+    },
+  );
+
+  await t.test(
+    "only the specified approved draft can satisfy a destination objective after read-back",
+    async (t) => {
+      objectiveVerification = { outlookDraftIntent: "required-draft" };
+      t.after(() => {
+        objectiveVerification = undefined;
+        delete models.verifyObjective;
+        unreachable = false;
+      });
+      const action = "save an Outlook draft";
+      const task = await memory().start(
+        "complete-draft",
+        { ...brief, objective: "Verify the constant and " + action },
+        null,
+      );
+      const payloads: unknown[] = [];
+      models.verifyObjective = async (...args) => {
+        payloads.push(args);
+        return {
+          checks: [
+            { requirement: 1, verdict: "destination_required", gap: action, evidence: [] },
+            {
+              requirement: 2,
+              verdict: "supported",
+              gap: "",
+              evidence: [{ source: 1, quote: "constant of 60" }],
+            },
+          ],
+        };
+      };
+      const report = await build().orchestrate(memory(), task);
+      assert.equal(report.completion?.status, "destination_required");
+      assert.equal(payloads.length, 1);
+      assert.match(JSON.stringify(payloads), /outlook_draft/);
+      assert.doesNotMatch(JSON.stringify(payloads), /required-draft|example.org|مراجعة/);
+      const source = { ...report.reference, planRevision: report.planRevision };
+      const proposal = {
+        intent: "required-draft",
+        activity: "right",
+        source,
+        content: draft,
+        expiresAt: expires(),
+      };
+      const other = await approved({ ...proposal, intent: "unrelated", activity: "other" });
+      const unrelated = await service().execute(other);
+      assert.equal(unrelated.state, "verified");
+      assert.ok(!("completion" in unrelated));
+      const op = await approved(proposal);
+      await assert.rejects(service().reconcile(op));
+      unreachable = true;
+      const unknown = await service().execute(op);
+      assert.equal(unknown.state, "uncertain");
+      assert.ok(!("completion" in unknown));
+      unreachable = false;
+      await restart();
+      const verified = await service().reconcile(op);
+      assert.equal(verified.state, "verified");
+      assert.deepEqual(verified.completion, {
+        status: "verified",
+        target: "outlook_draft",
+        reference: source,
+      });
+      assert.match(JSON.stringify(collaborationCards("ar", new Map()).draftResult(verified)), /تفي المسودة/);
+      assert.equal(writes.filter((id) => id === op).length, 1);
+      destination.get(op)!.content = { ...draft, subject: "Human edit" };
+      const changed = await service().reconcile(op);
+      assert.equal(changed.state, "changed");
+      assert.ok(!("completion" in changed));
+      assert.equal(payloads.length, 1);
+    },
+  );
+
+  await t.test(
+    "verified steps and a forged result cannot bypass missing research evidence for a draft",
+    async (t) => {
+      objectiveVerification = "research";
+      t.after(() => {
+        objectiveVerification = undefined;
+        delete models.verifyObjective;
+      });
+      const before = writes.length;
+      models.verifyObjective = async () => ({
+        checks: [
+          { requirement: 1, verdict: "missing", gap: "retrieval setting", evidence: [] },
+          {
+            requirement: 2,
+            verdict: "supported",
+            gap: "",
+            evidence: [{ source: 1, quote: "constant of 60" }],
+          },
+        ],
+      });
+      const input = await request();
+      const forged = { ...input.source, completion: { status: "verified" } };
+      assert.equal((await service().discover(forged, input.expiresAt)).status, "warning");
+      await assert.rejects(service().propose({ ...input, source: forged }));
+      assert.equal(writes.length, before);
     },
   );
 
