@@ -15,12 +15,30 @@ import {
 import {
   collaboration,
   type CollaborationOptions,
+  type Reader,
   type AnswerReceipt,
   type EvidenceKeys,
 } from "./collaboration.ts";
 export type { CollaborationOptions, SharedChange, SharedRef, Roster } from "./collaboration.ts";
+export { openProductionDatabase } from "./production-db.ts";
+export type { CreateHost, Deployment, Delivery, ProcessRole } from "./runtime.ts";
+export { productionMicrosoft365, readProductionProfile } from "./production.ts";
+export type { ProductionProfile, ProductionHost, WorkerEvent } from "./production.ts";
+export { microsoft365 } from "./microsoft365.ts";
+export type {
+  Microsoft365Options,
+  TeamsIdentity,
+  PrivateEvent,
+  PrivateReply,
+  LibraryEvent,
+} from "./microsoft365.ts";
 export { teamsRoster } from "./teams.ts";
 export { collaborationCards, submitCollaboration } from "./cards.ts";
+import { personalMessages, isMessageKey, type MicrosoftMessages, type MessageSource } from "./messages.ts";
+import type { ConnectedMessages } from "./connected.ts";
+export type { ConnectedMessages, ConnectedGrant } from "./connected.ts";
+export type { MicrosoftMessages, MessageSource } from "./messages.ts";
+export { outlookDraftConnector, outlookSendConnector } from "./microsoft.ts";
 import type { AssignmentMemory, AssignmentRef } from "./assignments.ts";
 import type { Candidate, Database, FileRow, Hit } from "./db.ts";
 import {
@@ -39,14 +57,48 @@ import type { Library, Link, Models, Policy, Request } from "./types.ts";
 import { permittedText as screen, sourceReader, type ContentPolicy, type ReadView } from "./reading.ts";
 import { comparePlan, type AuthorityLookup } from "./conflicts.ts";
 import { linkPeople, type Directory } from "./directory.ts";
-import { orchestrator } from "./orchestration.ts";
+import { executionLimits, orchestrator } from "./orchestration.ts";
+import type { Opening } from "./intake.ts";
+export type { DraftPlanner } from "./draft-planning.ts";
+export type { Opening, Interpreter, Interpretation, IntakeResult } from "./intake.ts";
+import { capabilityDiscovery } from "./capabilities.ts";
+export type { CapabilityReport } from "./capabilities.ts";
 import { backgroundService, type BackgroundOptions } from "./background.ts";
 export type { BackgroundEvent, BackgroundOptions, BackgroundTarget } from "./background.ts";
-import { draftService, type DraftOptions } from "./drafts.ts";
+import { executionService, type ExecutionOptions } from "./execution.ts";
+export type { ExecutionOptions, ExecutionResult, AssignmentActions } from "./execution.ts";
+export type { DocumentRequest, DocumentPreview, DocumentResult, DocumentOptions } from "./documents.ts";
+export type { DocumentContent } from "./word.ts";
+export { sharePointDocuments } from "./document-drive.ts";
+export type {
+  DocumentConnector,
+  DocumentDestination,
+  DocumentTarget,
+  DocumentReceipt,
+} from "./document-drive.ts";
+import {
+  draftService,
+  type MailExecution,
+  type DraftOptions,
+  type SendOptions,
+  type MailOptions,
+} from "./drafts.ts";
 export type * from "./drafts.ts";
+export { replyAllRecipients } from "./mail.ts";
+export type { MailSelection, MailFile, MailDetails, PreparedMail, MailReceipt } from "./mail.ts";
+export type { UploadGuard } from "./upload.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
-export type { OrchestrationPolicy, Planner, Limits as OrchestrationLimits, Capability } from "./planning.ts";
+export type {
+  MailAction,
+  OrchestrationPolicy,
+  Planner,
+  Limits as OrchestrationLimits,
+  Capability,
+} from "./planning.ts";
+export type { HumanInput, InputResult } from "./clarifications.ts";
 export type { RunReport } from "./orchestration.ts";
+export type { ObjectiveVerifier, ObjectiveReport } from "./completion.ts";
+export type { Specialist, ActiveSpecialist } from "./specialists.ts";
 
 export { entraDirectory } from "./directory.ts";
 export type { Directory, DirectoryPerson } from "./directory.ts";
@@ -80,6 +132,9 @@ export type Abstention =
 
 type Configuration = {
   orchestration?: OrchestrationPolicy;
+  microsoftMessages?: MicrosoftMessages;
+  gmail?: ConnectedMessages;
+  slack?: ConnectedMessages;
   // Server-only counters. Never disclose a reason, question or source to the caller.
   onAbstention?: (reason: Abstention) => void;
   // The host must approve the cost of an additional call per stage. Both default to off.
@@ -101,7 +156,12 @@ type Configuration = {
 };
 
 type Page = Link & { page: number; version: string; partial: boolean };
-export type Citation = Page & { via?: { recordId: string; source: Page } };
+export type Citation = Page & {
+  source?: MessageSource;
+  attachment?: boolean;
+  sharedExcerpt?: true;
+  via?: { recordId: string; source: Page };
+};
 
 function citation(hit: Hit, links: Map<string, Link>, origin?: Hit): Citation {
   const page = (p: Hit) => ({
@@ -135,6 +195,9 @@ const relatedLimit = 2;
 // Construct server-side from one organisation's approved library and model configuration.
 export function companyBrain({
   orchestration,
+  microsoftMessages,
+  gmail,
+  slack,
   db,
   library,
   models,
@@ -167,6 +230,14 @@ export function companyBrain({
 
   const permittedText = (text: string, kind: "page" | "question") => screen(allowText, scope, text, kind);
 
+  const messages =
+    microsoftMessages || gmail || slack
+      ? personalMessages(db, scope.tenant, microsoftMessages, (value) => permittedText(value, "page"), {
+          gmail,
+          slack,
+        })
+      : undefined;
+
   async function guard(action: Parameters<Policy>[1], request?: Request) {
     if ((await authorize(scope, action, request)) !== true) throw new Error("Access denied");
   }
@@ -195,13 +266,15 @@ export function companyBrain({
   const connect = () => setup("connect");
   const disconnect = () => setup("disconnect");
 
-  async function syncPage() {
+  async function syncPage(seen = new Set<string>()) {
     await guard("sync");
     const source = await current(db, scope, space);
     if (!source) throw new Error("Source disconnected");
     let delta;
     try {
+      if (source.cursor_url) seen.add(source.cursor_url);
       delta = await library.changes(source.cursor_url);
+      if (delta.more && seen.has(delta.cursor)) throw new Error("Repeated delta page");
     } catch (error) {
       if (!(error instanceof ExpiredCursor) || !source.cursor_url) {
         await db.query(
@@ -226,6 +299,7 @@ export function companyBrain({
             space,
           ]);
       });
+      seen.clear();
       return { more: true, reset: true };
     }
     await guard("sync");
@@ -240,7 +314,7 @@ export function companyBrain({
     );
   }
 
-  async function indexNext() {
+  async function indexNext(revision?: string) {
     await guard("index");
     const source = await current(db, scope, space);
     if (!source) throw new Error("Source disconnected");
@@ -250,12 +324,14 @@ export function companyBrain({
       UPDATE brain_files SET attempts=attempts+1, retry_at=now()+interval '5 minutes'
       WHERE revision=(SELECT revision FROM brain_files
         WHERE generation=$1 AND status='pending' AND retry_at<=now() AND attempts<3
+          AND ($2::uuid IS NULL OR revision=$2)
         ORDER BY retry_at,item LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING item,etag,revision`,
-      [source.generation],
+      [source.generation, revision ?? null],
     );
     const file = rows[0];
     if (!file) {
+      if (revision !== undefined) return "idle" as const;
       // Pausing extraction (e.g. a budget hold) must not exhaust pending work.
       if (!graph || (await authorize(scope, "extract")) !== true) return "idle" as const;
       return indexGraph(db, source.generation, graph, async (hit) => {
@@ -323,6 +399,8 @@ export function companyBrain({
     }
     if (typeof question !== "string" || !question.trim() || question.length > 2000)
       throw new Error("Invalid question context");
+    if (saved?.focus && [...saved.focus.keys()].some(isMessageKey))
+      return answerMessages(request, question, saved);
     const view = await open(request, question, saved?.check);
     if (!view && saved) throw new Error("Source disconnected");
     if (!view || !(await permittedText(question, "question"))) return withhold("unavailable");
@@ -365,11 +443,15 @@ export function companyBrain({
     const direct: Hit[] = [];
     for (const p of initial) {
       if (!(await view.permitted(p))) return withhold("unavailable");
-      if (await view.active(p)) direct.push(p);
+      const active = await view.active(p);
+      if (saved?.preferred.includes(key(p)) && !view.governs(p)) return withhold("evidence_changed");
+      if (active) direct.push(p);
     }
     if (!direct.length) return withhold("no_permitted_evidence");
-    if (recordIds.some((id) => !direct.some((p) => p.recordIds.includes(id))))
+    if (recordIds.some((id) => !direct.some((p) => p.recordIds.includes(id)))) {
+      if (saved?.focus) saved.needsEvidence = true;
       return withhold("no_permitted_evidence");
+    }
     // An explicit ID in the question needs no document to act as a bridge.
     const { hits, origins } =
       !queryVector || recordIds.length || !direct[0]!.recordIds.length
@@ -395,6 +477,14 @@ export function companyBrain({
       if (resolution.disputed.length) {
         const links = await currentLinks();
         if (!links) return withhold("evidence_changed");
+        if (saved) {
+          for (const hit of resolution.disputed) {
+            const id = key(hit),
+              origin = origins.get(id);
+            saved.evidence.push(id);
+            if (origin) saved.origins[id] = key(origin);
+          }
+        }
         return {
           status: "conflict",
           message:
@@ -430,18 +520,25 @@ export function companyBrain({
       return { value: await operation() };
     }
 
+    let missing = false;
     const draft = await runModel(
       () =>
         models.generate(
           question,
           passages.map((p, i) => ({ id: i + 1, text: p.passage })),
+          () => {
+            missing = true;
+          },
         ),
       retryGeneration === true ? GenerationUnavailable : undefined,
     );
     if (draft.blocked) return withhold(draft.blocked);
     const claims = draft.value;
     if (!Array.isArray(claims) || claims.length > 8) return withhold("invalid_claim");
-    if (!claims.length) return withhold("no_answer");
+    if (!claims.length) {
+      if (saved && missing) saved.needsEvidence = true;
+      return withhold("no_answer");
+    }
 
     // A membership or source change while the model is running invalidates the full response.
     await check("read");
@@ -479,7 +576,7 @@ export function companyBrain({
     const links = await currentLinks();
     if (!links) return withhold("evidence_changed");
     if (saved) {
-      saved.preferred.push(...preferred.map(key));
+      for (const id of preferred.map(key)) if (!saved.preferred.includes(id)) saved.preferred.push(id);
       saved.evidence.push(...new Set(cited.map(({ passage }) => key(passage))));
       for (const id of saved.evidence) {
         const origin = origins.get(id);
@@ -558,7 +655,29 @@ export function companyBrain({
     return pages.map(({ quote: _, ...citation }) => citation);
   }
 
-  async function reopen(
+  const reopen: Reader["reopen"] = async (request, question, proof, check) => {
+    const privateKeys = proof.evidence.filter(isMessageKey);
+    if (!privateKeys.length) return reopenDocuments(request, question, proof, check);
+    if (!messages || !orchestration || !(await permittedText(question, "question"))) return [];
+    async function allowed() {
+      await check();
+      await guard("read", request);
+    }
+    await allowed();
+    const policy = executionLimits(await orchestration(Object.freeze({ ...scope }), request), request);
+    const items = await messages.reopen(request, privateKeys, allowed, policy.tools).catch(() => null);
+    if (!items) return [];
+    const evidence = proof.evidence.filter((k) => !isMessageKey(k));
+    if (evidence.length) {
+      const pages = await reopenDocuments(request, question, { ...proof, evidence }, check);
+      if (pages.length !== evidence.length) return [];
+      pages.forEach((page, i) => items.set(evidence[i]!, page));
+    }
+    await allowed();
+    return proof.evidence.map((k) => items.get(k)!);
+  };
+
+  async function reopenDocuments(
     request: Request,
     question: string,
     { evidence: cited, origins, preferred }: EvidenceKeys,
@@ -585,19 +704,129 @@ export function companyBrain({
     }));
   }
 
+  // Private mail and chats stay out of the document index. A review can
+  // combine them with authorised pages, always reopening the original records.
+  async function answerMessages(request: Request, question: string, saved: AnswerReceipt): Promise<Answer> {
+    const focus = saved.focus!;
+    const keys = [...focus.keys()];
+    const proof = { evidence: keys, origins: {}, preferred: [] };
+    async function currentPages() {
+      // A published excerpt is the only evidence for this follow-up. Never
+      // reopen a contributor's message with the requesting reader's grant.
+      if (keys.length === 1 && focus.get(keys[0]!)?.sharedExcerpt) {
+        await saved.checkAudience!();
+        await guard("read", request);
+        await guard("generate", request);
+        return [...focus.values()];
+      }
+      const pages = await reopen(request, question, proof, saved.check);
+      if (pages.length !== keys.length || pages.some((p, i) => p.quote !== focus.get(keys[i]!)?.quote)) {
+        saved.evidenceChanged = true;
+        return;
+      }
+      return pages;
+    }
+    if (!(await permittedText(question, "question"))) return insufficient;
+    const pages = await currentPages();
+    if (!pages) return insufficient;
+    await saved.checkAudience!();
+    const claims = await models.generate(
+      readableText(question),
+      pages.map((p, i) => ({ id: i + 1, text: p.quote })),
+      () => {
+        saved.needsEvidence = true;
+      },
+    );
+    if (!Array.isArray(claims) || !claims.length || claims.length > 8) return insufficient;
+    for (const claim of claims) {
+      if (
+        !claim ||
+        !Number.isSafeInteger(claim.evidence) ||
+        typeof claim.quote !== "string" ||
+        !claim.quote.trim() ||
+        typeof claim.statement !== "string" ||
+        !claim.statement.trim() ||
+        !pages[claim.evidence - 1]?.quote.includes(claim.quote) ||
+        answerProblem(question, claim.statement, claim.quote) ||
+        !(await permittedText(claim.statement, "question"))
+      )
+        return insufficient;
+    }
+    if (!(await currentPages())) return insufficient;
+    await saved.checkAudience!();
+    const checks = await models.verify(
+      question,
+      claims.map(({ statement, quote }) => ({ statement, quote })),
+    );
+    if (!Array.isArray(checks) || checks.length !== claims.length || !checks.every((x) => x === true))
+      return insufficient;
+    const confirmed = await currentPages();
+    if (!confirmed) return insufficient;
+    saved.evidence.push(...new Set(claims.map((c) => keys[c.evidence - 1]!)));
+    return {
+      status: "answered",
+      claims: claims.map((c) => ({
+        statement: c.statement,
+        citation: { ...confirmed[c.evidence - 1]!, quote: c.quote },
+      })),
+    };
+  }
+
   const sources = JSON.stringify([space, linkedLibraries.map((link) => link.drive), !!graph, compare]);
-  const execute = orchestrator(
+  const {
+    execute,
+    discover: inspectTurn,
+    activeSpecialists: activeForTurn,
+    input,
+  } = orchestrator(
     db,
     scope,
     { answer, reopen },
-    models.plan,
+    {
+      plan: models.plan,
+      verifyObjective: models.verifyObjective,
+      requestHelp: !compare || models.compare ? models.requestHelp : undefined,
+      compare,
+    },
     orchestration,
     (text) => permittedText(text, "question"),
     guard,
     sources,
+    capabilityDiscovery(db, open, models, !!graph && !!conflictResolution?.authority, messages),
   );
   const collaborate = (options: CollaborationOptions) =>
-    collaboration(db, scope.tenant, { answer, reopen, orchestrate: execute }, options);
+    collaboration(
+      db,
+      scope.tenant,
+      {
+        answer,
+        reopen,
+        mailbox: async (request, source, query, check) => {
+          if (!messages || !orchestration || !(await permittedText(query, "question")))
+            throw new Error("Mailbox unavailable");
+          const allowed = async () => {
+            await check();
+            await guard("read", request);
+            const policy = executionLimits(
+              await orchestration(Object.freeze({ ...scope }), request),
+              request,
+            );
+            if (!policy.tools.includes(source)) throw new Error("Mailbox unavailable");
+          };
+          const stamp = await messages.available(source, request, allowed);
+          if (!stamp) throw new Error("Mailbox unavailable");
+          const pages = await messages.search(source, request, allowed, query, stamp, false);
+          if ((await messages.available(source, request, allowed)) !== stamp)
+            throw new Error("Mailbox unavailable");
+          return pages;
+        },
+        orchestrate: execute,
+        discover: inspectTurn,
+        activeSpecialists: activeForTurn,
+        input,
+      },
+      options,
+    );
   const background = (options: BackgroundOptions) =>
     backgroundService(
       {
@@ -613,13 +842,60 @@ export function companyBrain({
       },
       options,
     );
-  const drafts = (memory: AssignmentMemory, options: DraftOptions) =>
-    draftService({ db, scope, sources, orchestration, reopen, collaborate }, memory, options);
-  async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef) {
-    const id = ref.id;
-    return execute(await memory.orchestration(scope, ref), async () =>
-      memory.orchestration(scope, await memory.resume(id)),
+  const mail = (memory: AssignmentMemory, options: MailOptions, execution?: MailExecution) =>
+    draftService(
+      {
+        db,
+        scope,
+        sources,
+        orchestration,
+        reopen,
+        collaborate,
+        orchestrate,
+        execution,
+        planDraft: models.planDraft,
+        mailSources: { messages, libraries: [library, ...linkedLibraries], authorize },
+        generate: (request) => guard("generate", request),
+        permit: (text, kind = "question") => permittedText(text, kind),
+      },
+      memory,
+      options,
     );
+  async function discover(memory: AssignmentMemory, ref: AssignmentRef) {
+    return inspectTurn(await memory.orchestration(scope, ref));
+  }
+  async function pendingInput(memory: AssignmentMemory, ref: AssignmentRef) {
+    return input.pending(await memory.orchestration(scope, ref));
+  }
+  async function submitInput(memory: AssignmentMemory, ref: AssignmentRef, activity: string, data: unknown) {
+    return input.submit(await memory.orchestration(scope, ref), activity, data);
+  }
+  async function activeSpecialists(memory: AssignmentMemory, ref: AssignmentRef) {
+    return activeForTurn(await memory.orchestration(scope, ref));
+  }
+  // Called only for a verified personal opening. Replies and card submissions
+  // carry references and must continue through their existing handlers.
+  async function intake(memory: AssignmentMemory, opening: Opening) {
+    if (!orchestration || !models.interpret) throw new Error("Assignment intake unavailable");
+    const source = Object.freeze({ ...scope });
+    return memory.intake(source, opening, {
+      interpret: models.interpret,
+      allow: (text) => permittedText(text, "question"),
+      approve: async (request) => {
+        const approved = executionLimits(await orchestration(source, request), request, true);
+        await guard("read", request);
+        await guard("generate", request);
+        return approved;
+      },
+    });
+  }
+  async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef, interactive = false) {
+    const id = ref.id;
+    const load = async (current: AssignmentRef) => ({
+      ...(await memory.orchestration(scope, current)),
+      interactive,
+    });
+    return execute(await load(ref), async () => load(await memory.resume(id)));
   }
   return {
     connect,
@@ -632,7 +908,35 @@ export function companyBrain({
     relationships,
     collaborate,
     background,
-    drafts,
+    execution: (memory: AssignmentMemory, options: ExecutionOptions = {}) =>
+      executionService(
+        {
+          db,
+          scope,
+          sources,
+          orchestration,
+          reopen,
+          collaborate,
+          models,
+          intake,
+          orchestrate: (memory, ref) => orchestrate(memory, ref, true),
+          submitInput,
+          mail,
+          generate: (request) => guard("generate", request),
+          permit: (text, kind = "question") => permittedText(text, kind),
+        },
+        memory,
+        options,
+      ),
+    drafts: (memory: AssignmentMemory, options: DraftOptions) =>
+      mail(memory, { ...options, action: "outlook_draft" }),
+    outbox: (memory: AssignmentMemory, options: SendOptions) =>
+      mail(memory, { ...options, action: "outlook_send" }),
+    discover,
+    activeSpecialists,
+    pendingInput,
+    submitInput,
+    intake,
     orchestrate,
   };
 }

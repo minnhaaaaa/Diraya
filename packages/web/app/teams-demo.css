@@ -1,0 +1,133 @@
+.teams-demo {
+  margin: auto;
+  width: min(94vw, 88svh, 900px);
+  max-height: 92svh;
+  background: black;
+  color: var(--paper);
+  font:
+    14px/1.35 "Manrope Variable",
+    sans-serif;
+  letter-spacing: normal;
+}
+.teams-demo::backdrop {
+  background: #000e;
+}
+.teams-demo .film-caption {
+  margin: 10px;
+}
+.teams-demo [aria-pressed="true"] {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.weave {
+  position: absolute;
+  top: 50%;
+  left: 71%;
+  width: min(52vw, 79svh, 930px);
+  aspect-ratio: 1;
+  opacity: 0;
+  pointer-events: none;
+}
+.teams-demo video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 25/18;
+  cursor: pointer;
+  box-shadow: 0 22px 90px #35569130;
+}
+.film-caption,
+.film-tools,
+.teams-demo form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.film-caption {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-bottom: 12px;
+}
+.film-tools {
+  gap: 12px;
+  background: #10121a;
+  padding: 2px 6px;
+}
+.film-tools button,
+.teams-demo form button {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  min-width: 44px;
+}
+.film-tools button:hover {
+  background: #35569170;
+}
+.film-tools svg,
+.teams-demo form svg {
+  font-size: 20px;
+}
+.film-track {
+  flex: 1;
+  height: 3px;
+  background: #ffffff40;
+}
+.film-track i {
+  display: block;
+  background: var(--paper);
+  height: 100%;
+  transform-origin: left;
+}
+.teams-demo dialog {
+  margin: auto;
+  background: var(--paper);
+  color: var(--ground);
+  padding: 24px;
+  width: min(92vw, 490px);
+  max-height: 82svh;
+  overflow: auto;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.teams-demo dialog::backdrop {
+  background: #000c;
+}
+.teams-demo dialog form {
+  border-bottom: 1px solid #0003;
+  padding-bottom: 12px;
+}
+.teams-demo dialog p {
+  margin-top: 16px;
+}
+.teams-demo dialog strong {
+  display: block;
+  color: var(--blue);
+}
+.gallery [data-scene]:not([data-scene="0"]) .copy {
+  width: 36%;
+}
+.gallery [data-scene]:not([data-scene="0"]) .copy h1 {
+  font-size: min(4.35vw, 8svh);
+}
+@media (max-width: 767px) {
+  .gallery [data-scene]:not([data-scene="0"]) .copy {
+    width: 91%;
+  }
+  .gallery [data-scene]:not([data-scene="0"]) .copy h1 {
+    font-size: min(8.7vw, 4.45svh);
+  }
+  .weave {
+    left: 50%;
+    top: 30%;
+    width: min(90vw, 50svh);
+  }
+  .film-caption {
+    font-size: 10px;
+    margin-bottom: 6px;
+  }
+  .film-tools {
+    font-size: 12px;
+    padding: 0;
+    gap: 6px;
+  }
+}

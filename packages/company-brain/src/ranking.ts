@@ -150,11 +150,15 @@ function universal(text: string) {
   );
 }
 
-export function answerProblem(question: string, statement: string, quote: string) {
+export function needsTranslation(question: string, statement: string) {
   const expected = questionLanguage(question);
-  if (expected && script(statement) !== expected && /\p{L}/u.test(statement)) return "wrong_language";
+  return !!expected && script(statement) !== expected && /\p{L}/u.test(statement);
+}
+
+export function answerProblem(question: string, statement: string, quote: string) {
+  if (needsTranslation(question, statement)) return "wrong_language";
   // Catch corrupted translations while allowing standalone product names, acronyms and identifiers.
-  if (expected === "Arabic") {
+  if (questionLanguage(question) === "Arabic") {
     for (const token of statement.match(/[\p{L}\p{M}]+/gu) ?? []) {
       const mixed = /\p{Script=Arabic}/u.test(token) && /\p{Script=Latin}/u.test(token);
       const foreign = /[^\p{Script=Arabic}\p{Script=Latin}\p{M}]/u.test(token);

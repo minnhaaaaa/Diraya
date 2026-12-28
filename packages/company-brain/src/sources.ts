@@ -118,21 +118,67 @@ async function progress(db: SQL, tenant: string, ids: string[]) {
   return rows[0]!;
 }
 
-async function impact(db: SQL, tenant: string, removed: string[]): Promise<Impact> {
+// Share the same definition between review, confirmation and withdrawal.
+// A run can use another library through a citation or its supporting page.
+// Count each live assignment once, even when it has several pending actions.
+const affected = `WITH dependencies AS (
+  SELECT assignment,revision FROM assignment_revisions
+    WHERE tenant=$1 AND NOT source_withdrawn AND (drive=ANY($2::text[]) OR evidence_drives && $2::text[])
+  UNION
+  SELECT assignment,revision FROM assignment_runs WHERE tenant=$1 AND evidence_drives && $2::text[]
+  UNION
+  SELECT g.assignment,g.revision FROM assignment_groups g JOIN assignment_findings f USING(tenant,assignment)
+    WHERE g.tenant=$1 AND f.shared_at IS NOT NULL AND f.drives && $2::text[]
+  UNION
+  SELECT assignment,revision FROM assignment_documents WHERE tenant=$1 AND state='pending'
+    AND (drive IS NULL OR drive=ANY($2::text[]))
+  UNION
+  SELECT assignment,revision FROM assignment_drafts d WHERE tenant=$1 AND state IN ('pending','approved')
+    AND EXISTS (SELECT 1 FROM jsonb_array_elements(d.content #> '{delivery,selected,attachments}') file
+      WHERE file->>'source'='sharepoint' AND file->>'drive'=ANY($2::text[]))
+)`;
+
+async function impact(db: SQL, tenant: string, source: SourceName, removed: string[]): Promise<Impact> {
+  if (source !== "sharepoint" && source !== "outlook") return { files: 0, assignments: 0 };
   const { rows } = await db.query<Impact>(
-    `
+    source === "sharepoint"
+      ? `${affected}
     SELECT (SELECT count(*)::int FROM brain_sources s JOIN brain_files f USING(generation)
       WHERE s.tenant=$1 AND s.drive=ANY($2::text[])) AS files,
-    (SELECT count(*)::int FROM assignments a JOIN assignment_revisions r
-      ON a.tenant=r.tenant AND a.id=r.assignment AND a.revision=r.revision
-      WHERE a.tenant=$1 AND (((r.drive=ANY($2::text[]) OR r.evidence_drives && $2::text[])
-        AND NOT r.source_withdrawn) OR EXISTS (
-          SELECT 1 FROM assignment_groups g JOIN assignment_findings f USING(tenant,assignment)
-          WHERE g.tenant=a.tenant AND g.assignment=a.id AND g.revision=a.revision
-          AND f.shared_at IS NOT NULL AND f.drives && $2::text[]))) AS assignments`,
+    (SELECT count(*)::int FROM assignments a JOIN dependencies d
+      ON d.assignment=a.id AND d.revision=a.revision WHERE a.tenant=$1) AS assignments`
+      : `SELECT 0 AS files,count(DISTINCT assignment)::int AS assignments FROM assignment_drafts
+     WHERE tenant=$1 AND resource=ANY($2::text[]) AND state IN ('pending','approved')`,
     [tenant, removed],
   );
   return rows[0]!;
+}
+
+async function withdrawPreviews(tx: SQL, tenant: string, source: SourceName, removed: string[]) {
+  const params = [tenant, removed];
+  if (source === "outlook") {
+    await tx.query(
+      `UPDATE assignment_drafts SET state='superseded',content=NULL WHERE tenant=$1
+      AND resource=ANY($2::text[]) AND state IN ('pending','approved')`,
+      params,
+    );
+  }
+  if (source !== "sharepoint") return;
+  // Never erase an attempted write or its reconciliation receipt.
+  await tx.query(
+    `${affected}, cleared AS (
+    UPDATE assignment_documents SET state='superseded',content=NULL WHERE tenant=$1 AND state='pending'
+      AND (assignment,revision) IN (SELECT * FROM dependencies)
+  ) UPDATE assignment_drafts SET state='superseded',content=NULL
+    WHERE tenant=$1 AND state IN ('pending','approved') AND (assignment,revision) IN (SELECT * FROM dependencies)`,
+    params,
+  );
+  await tx.query(
+    `UPDATE assignment_runs SET evidence_drives=ARRAY(
+    SELECT unnest(evidence_drives) EXCEPT SELECT unnest($2::text[]))
+    WHERE tenant=$1 AND evidence_drives && $2::text[]`,
+    params,
+  );
 }
 
 export function sourceManagement({ db, admin, authorize, connectors, models, reconcile }: Settings) {
@@ -260,8 +306,7 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
             "SELECT drive FROM brain_sources WHERE tenant=$1 AND drive=ANY($2::text[]) FOR UPDATE",
             [tenant, removed],
           );
-        const affected =
-          source === "sharepoint" ? await impact(tx, tenant, removed) : { files: 0, assignments: 0 };
+        const affected = await impact(tx, tenant, source, removed);
         if (input.action !== "confirm") {
           const { rows } = await tx.query<{ token: string }>(
             `
@@ -294,6 +339,7 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
           [tenant, actor, source, input.token],
         );
         if (!consumed.rows.length) throw new Error(changed);
+        await withdrawPreviews(tx, tenant, source, removed);
       } else if (previous) throw new Error(changed);
 
       if (source === "sharepoint") {

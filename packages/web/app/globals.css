@@ -268,28 +268,6 @@ details p {
   inset: 0;
   pointer-events: none;
 }
-.poster {
-  position: absolute;
-  inset: max(86px, 10svh) 2.3vw 33%;
-  color: var(--violet);
-}
-.poster svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  transform-origin: 0 0;
-  overflow: visible;
-  fill: currentColor;
-  font:
-    100px "Archivo Black",
-    sans-serif;
-  letter-spacing: -0.055em;
-}
-.poster svg:not(:first-child):not([style]) {
-  visibility: hidden;
-}
-.print,
 .paper {
   position: absolute;
   top: 50%;
@@ -299,15 +277,6 @@ details p {
   border-radius: 9px;
   transform: translateY(110vh);
   will-change: transform;
-}
-.print {
-  background: url(/gallery.webp) no-repeat;
-  background-size: 301% 201%;
-  box-shadow: 0 20px 40px #0003;
-}
-.print:nth-child(3),
-.print:nth-child(5) {
-  width: min(21vw, 32svh);
 }
 .paper {
   width: min(22vw, 36svh);
@@ -461,9 +430,6 @@ details p {
   margin: 0 0 26px;
 }
 @media (max-width: 767px) {
-  .poster {
-    inset: 78px 3% 40%;
-  }
   .copy,
   [data-scene="2"] .copy,
   [data-scene="0"] .copy {
@@ -485,13 +451,6 @@ details p {
   .kicker {
     font-size: 10px;
     margin-bottom: 13px;
-  }
-  .print {
-    width: min(30vw, 21svh);
-  }
-  .print:nth-child(3),
-  .print:nth-child(5) {
-    width: min(33vw, 24svh);
   }
   .paper {
     width: min(39vw, 23svh);
@@ -548,9 +507,6 @@ details p {
   header {
     padding-block: 8px;
   }
-  .poster {
-    top: 65px;
-  }
   .director,
   .controls {
     bottom: 1.5svh;
@@ -587,9 +543,6 @@ header {
   [data-scene="0"] p {
     font-size: clamp(14px, 1.1vw, 20px);
   }
-  .poster {
-    bottom: 34%;
-  }
 }
 @media (max-width: 380px) {
   .counter {
@@ -602,10 +555,6 @@ header {
     left: 4%;
     transform: none;
   }
-}
-.poster svg {
-  word-spacing: 0.1em;
-  letter-spacing: -0.045em;
 }
 .verbs svg {
   position: absolute;
@@ -769,36 +718,10 @@ header {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .opening ~ main .poster svg {
-    animation: headline-in 0.84s 3.46s cubic-bezier(0.22, 0.7, 0.2, 1) both;
-  }
-  .opening ~ main .poster svg:nth-child(2) {
-    animation-delay: 3.55s;
-    animation-name: headline-back;
-  }
-  .opening ~ main .poster svg:nth-child(3) {
-    animation-delay: 3.64s;
-  }
   .opening ~ main .reveal,
   .opening ~ main .controls,
   .opening ~ header {
     animation: arrive 0.65s 3.5s both;
-  }
-}
-@keyframes headline-in {
-  from {
-    translate: -110%;
-  }
-  to {
-    translate: 0;
-  }
-}
-@keyframes headline-back {
-  from {
-    translate: 110%;
-  }
-  to {
-    translate: 0;
   }
 }
 @keyframes arrive {
@@ -815,4 +738,10 @@ header {
   :not(.motion-enabled) > .opening {
     display: none;
   }
+}
+.intro-paused .opening,
+.intro-paused .opening *,
+.intro-paused main *,
+.intro-paused header {
+  animation-play-state: paused !important;
 }

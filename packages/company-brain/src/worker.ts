@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { GraphThrottle } from "./sharepoint.ts";
 import type { BackgroundEvent } from "./background.ts";
 import type { companyBrain } from "./index.ts";
 
@@ -10,7 +11,7 @@ type Event =
   | "sync_error"
   | Exclude<Awaited<ReturnType<Brain["indexNext"]>>, "idle">;
 
-function validateInterval(ms: number) {
+export function validateInterval(ms: number) {
   if (!Number.isSafeInteger(ms) || ms < 1000 || ms > 2_147_483_647)
     throw new Error("Invalid polling interval");
 }
@@ -50,41 +51,58 @@ export async function runWorker(
 ) {
   validateInterval(intervalMs);
   let nextSync = 0;
+  let backoff = 0;
+  async function pause(error: unknown) {
+    if (error instanceof GraphThrottle) {
+      backoff = Math.max(intervalMs, Math.min(60_000, backoff * 2 || 1000));
+      await wait(Math.max(backoff, error.delay), signal);
+    } else {
+      await wait(intervalMs, signal);
+    }
+  }
   while (!signal.aborted) {
     if (Date.now() >= nextSync) {
-      try {
+      const seen = new Set<string>();
+      let more = true;
+      while (more && !signal.aborted) {
         let page;
-        do {
-          page = await brain.syncPage();
-          if (page.reset) report("reset");
-          if (signal.aborted) return;
-        } while (page.more);
-        report("reconciled");
-      } catch {
-        report("sync_error");
-        // Do not continue feeding the model when the source cannot be verified.
-        await wait(intervalMs, signal);
-        continue;
+        try {
+          page = await brain.syncPage(seen);
+        } catch (error) {
+          await report("sync_error");
+          await pause(error);
+          break;
+        }
+        if (page.reset) await report("reset");
+        more = page.more;
       }
+      if (more || signal.aborted) continue;
+      await report("reconciled");
       nextSync = Date.now() + intervalMs;
     }
     if (signal.aborted) return;
+    let state: Awaited<ReturnType<Brain["indexNext"]>>;
     try {
-      const state = await brain.indexNext();
-      if (state !== "idle") {
-        report(state);
-        continue;
-      }
-    } catch {
-      report("index_error");
+      state = await brain.indexNext();
+    } catch (error) {
+      await report("index_error");
+      await pause(error);
+      continue;
     }
-    await wait(Math.max(1, nextSync - Date.now()), signal);
+    backoff = 0;
+    if (state !== "idle") await report(state);
+    else await wait(Math.max(1, nextSync - Date.now()), signal);
   }
 }
 
 async function wait(ms: number, signal: AbortSignal) {
   try {
-    await sleep(ms, undefined, { signal });
+    // Node clamps overflowing delays to one millisecond.
+    while (ms > 0 && !signal.aborted) {
+      const duration = Math.min(ms, 2_147_483_647);
+      await sleep(duration, undefined, { signal });
+      ms -= duration;
+    }
   } catch (error) {
     if (!signal.aborted) throw error;
   }

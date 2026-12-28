@@ -13,6 +13,11 @@ CREATE TABLE IF NOT EXISTS assignments (
   UNIQUE (tenant, owner_id, conversation, start_activity)
 );
 
+-- Hold a private Teams turn across lookup, planning, approval and receipt.
+-- Expiry permits recovery after a host exits. Never hold a SQL transaction over Graph.
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS turn_token uuid;
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS turn_until timestamptz;
+
 -- One row per accepted instruction. Only the claim and outcome of a pending
 -- question can change. Evidence keys point to the versioned company index.
 CREATE TABLE IF NOT EXISTS assignment_revisions (
@@ -45,6 +50,10 @@ CREATE TABLE IF NOT EXISTS assignment_revisions (
 -- Withdrawing a library stops its dependent question even if a later admin
 -- reconnects the same drive. A fresh question requires a new instruction.
 ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS source_withdrawn boolean NOT NULL DEFAULT false;
+-- A pending opening has a private delivery receipt, never an executable
+-- revision. Only validated role labels travel with the accepted brief.
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS intake jsonb;
+ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS interpretation jsonb;
 -- Map a cited chunk key to the authorised chunk that led to it. Store no
 -- record identifiers, document metadata or excerpts in assignment history.
 ALTER TABLE assignment_revisions ADD COLUMN IF NOT EXISTS evidence_origins jsonb NOT NULL DEFAULT '{}';
@@ -119,6 +128,9 @@ CREATE TABLE IF NOT EXISTS assignment_findings (
   FOREIGN KEY (tenant,assignment) REFERENCES assignment_groups ON DELETE CASCADE
 );
 
+-- Store the approved range, never a copy of an employee's mail.
+ALTER TABLE assignment_findings ADD COLUMN IF NOT EXISTS mail_excerpt jsonb;
+
 -- Group instructions belong only to the confirmed audience. The private
 -- assignment revision stays with the original owner.
 ALTER TABLE assignment_groups ADD COLUMN IF NOT EXISTS shared_objective text;
@@ -169,12 +181,36 @@ CREATE TABLE IF NOT EXISTS assignment_runs (
   CHECK ((attempt IS NULL) = (lease_until IS NULL))
 );
 
+-- Preserve the affected libraries across PDF replacements. The assignment-only
+-- installation has no document index. Reapplying this migration is safe.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS evidence_drives text[];
+DO $$
+BEGIN
+  IF to_regprocedure('brain_run_drives(text,jsonb)') IS NOT NULL THEN
+    UPDATE assignment_runs SET evidence_drives=brain_run_drives(tenant,steps) WHERE evidence_drives IS NULL;
+    ALTER TABLE assignment_runs ALTER COLUMN evidence_drives SET DEFAULT '{}';
+  END IF;
+END $$;
+
 -- Existing runs remain usable under their original, single-version policy.
 -- Only compatible adaptive runs can share a request allowance and evidence.
+-- Keep an expiring proposal reservation separate from approval and dispatch.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS draft_token uuid;
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS draft_until timestamptz;
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS continuity text;
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS basis text;
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS plan_changes jsonb NOT NULL DEFAULT '[]'
   CHECK (jsonb_typeof(plan_changes) = 'array');
+
+-- A coverage receipt contains only a fingerprint, verdicts and offsets
+-- into the current requirements and evidence. Reopen sources on each use.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS objective_check jsonb
+  CHECK (jsonb_typeof(objective_check) = 'object');
+
+-- A pending question is scoped to one plan and the current chat.
+-- Replies live only in the ordinary assignment revision or group decision.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS human_input jsonb
+  CHECK (jsonb_typeof(human_input) = 'object');
 
 -- An explicit subscription points at a verified run. Only the worker holding
 -- the current lease can advance it. No prompts, responses or credentials.
@@ -202,7 +238,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS assignment_watch_target
   ON assignment_watches(tenant,assignment,(group_version>0),subject);
 CREATE INDEX IF NOT EXISTS assignment_watch_due ON assignment_watches(tenant,drive,available_at);
 
--- Only the original personal chat can review an Outlook draft. Its text
+-- The original personal chat reviews a specific Outlook action. Its text
 -- is separate from research, shared findings and the company index.
 CREATE TABLE IF NOT EXISTS assignment_drafts (
   tenant text NOT NULL,
@@ -239,6 +275,47 @@ CREATE TABLE IF NOT EXISTS assignment_drafts (
   CHECK ((content IS NOT NULL) = (state IN ('pending','approved'))),
   CHECK (state <> 'verified' OR (message_id IS NOT NULL AND message_version IS NOT NULL AND checked_at IS NOT NULL))
 );
+-- Existing approvals are always draft-only. Keep the action immutable across retries.
+ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_action text NOT NULL
+  DEFAULT 'outlook_draft' CHECK (mail_action IN ('outlook_draft','outlook_send'));
+-- Keep only the delivery kind, file count and receipt digest after dispatch.
+ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_receipt jsonb;
+-- The upload phase and immutable draft ID survive a restart. Never store a session URL.
+ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_upload jsonb;
 -- One outstanding proposal or committed attempt per logical request.
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_draft_intent
   ON assignment_drafts(tenant,assignment,intent) WHERE state NOT IN ('rejected','superseded');
+
+-- A coordinated email cannot bypass its prerequisite documents through a standalone handler.
+ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS execution_digest text;
+
+-- Each approved document has one durable write claim. Never persist a token,
+-- preauthenticated transfer URL or the Word file. Clear the text on decision.
+CREATE TABLE IF NOT EXISTS assignment_documents (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  revision bigint NOT NULL,
+  actor text NOT NULL,
+  conversation text NOT NULL,
+  intent text NOT NULL,
+  operation uuid NOT NULL,
+  binding text NOT NULL,
+  state text NOT NULL CHECK (state IN ('pending','superseded','rejected','uncertain','changed','verified')),
+  content jsonb,
+  digest text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  decided_at timestamptz,
+  item_id text,
+  item_version text,
+  checked_at timestamptz,
+  PRIMARY KEY (tenant, operation),
+  FOREIGN KEY (tenant,assignment,revision) REFERENCES assignment_revisions ON DELETE CASCADE,
+  CHECK ((state='pending') = (content IS NOT NULL)),
+  CHECK(state<>'verified' OR (item_id IS NOT NULL AND item_version IS NOT NULL AND checked_at IS NOT NULL))
+);
+-- Older pending previews have an opaque binding but no recoverable destination.
+ALTER TABLE assignment_documents ADD COLUMN IF NOT EXISTS drive text;
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_document_intent
+  ON assignment_documents(tenant,assignment,intent) WHERE state NOT IN ('superseded','rejected');
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_document_binding
+  ON assignment_documents(tenant,assignment,intent,binding);

@@ -24,7 +24,11 @@ export function claudeAnswers(apiKey: () => Promise<string>, model: string, requ
           // Haiku 5.5 defaults to adaptive thinking. Reserve the short output budget for the JSON.
           thinking: model === "claude-haiku-5-5" ? { type: "disabled" } : undefined,
           max_tokens:
-            name === "extract_relationships" || name === "plan_evidence"
+            name === "extract_relationships" ||
+            name === "plan_evidence" ||
+            name === "plan_draft" ||
+            name === "interpret_assignment" ||
+            name === "verify_objective"
               ? 1536
               : name === "check_evidence"
                 ? 128

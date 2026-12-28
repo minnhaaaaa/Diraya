@@ -4,9 +4,9 @@ import "@fontsource-variable/manrope";
 import "./globals.css";
 
 export const metadata = {
-  title: "Diraya | دراية — Your company AI",
+  title: "Diraya | دراية — One Company Brain. Multiplayer AI.",
   description:
-    "Explore Diraya, a bilingual AI agent designed for UAE teams working in Microsoft Teams.",
+    "Work with colleagues and one shared AI agent in the software your organisation already uses. Find company policies and review drafts together.",
   icons: { icon: "/diraya.svg" },
 };
 

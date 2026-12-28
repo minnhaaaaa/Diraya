@@ -1,0 +1,325 @@
+.project {
+  isolation: isolate;
+  overflow: clip;
+}
+.sequence {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.sequence > * {
+  grid-area: 1 / 1;
+}
+.grains {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.grains canvas {
+  width: 52%;
+  height: 85%;
+  margin-right: 1vw;
+}
+.project-section {
+  position: relative;
+  margin-left: 7vw;
+  width: 41vw;
+}
+.project small {
+  display: block;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-weight: 700;
+  margin-bottom: 24px;
+}
+.project p {
+  font-size: clamp(16px, 1.25vw, 21px);
+  line-height: 1.55;
+  margin: 1.2em 0 0;
+  text-wrap: pretty;
+}
+#savings,
+#calls {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100svh;
+  padding: 14svh 0;
+}
+#savings h2 {
+  font-size: 8.9vw;
+  font-weight: 500;
+  white-space: nowrap;
+}
+#savings p,
+#calls p {
+  max-width: 39ch;
+  color: #f7f7ffce;
+}
+#handoff {
+  padding: 15svh 0 3svh;
+}
+#handoff h2 {
+  font-size: clamp(36px, 4.2vw, 84px);
+}
+.handoff {
+  margin: 6svh 0 3svh;
+  padding-bottom: 12svh;
+}
+.handoff article {
+  position: sticky;
+  top: 18svh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--paper);
+  color: var(--ground);
+  min-height: clamp(340px, 58svh, 680px);
+  margin-bottom: 12svh;
+  padding: clamp(24px, 3.2vw, 66px);
+  transform-origin: center top;
+}
+.handoff article:nth-child(2) {
+  top: 21svh;
+  color: var(--paper);
+  background: var(--blue);
+}
+.handoff article:last-child {
+  top: 24svh;
+  margin-bottom: 0;
+}
+.handoff h3 {
+  font-size: clamp(48px, 6vw, 118px);
+  font-weight: 550;
+  line-height: 1.06;
+  letter-spacing: -0.055em;
+  text-wrap: balance;
+}
+.project blockquote {
+  font-size: clamp(24px, 2.25vw, 44px);
+  letter-spacing: -0.04em;
+  line-height: 1.23;
+  margin-top: 32px;
+}
+#videos {
+  margin: 0;
+  padding: 14svh 7vw;
+  width: 100%;
+}
+#videos .project-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 48px;
+  gap: 2vw;
+}
+.project figure {
+  aspect-ratio: 16/9;
+  background: var(--blue);
+  position: relative;
+  padding: 6%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  isolation: isolate;
+}
+.project figure::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(#0008, transparent, #000c),
+    url(/office.webp) center/cover;
+  filter: grayscale(1);
+  mix-blend-mode: luminosity;
+  opacity: 0.85;
+}
+.project figure + figure::before {
+  background:
+    linear-gradient(#0008, transparent, #000c),
+    url(/hajar.webp) center/cover;
+}
+.project figcaption {
+  font-size: clamp(32px, 4.2vw, 84px);
+  letter-spacing: -0.055em;
+  font-weight: 600;
+  line-height: 1.1;
+}
+.gallery #faq h2 {
+  position: sticky;
+  top: 18svh;
+  align-self: start;
+}
+@media (max-width: 767px) {
+  .grains {
+    height: 40svh;
+
+    align-items: end;
+    justify-content: center;
+    z-index: 2;
+    background: linear-gradient(black 90%, transparent);
+  }
+  .grains canvas {
+    width: 100%;
+    height: 76%;
+    margin: 0;
+  }
+  .project-section {
+    width: 86vw;
+  }
+  #savings,
+  #calls {
+    padding: 42svh 0 10svh;
+  }
+  #savings h2 {
+    font-size: 17vw;
+  }
+  #handoff {
+    padding-top: 42svh;
+  }
+  .handoff article {
+    top: 40svh;
+    min-height: 42svh;
+  }
+  .handoff article:nth-child(2) {
+    top: 42svh;
+  }
+  .handoff article:last-child {
+    top: 44svh;
+  }
+  .project small {
+    font-size: 11px;
+    margin-bottom: 16px;
+  }
+  .project p {
+    font-size: 15px;
+  }
+  #videos .project-grid {
+    grid-template-columns: 1fr;
+    gap: 22px;
+  }
+  .gallery #faq h2 {
+    position: static;
+  }
+}
+@media (prefers-reduced-motion: reduce), (max-height: 650px) {
+  .handoff article:nth-child(n) {
+    position: relative;
+    top: auto;
+    margin-bottom: 22px;
+    transform: none !important;
+    filter: none !important;
+  }
+  .handoff {
+    padding-bottom: 0;
+  }
+}
+@media (max-height: 520px) and (max-width: 767px) {
+  .sequence {
+    display: block;
+  }
+  .grains {
+    position: relative;
+    margin: 0;
+    height: 52svh;
+  }
+  #savings,
+  #handoff,
+  #calls {
+    padding: 12svh 0;
+  }
+}
+.roi {
+  margin-top: clamp(24px, 4svh, 52px);
+  padding-top: clamp(20px, 3svh, 40px);
+  border-top: 1px solid #f7f7ff40;
+}
+.roi small {
+  margin-bottom: 12px;
+}
+.roi h3 {
+  font-size: clamp(26px, 2.55vw, 52px);
+  letter-spacing: -0.045em;
+  line-height: 1.12;
+  font-weight: 550;
+}
+#savings .roi p {
+  margin: 0.8em 0;
+  max-width: 48ch;
+}
+.roi b {
+  color: var(--paper);
+}
+.roi summary {
+  padding: 12px 0;
+  min-height: 44px;
+  font-size: 16px;
+  display: list-item;
+}
+@media (max-width: 767px) {
+  .roi details {
+    scroll-margin-top: 42svh;
+  }
+}
+.handoff .study {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 12px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.lookup {
+  margin-top: 2rem;
+}
+.lookup small {
+  margin-bottom: 1rem;
+}
+.lookup div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 0.55rem 1rem;
+  font-size: clamp(14px, 1.1vw, 19px);
+}
+.lookup b {
+  font-variant-numeric: tabular-nums;
+}
+.lookup div::after {
+  content: "";
+  grid-column: 1 / -1;
+  height: 6px;
+  background: var(--paper);
+}
+.lookup div + div {
+  margin-top: 1.2rem;
+}
+.lookup div + div::after {
+  background: var(--blue);
+  width: calc(100% / 3);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .lookup div::after {
+      transform-origin: left;
+      animation: compare-time linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 20%;
+    }
+  }
+}
+@keyframes compare-time {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}

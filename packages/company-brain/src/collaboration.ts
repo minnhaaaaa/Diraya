@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { AssignmentRef, PrivateChat } from "./assignments.ts";
 import type { Answer, Citation } from "./index.ts";
 import { evidenceDrives, sourceLock, type Database, type SQL } from "./db.ts";
+import { isMessageKey, lockMessages } from "./messages.ts";
 import { readableText } from "./ranking.ts";
 import {
   canChange,
@@ -13,7 +14,11 @@ import {
   type WorkChange,
 } from "./progress.ts";
 import type { Request } from "./types.ts";
+import { consumeInput, type InputClaim, type InputService } from "./clarifications.ts";
+import type { Decide } from "./runs.ts";
 import type { Orchestrate } from "./orchestration.ts";
+import type { Discover } from "./capabilities.ts";
+import type { ActiveSpecialists } from "./specialists.ts";
 
 type Chat = PrivateChat & { kind: "personal" | "group" };
 export type Roster = (
@@ -41,7 +46,21 @@ type Access = SharedRef &
     report?: "working" | "blocked" | "done";
   }>;
 
+type Mailbox = "outlook" | "gmail";
+type MailSpan = { source: Mailbox; at: number; length: number };
 export type CollaborationOptions = {
+  // This authority is independent of membership. Check the original employee's
+  // right to share this exact excerpt with every current reader, on every read.
+  authorizeMailbox?: (
+    access: Access,
+    selection: Readonly<{
+      contributor: string;
+      source: Mailbox;
+      phase: "search" | "reopen" | "disclose";
+      message?: string;
+      excerpt?: string;
+    }>,
+  ) => Promise<boolean>;
   chat: Chat;
   // Host resolves current eligibility, assignment and source disclosure policy.
   authorize: (access: Access) => Promise<boolean>;
@@ -59,10 +78,20 @@ export type AnswerReceipt = EvidenceKeys & {
   checkAudience?: () => Promise<void>;
   focus?: Map<string, Passage>;
   evidenceChanged?: boolean;
+  needsEvidence?: boolean;
 };
 export type Passage = Citation & { quote: string };
 export type Reader = {
+  mailbox?: (
+    request: Request,
+    source: Mailbox,
+    query: string,
+    check: () => Promise<void>,
+  ) => Promise<Map<string, Passage>>;
+  discover?: Discover;
+  activeSpecialists?: ActiveSpecialists;
   orchestrate?: Orchestrate;
+  input?: InputService;
   answer: (request: Request, question: string, receipt: AnswerReceipt) => Promise<Answer>;
   reopen: (
     request: Request,
@@ -75,7 +104,13 @@ export type Reader = {
 type Group = SharedRef &
   Audience & { objective: string; purpose: string; lead: string; status: Status; updatedAt: Date };
 type Proposal = Audience & SharedRef & { objective: string; lead: string; status: Status };
-type Proof = { passage: string; origin: string | null; preferred: string[] };
+type Proof = {
+  passage: string;
+  origin: string | null;
+  preferred: string[];
+  actor?: string;
+  mail_excerpt?: MailSpan | null;
+};
 type Finding = Proof & { id: string; actor: string; fingerprint: string; sharedAt: Date };
 type SharedFinding = { id: string; actor: string; sharedAt: Date; citation: Passage };
 const unavailable = "Collaboration unavailable";
@@ -324,7 +359,55 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
 
   type Session = Awaited<ReturnType<typeof session>>;
 
+  async function mailboxAccess(
+    s: Session,
+    contributor: string,
+    source: Mailbox,
+    phase: "search" | "reopen" | "disclose",
+    message?: string,
+    excerpt?: string,
+  ) {
+    requireAccess(s.group.audience.includes(contributor) && (source === "gmail" || source === "outlook"));
+    requireAccess(
+      (await options.authorizeMailbox?.(
+        s.a,
+        Object.freeze({ contributor, source, phase, message, excerpt }),
+      )) === true,
+    );
+  }
+  async function discloseMail(s: Session, proof: Proof): Promise<Passage | undefined> {
+    const span = proof.mail_excerpt,
+      contributor = proof.actor;
+    if (!span || !contributor || !isMessageKey(proof.passage)) return;
+    const { source, at, length } = span;
+    requireAccess(Number.isSafeInteger(at) && at >= 0 && Number.isSafeInteger(length) && length > 0);
+    const check = async () => {
+      await s.checkAudience();
+      await mailboxAccess(s, contributor, source, "reopen", proof.passage);
+    };
+    const request = Object.freeze({
+      ...s.request(false),
+      actor: contributor,
+      audience: Object.freeze([contributor]),
+    });
+    await check();
+    const [page] = await reader.reopen(
+      request,
+      s.group.objective,
+      { evidence: [proof.passage], origins: {}, preferred: [] },
+      check,
+    );
+    if (!page || page.source !== source || page.attachment || at + length > page.quote.length) return;
+    const quote = page.quote.slice(at, at + length);
+    if (!(await screened(s.a, quote))) return;
+    await mailboxAccess(s, contributor, source, "disclose", proof.passage, quote);
+    await s.checkAudience();
+    // Group views contain no private deep link, subject, message ID or sender.
+    return { sharedExcerpt: true, title: "", url: "", version: "", quote, page: 1, partial: true };
+  }
   async function disclose(s: Session, proof: Proof) {
+    if (proof.mail_excerpt || isMessageKey(proof.passage))
+      return discloseMail(s, proof).catch(() => undefined);
     const keys = {
       evidence: [proof.passage],
       origins: proof.origin ? { [proof.passage]: proof.origin } : {},
@@ -343,7 +426,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     const findings: SharedFinding[] = [];
     if (group.status !== "cancelled") {
       const { rows } = await db.query<Finding>(
-        `SELECT id,actor,passage,origin,preferred,fingerprint,shared_at AS "sharedAt" FROM assignment_findings
+        `SELECT id,actor,passage,origin,preferred,mail_excerpt,fingerprint,shared_at AS "sharedAt" FROM assignment_findings
          WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL ORDER BY shared_at,id`,
         [tenant, group.id],
       );
@@ -388,6 +471,8 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     };
     const result = await reader.answer(s.request(kind === "group"), question, receipt);
     if (finding) await approved();
+    if (finding?.mail_excerpt && result.status === "answered")
+      for (const claim of result.claims) requireAccess(await screened(s.a, claim.statement));
     await s.checkAudience();
     return { result, receipt };
   }
@@ -398,7 +483,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     valid(findingId);
     // An explicit follow-up sees the one shared passage, never its author's question.
     const { rows } = await db.query<Finding>(
-      `SELECT passage,origin,preferred,fingerprint
+      `SELECT actor,passage,origin,preferred,mail_excerpt,fingerprint
       FROM assignment_findings WHERE tenant=$1 AND assignment=$2 AND id::text=$3 AND shared_at IS NOT NULL`,
       [tenant, s.group.id, findingId],
     );
@@ -423,19 +508,78 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
         result.claims[claim] &&
         fingerprint(citation) === fingerprint(result.claims[claim]!.citation),
     );
+    return saveFinding(s, proof, citation);
+  }
+
+  async function lookupMail(s: Session, source: Mailbox, query: string) {
+    requireAccess(kind === "personal" && reader.mailbox && s.group.status === "active");
+    requireAccess(
+      typeof query === "string" &&
+        query.length <= 160 &&
+        /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'_@-]*$/u.test(query) &&
+        !/\b(?:AND|OR|NOT|NEAR)\b/u.test(query),
+    );
+    const check = async () => {
+      await s.checkAudience();
+      await mailboxAccess(s, actor, source, "search");
+    };
+    await check();
+    const hits = await reader.mailbox(s.request(false), source, query, check);
+    await check();
+    return [...hits]
+      .filter(([, page]) => page.source === source && !page.attachment)
+      .map(([passage, page]) => ({
+        choice: fingerprint([tenant, actor, conversation, refOf(s.group), source, query, passage]),
+        passage,
+        page,
+      }));
+  }
+  async function searchMailbox(ref: SharedRef, source: Mailbox, query: string) {
+    const s = await session(ref.id, "propose", refOf(ref));
+    return (await lookupMail(s, source, query)).map(({ choice, page }) => ({ choice, page }));
+  }
+  async function previewMailbox(
+    ref: SharedRef,
+    selection: { source: Mailbox; query: string; choice: string; quote: string },
+  ) {
+    const { source, query, choice, quote } = selection;
+    valid(quote);
+    const s = await session(ref.id, "propose", refOf(ref));
+    const hit = (await lookupMail(s, source, query)).find((h) => h.choice === choice);
+    requireAccess(hit);
+    const at = hit.page.quote.indexOf(quote);
+    requireAccess(at >= 0);
+    const proof: Proof = {
+      actor,
+      passage: hit.passage,
+      origin: null,
+      preferred: [],
+      mail_excerpt: { source, at, length: quote.length },
+    };
+    const citation = await disclose(s, proof);
+    requireAccess(citation && citation.quote === quote);
+    return saveFinding(s, proof, citation);
+  }
+
+  async function saveFinding(s: Session, proof: Proof, citation: Passage) {
+    const { group } = s;
+    const { passage } = proof;
     await s.checkAudience();
     const { rows } = await db.transaction(async (tx) => {
       await sourceLock(tx, tenant, true);
       await lock(tx, group);
-      const drives = await evidenceDrives(tx, tenant, [
-        passage,
-        ...(proof.origin ? [proof.origin] : []),
-        ...proof.preferred,
-      ]);
+      if (proof.mail_excerpt) await lockMessages(tx, tenant, [passage]);
+      const drives = proof.mail_excerpt
+        ? []
+        : await evidenceDrives(tx, tenant, [
+            passage,
+            ...(proof.origin ? [proof.origin] : []),
+            ...proof.preferred,
+          ]);
       return tx.query<{ id: string; expiresAt: Date }>(
         `
-      INSERT INTO assignment_findings(tenant,assignment,version,actor,personal_chat,passage,origin,preferred,fingerprint,drives)
-      SELECT g.tenant,g.assignment,g.version,$5,$6,$7,$8,$9,$10,$11 FROM ${currentGroup}
+      INSERT INTO assignment_findings(tenant,assignment,version,actor,personal_chat,passage,origin,preferred,fingerprint,drives,mail_excerpt)
+      SELECT g.tenant,g.assignment,g.version,$5,$6,$7,$8,$9,$10,$11,$12::jsonb FROM ${currentGroup}
       WHERE g.tenant=$1 AND g.assignment=$2 AND g.revision=$3 AND g.version=$4 AND ${live}
       RETURNING id,expires_at AS "expiresAt"`,
         [
@@ -450,6 +594,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
           proof.preferred,
           fingerprint(citation),
           drives,
+          proof.mail_excerpt ? JSON.stringify(proof.mail_excerpt) : null,
         ],
       );
     });
@@ -469,7 +614,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
   async function verifyProposal(s: Session, id: string) {
     const { rows } = await db.query<Finding>(
       `
-      SELECT passage,origin,preferred,fingerprint FROM assignment_findings
+      SELECT actor,passage,origin,preferred,mail_excerpt,fingerprint FROM assignment_findings
       WHERE tenant=$1 AND assignment=$2 AND id::text=$3 AND actor=$4 AND personal_chat=$5
       AND version=$6 AND shared_at IS NULL AND expires_at>clock_timestamp()`,
       [tenant, s.group.id, id, actor, conversation, s.group.version],
@@ -480,7 +625,15 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     requireAccess(citation && fingerprint(citation) === proof.fingerprint);
   }
 
-  async function change(input: SharedRef, activity: string, command: SharedChange): Promise<SharedRef> {
+  function change(ref: SharedRef, activity: string, command: SharedChange) {
+    return applyChange(ref, activity, command);
+  }
+  async function applyChange(
+    input: SharedRef,
+    activity: string,
+    command: SharedChange,
+    accept?: InputClaim,
+  ): Promise<SharedRef> {
     const ref = refOf(input);
     valid(activity);
     const work = isWorkChange(command) ? workChange(command) : undefined;
@@ -513,6 +666,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     );
     const g = s.group;
     if (g.version !== ref.version || g.revision !== ref.revision) {
+      requireAccess(!accept);
       // A redelivered activity can recover the last result, never replay it.
       const prior = await db.query(
         `SELECT 1 FROM assignment_group_events WHERE tenant=$1 AND assignment=$2
@@ -536,6 +690,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
         requireAccess(canChange(work, items, available));
       }
     }
+    await accept?.recheck();
     await s.checkAudience();
     const status =
       action === "cancel"
@@ -566,6 +721,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       );
       const updated = rows[0];
       requireAccess(updated);
+      if (accept) await consumeInput(tx, tenant, actor, ref, subject ?? "", accept);
       const item = work ? await saveWork(tx, tenant, updated, work) : null;
       // Findings have their own live disclosure checks. Even their existence
       // must stay out of the activity feed when access changes.
@@ -588,11 +744,13 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
         );
         const proof = saved.rows[0];
         requireAccess(proof);
-        await evidenceDrives(tx, tenant, [
-          proof.passage,
-          ...(proof.origin ? [proof.origin] : []),
-          ...proof.preferred,
-        ]);
+        if (isMessageKey(proof.passage)) await lockMessages(tx, tenant, [proof.passage]);
+        else
+          await evidenceDrives(tx, tenant, [
+            proof.passage,
+            ...(proof.origin ? [proof.origin] : []),
+            ...proof.preferred,
+          ]);
       }
       if (action === "withdraw") {
         const removed = await tx.query(
@@ -645,8 +803,18 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       };
     }
     const { brief, context } = await readWork();
+    const decide: Decide = (activity, instruction, accept) =>
+      applyChange(
+        refOf(s.group),
+        activity,
+        item
+          ? { kind: "decide", item, text: [...brief.constraints, instruction].join("\n") }
+          : { kind: "redirect", text: objective + "\n" + instruction },
+        accept,
+      );
     return {
       request: s.request(true),
+      decide,
       brief,
       group: { destination, lead, context },
       groupVersion: s.group.version,
@@ -665,5 +833,44 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       orchestrationTurn(id, item),
     );
   }
-  return { preview, confirm, summary, ask, previewFinding, change, orchestrate, orchestrationTurn };
+  async function discover(ref: SharedRef, item?: string) {
+    requireAccess(reader.discover);
+    return reader.discover(await orchestrationTurn(ref.id, item, refOf(ref)));
+  }
+  async function pendingInput(ref: SharedRef, item?: string) {
+    requireAccess(reader.input);
+    return reader.input.pending(await orchestrationTurn(ref.id, item, refOf(ref)));
+  }
+  async function submitInput(ref: SharedRef, activity: string, data: unknown, item?: string) {
+    requireAccess(reader.input);
+    const result = await reader.input.submit(
+      await orchestrationTurn(ref.id, item, refOf(ref)),
+      activity,
+      data,
+    );
+    if (result.status === "escalated") return result;
+    const { version } = result.reference;
+    requireAccess(version);
+    return { ...result, reference: { ...result.reference, version } };
+  }
+  async function activeSpecialists(ref: SharedRef, item?: string) {
+    requireAccess(reader.activeSpecialists);
+    return reader.activeSpecialists(await orchestrationTurn(ref.id, item, refOf(ref)));
+  }
+  return {
+    preview,
+    confirm,
+    summary,
+    ask,
+    previewFinding,
+    searchMailbox,
+    previewMailbox,
+    change,
+    discover,
+    activeSpecialists,
+    pendingInput,
+    submitInput,
+    orchestrate,
+    orchestrationTurn,
+  };
 }

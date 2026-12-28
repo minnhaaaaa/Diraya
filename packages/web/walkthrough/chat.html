@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Diraya • local recording fixture</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font:
+        20px/1.36 "Segoe UI",
+        "Liberation Sans",
+        sans-serif;
+      color: #242424;
+      cursor: none;
+    }
+    header,
+    nav,
+    aside,
+    main,
+    section,
+    form,
+    button,
+    .line,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    header {
+      height: 60px;
+      background: #eaeafa;
+      padding: 0 20px;
+      font-size: 17px;
+    }
+    header label {
+      background: #fff9;
+      border: 1px solid #dddcee;
+      padding: 5px 14px;
+      width: 38%;
+      border-radius: 7px;
+      margin: auto;
+      color: #5f5f67;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    header small {
+      font-weight: bold;
+      color: #484681;
+      font-size: 15px;
+    }
+    aside {
+      width: 78px;
+      flex-direction: column;
+      background: #f2f2f6;
+      padding: 20px 0;
+      gap: 26px;
+      color: #555;
+      font-size: 13px;
+    }
+    aside div {
+      display: grid;
+      justify-items: center;
+      gap: 4px;
+      width: 100%;
+    }
+    aside svg {
+      width: 29px;
+      height: 29px;
+    }
+    aside div:nth-child(2) {
+      color: #514eb9;
+      border-left: 4px solid;
+    }
+    nav {
+      height: 78px;
+      padding: 0 22px;
+      border-bottom: 1px solid #dedee6;
+      background: white;
+      font-size: 18px;
+    }
+    nav strong {
+      font-size: 23px;
+    }
+    nav u {
+      text-underline-offset: 26px;
+      text-decoration: 3px underline #5b5fc7;
+    }
+    main {
+      align-items: stretch;
+      height: calc(100vh - 60px);
+      gap: 0;
+      background: #f9f9fb;
+    }
+    section {
+      flex: 1;
+      flex-direction: column;
+      align-items: stretch;
+      min-width: 0;
+      gap: 0;
+    }
+    .avatar,
+    img {
+      background: #e7d6ef;
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      font-size: 16px;
+      border-radius: 50%;
+      flex: none;
+    }
+    img {
+      background: #24477e;
+      padding: 5px;
+    }
+    .log {
+      padding: 18px 26px;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      justify-content: safe flex-end;
+      gap: 16px;
+    }
+    .line {
+      align-items: start;
+      flex-shrink: 0;
+      max-width: 94%;
+    }
+    .line > div {
+      min-width: 0;
+    }
+    .mine {
+      align-self: end;
+      text-align: right;
+    }
+    .mine article {
+      background: #e8e8fc;
+    }
+    article {
+      background: white;
+      padding: 13px 18px;
+      text-align: left;
+      border-radius: 10px;
+      border: 1px solid #0000000a;
+      box-shadow: 0 1px 1px #0001;
+    }
+    .meta,
+    footer {
+      font-size: 16px;
+      color: #57575c;
+      margin-bottom: 5px;
+    }
+    footer {
+      margin-top: 12px;
+      color: #474995;
+      font-weight: 600;
+    }
+    button,
+    input {
+      font: inherit;
+      color: inherit;
+      border: none;
+      background: white;
+      cursor: none;
+    }
+    button {
+      padding: 8px 15px;
+      border-radius: 6px;
+      font-size: 18px;
+      font-weight: 600;
+      box-shadow: 0 1px 3px #0001;
+      border: 1px solid #d1d1da;
+    }
+    button:hover {
+      background: #eeefff;
+    }
+    button:active {
+      transform: scale(0.97);
+    }
+    button.primary {
+      color: white;
+      background: #5558b4;
+    }
+    .row {
+      margin-top: 14px;
+    }
+    form {
+      background: #fff;
+      border: 1px solid #ccc;
+      border-bottom: 3px solid #5b5fc7;
+      border-radius: 9px;
+      margin: 6px 25px 24px;
+      padding: 15px 18px;
+      color: #62626a;
+    }
+    input {
+      flex: 1;
+      min-width: 0;
+      outline: 0;
+      color: #232328;
+    }
+    form button {
+      padding: 0;
+      box-shadow: none;
+      border: 0;
+    }
+    svg {
+      width: 24px;
+      height: 24px;
+      flex: none;
+    }
+    #pointer {
+      position: fixed;
+      pointer-events: none;
+      z-index: 9;
+      color: black;
+      filter: drop-shadow(0 1px 2px #999);
+      -webkit-text-stroke: 1px white;
+      top: 95%;
+      left: 89%;
+    }
+    #pointer svg {
+      width: 32px;
+      height: 32px;
+      stroke: white;
+      stroke-width: 8px;
+    }
+  </style>
+  <header>
+    @ChatCircleDots <b>Microsoft Teams</b> @CaretLeft @CaretRight
+    <label>@MagnifyingGlass Search</label
+    ><small>DIRAYA PROTOTYPE</small> @DotsThree
+    <div class="avatar">MA</div>
+  </header>
+  <main>
+    <aside>
+      <div>@Bell Activity</div>
+      <div>@ChatCircleText Chat</div>
+      <div>@UsersThree Teams</div>
+      <div>@CalendarBlank Calendar</div>
+      <div>@Phone Calls</div>
+      <div>@Cloud Files</div>
+      @DotsThree
+    </aside>
+    <section>
+      <nav>
+        <img src="/diraya.svg" /><strong>Diraya</strong><u>Chat</u> Shared
+        <span style="flex: 1"></span>@VideoCamera @Users @MagnifyingGlass
+        @DotsThree
+      </nav>
+      <div class="log"></div>
+      <form>
+        <input placeholder="Type a message" autocomplete="off" />@TextAa @Smiley
+        @Plus <button>@PaperPlaneRight</button>
+      </form>
+    </section>
+  </main>
+  <div id="pointer">@Cursor</div>
+  <script>
+    const log = document.querySelector(".log"),
+      pointer = document.querySelector("#pointer");
+    const part = Number(location.pathname.slice(1));
+    function add(author, html) {
+      const mine = author === "Mariam";
+      const line = document.createElement("div");
+      line.className = mine ? "line mine" : "line";
+      const avatar = mine
+        ? ""
+        : author === "Diraya"
+          ? '<img src="/diraya.svg">'
+          : '<div class="avatar">' + author[0] + "</div>";
+      line.innerHTML =
+        avatar +
+        '<div><div class="meta">' +
+        author +
+        "　" +
+        (part === 1 ? "9:12" : "9:13") +
+        " am</div><article>" +
+        html +
+        "</article></div>";
+      log.append(line);
+      log.scrollTop = log.scrollHeight;
+    }
+    const lines = window.chapters[part - 1].lines;
+    if (part > 1) {
+      document.querySelector("nav strong").textContent =
+        "Diraya, Ahmed, Sara, Omar";
+      const previous = window.chapters[part - 2].lines;
+      add(...previous.findLast(([name]) => name === "Diraya"));
+    }
+    document.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.querySelector("input");
+      if (input.value !== lines[0][1]) return;
+      add(...lines[0]);
+      input.value = "";
+      for (const [name, text] of lines.slice(1)) {
+        if (name === "Mariam" || name === "Sources") break;
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const extra =
+          part === 1
+            ? "<footer>" + lines[2][1] + "</footer>"
+            : part === 3 && name === "Diraya"
+              ? '<div class="row"><button class="primary" id="save">Approve and save draft</button></div>'
+              : "";
+        add(name, text + extra);
+      }
+    };
+    document.onmousemove = (e) => {
+      pointer.style.left = e.clientX - 6 + "px";
+      pointer.style.top = e.clientY - 5 + "px";
+    };
+    document.onclick = (e) => {
+      if (e.target.closest("#save")) {
+        localStorage.setItem("draft", lines[2][1]);
+        if (localStorage.getItem("draft") === lines[2][1]) add(...lines[4]);
+      }
+    };
+  </script>
+</html>

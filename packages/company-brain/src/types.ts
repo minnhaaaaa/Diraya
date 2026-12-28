@@ -21,7 +21,7 @@ export type Link = { title: string; url: string };
 export interface Library extends Scope {
   changes(cursor: string | null): Promise<Delta>;
   isCurrent(file: FileRef): Promise<boolean>;
-  download(file: FileRef): Promise<Uint8Array | null>;
+  download(file: FileRef, mail?: Readonly<{ reader: string; limit: number }>): Promise<Uint8Array | null>;
   // Null means missing, inaccessible, or no longer at the indexed revision.
   inspect(file: FileRef, reader: string): Promise<Link | null>;
 }
@@ -29,7 +29,11 @@ export interface Library extends Scope {
 export type Evidence = { id: number; text: string };
 export type Claim = { statement: string; evidence: number; quote: string };
 export interface Models {
+  interpret?: import("./intake.ts").Interpreter;
+  planDraft?: import("./draft-planning.ts").DraftPlanner;
   plan?: import("./planning.ts").Planner;
+  requestHelp?: import("./coordination.ts").RequestHelp;
+  verifyObjective?: import("./completion.ts").ObjectiveVerifier;
   compare?: import("./conflicts.ts").Comparison;
   // Optional structured extraction uses this organisation's answer provider.
   graph?: import("./graph.ts").GraphModel;
@@ -37,6 +41,7 @@ export interface Models {
   space: string;
   dimensions: number;
   embed(texts: string[], kind: "query" | "passage"): Promise<number[][]>;
-  generate(question: string, evidence: Evidence[]): Promise<Claim[]>;
+  // Report an explicit evidence gap separately from refusals or invalid output.
+  generate(question: string, evidence: Evidence[], onMissingEvidence?: () => void): Promise<Claim[]>;
   verify(question: string, claims: Pick<Claim, "statement" | "quote">[]): Promise<boolean[]>;
 }

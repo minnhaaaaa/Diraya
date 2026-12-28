@@ -1,0 +1,399 @@
+import { createHash } from "node:crypto";
+import type { Passage } from "./collaboration.ts";
+import type { Request } from "./types.ts";
+import { MAX_BYTES, extractPages } from "./pdf.ts";
+import { readableText } from "./ranking.ts";
+
+export type ExternalSource = "gmail" | "slack";
+export type EmployeeGrant = {
+  tenant: string;
+  actor: string;
+  revision: string;
+  resources: readonly string[];
+  token: string;
+};
+export type ConnectedGrant = EmployeeGrant & {
+  // Stable, broker-verified Google subject or Slack user ID. A Slack grant
+  // covers one workspace, with resources in workspace:channel form.
+  subject: string;
+  workspace?: string;
+  privateChannels?: boolean;
+};
+export type ConnectedMessages = {
+  delegated: (tenant: string, request: Request) => Promise<ConnectedGrant | null>;
+  request?: typeof fetch;
+  // The host separately verifies the employee, file grant and permitted use.
+  authorizeFile?: (
+    tenant: string,
+    request: Request,
+    file: Readonly<{ source: ExternalSource; resource: string; message: string; file: string }>,
+  ) => Promise<boolean>;
+};
+export type Reference = { chat: string; id: string; file?: string; page?: number };
+export type ExternalHit = { ref: Reference; page: Passage };
+type Context = {
+  source: ExternalSource;
+  tenant: string;
+  request: Request;
+  config: ConnectedMessages;
+  access: () => Promise<ConnectedGrant>;
+};
+function need(ok: unknown): asserts ok {
+  if (!ok) throw new Error("Connected messages unavailable");
+}
+const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
+const gmail = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+const slack = "https://slack.com/api/";
+const maxJson = 8 * 1024 * 1024;
+async function bounded(response: Response, limit: number) {
+  need(response.status === 200 && response.body && !(Number(response.headers.get("content-length")) > limit));
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    need(size <= limit);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+function bytes(data: unknown, limit: number) {
+  need(
+    typeof data === "string" &&
+      data.length <= Math.ceil(limit / 3) * 4 &&
+      /^[A-Za-z0-9_-]+={0,2}$/.test(data),
+  );
+  const value = Buffer.from(data, "base64url");
+  need(value.length <= limit && value.toString("base64url") === data.replace(/=+$/u, ""));
+  return value;
+}
+type Part = {
+  mimeType: string;
+  filename?: string;
+  partId?: string;
+  headers?: { name: string; value: string }[];
+  body?: { data?: string; size?: number; attachmentId?: string };
+  parts?: Part[];
+};
+function header(part: Part, name: string) {
+  return part.headers?.find((h) => h.name.toLowerCase() === name)?.value ?? "";
+}
+function parts(part: Part, depth = 0): Part[] {
+  need(depth < 12);
+  if (part.mimeType.startsWith("multipart/")) return (part.parts ?? []).flatMap((p) => parts(p, depth + 1));
+  return [part];
+}
+function mailText(leaves: Part[]) {
+  const body = leaves.filter(
+    (p) => !p.filename && !/^attachment/i.test(header(p, "content-disposition")) && p.body?.data,
+  );
+  const part = body.find((p) => p.mimeType === "text/plain") ?? body.find((p) => p.mimeType === "text/html");
+  if (!part) return "";
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes(part.body?.data, maxJson));
+  return part.mimeType === "text/html"
+    ? text
+        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/\s+/g, " ")
+    : text;
+}
+function fileLink(text: unknown, host: string) {
+  need(typeof text === "string");
+  const url = new URL(text);
+  need(url.protocol === "https:" && !url.username && !url.password && !url.port && url.hostname === host);
+  return url;
+}
+
+export function connectedMessages(ctx: Context) {
+  const { source, tenant, request, config, access } = ctx;
+  async function fetchBytes(url: string, body?: object, limit = maxJson) {
+    const user = await access();
+    const res = await (config.request ?? fetch)(url, {
+      method: body ? "POST" : "GET",
+      redirect: "error",
+      cache: "no-store",
+      credentials: "omit",
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        Authorization: "Bearer " + user.token,
+        ...(body ? { "Content-Type": "application/json; charset=utf-8" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return bounded(res, limit);
+  }
+  async function json(url: string, body?: object, limit?: number) {
+    const value = JSON.parse((await fetchBytes(url, body, limit)).toString("utf8"));
+    if (source === "slack") need(value?.ok === true);
+    return value;
+  }
+  async function fileAllowed(ref: Reference) {
+    if (!config.authorizeFile || !ref.file) return false;
+    const account = await access();
+    return (
+      (await config.authorizeFile(
+        tenant,
+        request,
+        Object.freeze({ source, resource: ref.chat || account.subject, message: ref.id, file: ref.file }),
+      )) === true
+    );
+  }
+  function passage(
+    ref: Reference,
+    title: string,
+    url: string,
+    version: string,
+    text: string,
+    partial: boolean,
+  ): ExternalHit[] {
+    const value = readableText(text).trim();
+    if (!value) return [];
+    const quote = value.slice(0, 2400);
+    return [
+      {
+        ref,
+        page: {
+          source,
+          ...(ref.file ? { attachment: true } : {}),
+          title: readableText(title),
+          url,
+          version,
+          quote,
+          page: ref.page ?? 1,
+          partial: partial || value.length > quote.length,
+        },
+      },
+    ];
+  }
+  async function pdf(
+    ref: Reference,
+    title: string,
+    url: string,
+    version: string,
+    data: Uint8Array,
+    query?: string,
+  ) {
+    need(data.length <= MAX_BYTES && (await fileAllowed(ref)));
+    const pages = await extractPages(data);
+    const digest = hash(data);
+    const terms = query?.toLowerCase().split(/\s+/u) ?? [];
+    return pages
+      .map((text, i) => ({
+        text,
+        page: i + 1,
+        score: terms.filter((t) => text.toLowerCase().includes(t)).length,
+      }))
+      .filter((p) => ref.page === undefined || ref.page === p.page)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .flatMap((p) =>
+        passage({ ...ref, page: p.page }, title, url, version + "." + digest, p.text, pages.length > 1),
+      );
+  }
+  async function google(ref: Reference, query?: string) {
+    need(/^[\w-]+$/.test(ref.id) && !ref.chat);
+    const path = gmail + "/" + ref.id;
+    const record = await json(path + "?format=full");
+    need(
+      record?.id === ref.id &&
+        typeof record.historyId === "string" &&
+        record.historyId &&
+        Array.isArray(record.labelIds),
+    );
+    if (record.labelIds.some((label: string) => ["DRAFT", "TRASH", "SPAM"].includes(label))) return [];
+    const root: Part = record.payload;
+    const leaves = parts(root);
+    const url = "https://mail.google.com/mail/#all/" + ref.id;
+    const title = header(root, "subject") || "Gmail";
+    const text = mailText(leaves);
+    const result: ExternalHit[] =
+      !ref.file && text
+        ? passage(
+            { id: ref.id, chat: "" },
+            title,
+            url,
+            record.historyId,
+            [header(root, "date"), title, text].join("\n"),
+            leaves.length > 1 || root.mimeType !== "text/plain",
+          )
+        : [];
+    if (config.authorizeFile && (ref.file || query)) {
+      for (const part of leaves) {
+        if (
+          part.mimeType !== "application/pdf" ||
+          !part.filename ||
+          !part.body ||
+          !Number.isSafeInteger(part.body.size) ||
+          part.body.size! > MAX_BYTES
+        )
+          continue;
+        const file = part.partId || "root";
+        if (ref.file && ref.file !== file) continue;
+        const fileRef = { ...ref, file };
+        if (!(await fileAllowed(fileRef))) continue;
+        try {
+          const body = part.body.attachmentId
+            ? await json(
+                path + "/attachments/" + encodeURIComponent(part.body.attachmentId),
+                undefined,
+                Math.ceil(MAX_BYTES / 3) * 4 + 8192,
+              )
+            : part.body;
+          const data = bytes(body.data, MAX_BYTES);
+          need(data.length === part.body.size);
+          result.push(...(await pdf(fileRef, part.filename, url, record.historyId, data, query)));
+        } catch {
+          if (ref.file) throw new Error("Gmail file unavailable");
+        }
+        if (result.length >= 6) break;
+      }
+    }
+    return result;
+  }
+  async function slackFile(ref: Reference, query?: string) {
+    need(ref.file && /^F[A-Z0-9]+$/.test(ref.file));
+    if (!(await fileAllowed(ref))) return [];
+    const [team, channel] = ref.chat.split(":");
+    const { file } = await json(slack + "files.info?file=" + ref.file);
+    need(
+      channel &&
+        file?.id === ref.file &&
+        file.mimetype === "application/pdf" &&
+        !file.is_external &&
+        file.size > 0 &&
+        file.size <= MAX_BYTES,
+    );
+    const account = await access();
+    need(account.workspace === team && account.resources.includes(ref.chat));
+    const shared =
+      file.shares?.public?.[channel] ?? (account.privateChannels === true && file.shares?.private?.[channel]);
+    need(
+      Array.isArray(shared) &&
+        shared.some((s) => s.ts === ref.id || (ref.id === ref.file && /^\d+\.\d+$/.test(s.ts))),
+    );
+    const url = fileLink(file.url_private_download ?? file.url_private, "files.slack.com");
+    need(url.pathname.startsWith("/files-pri/" + team + "-" + ref.file + "/"));
+    const link = new URL(file.permalink);
+    need(
+      link.protocol === "https:" &&
+        !link.username &&
+        !link.password &&
+        !link.port &&
+        /^[\w-]+\.slack\.com$/.test(link.hostname) &&
+        link.pathname.split("/").includes(ref.file),
+    );
+    need(await fileAllowed(ref));
+    const data = await fetchBytes(url.href, undefined, MAX_BYTES);
+    need(data.length === file.size && typeof file.name === "string");
+    return pdf(ref, file.name, link.origin + link.pathname, ref.id, data, query);
+  }
+  async function slackSearch(resource: string, query?: string, exact?: Reference) {
+    const [team, channel] = resource.split(":");
+    const user = await access();
+    need(
+      /^T[A-Z0-9]+:[CG][A-Z0-9]+$/.test(resource) &&
+        user.workspace === team &&
+        user.resources.includes(resource),
+    );
+    if (exact?.file) return slackFile(exact);
+    if (exact) need(/^\d{10,12}\.\d{6}$/.test(exact.id));
+    const time = Number(exact?.id);
+    const files = config.authorizeFile && !exact;
+    const result = await json(slack + "assistant.search.context", {
+      query: (query ? '"' + query + '" ' : "") + "in:<#" + channel + ">",
+      channel_types:
+        user.privateChannels === true ? ["public_channel", "private_channel"] : ["public_channel"],
+      content_types: files ? ["messages", "files"] : ["messages"],
+      ...(exact ? { after: Math.floor(time) - 1, before: Math.floor(time) + 2 } : {}),
+    });
+    const hits: ExternalHit[] = [];
+    for (const hit of result.results?.messages ?? []) {
+      if (
+        hit.team_id !== team ||
+        hit.channel_id !== channel ||
+        typeof hit.content !== "string" ||
+        !/^\d{10,12}\.\d{6}$/.test(hit.message_ts)
+      )
+        continue;
+      if (exact && hit.message_ts !== exact.id) continue;
+      const ref = { chat: resource, id: hit.message_ts };
+      if (!exact?.file) {
+        const link = new URL(hit.permalink);
+        need(
+          link.protocol === "https:" &&
+            !link.username &&
+            !link.password &&
+            !link.port &&
+            /^[\w-]+\.slack\.com$/.test(link.hostname) &&
+            link.pathname === "/archives/" + channel + "/p" + ref.id.replace(".", ""),
+        );
+        hits.push(
+          ...passage(
+            ref,
+            "Slack",
+            link.origin + link.pathname,
+            ref.id + "." + hash(hit.content),
+            hit.content,
+            true,
+          ),
+        );
+      }
+      if (files)
+        for (const f of (hit.files ?? []).slice(0, 3)) {
+          const file = typeof f === "string" ? f : f.id;
+          try {
+            hits.push(...(await slackFile({ ...ref, file }, query)));
+          } catch {
+            /* Unavailable files cannot authorise a passage. */
+          }
+        }
+      if (hits.length >= 6) break;
+    }
+    if (files && hits.length < 6)
+      for (const item of (result.results?.files ?? []).slice(0, 3)) {
+        const file = item.file_id ?? item.id;
+        if (
+          (item.team_id && item.team_id !== team) ||
+          (item.channel_id && item.channel_id !== channel) ||
+          hits.some((h) => h.ref.file === file)
+        )
+          continue;
+        try {
+          hits.push(...(await slackFile({ chat: resource, id: file, file }, query)));
+        } catch {
+          /* A listed file may not be readable. */
+        }
+      }
+    return hits;
+  }
+  async function search(query: string, includeAttachments = true) {
+    const grant = await access();
+    const hits: ExternalHit[] = [];
+    if (source === "gmail") {
+      const list = await json(
+        gmail +
+          "?" +
+          new URLSearchParams({ q: '"' + query + '"', maxResults: "6", includeSpamTrash: "false" }),
+      );
+      for (const message of (list.messages ?? []).slice(0, 6)) {
+        hits.push(...(await google({ chat: "", id: message.id }, includeAttachments ? query : undefined)));
+        if (hits.length >= 6) break;
+      }
+    } else
+      for (const resource of grant.resources) {
+        hits.push(...(await slackSearch(resource, query)));
+        if (hits.length >= 6) break;
+      }
+    await access();
+    return hits.slice(0, 6);
+  }
+  async function reopen(ref: Reference) {
+    const hits = source === "gmail" ? await google(ref) : await slackSearch(ref.chat, undefined, ref);
+    await access();
+    return hits.find(
+      (hit) => hit.ref.id === ref.id && hit.ref.file === ref.file && hit.ref.page === ref.page,
+    );
+  }
+  return { search, reopen };
+}

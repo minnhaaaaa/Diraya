@@ -1,9 +1,16 @@
+import type { DocumentPreview } from "./documents.ts";
+import type { ExecutionResult } from "./execution.ts";
+import { needsUpload } from "./mail.ts";
+import { safeUrl } from "./microsoft.ts";
+import type { Assignment } from "./assignments.ts";
 import type { collaboration } from "./collaboration.ts";
 import type { WorkChange } from "./progress.ts";
 import type { Citation } from "./index.ts";
+import type { HumanInput } from "./clarifications.ts";
 import type { RunReport } from "./orchestration.ts";
+import type { ActiveSpecialist } from "./specialists.ts";
 import type { DraftPreview, DraftResult } from "./drafts.ts";
-import { readableText } from "./ranking.ts";
+import { needsTranslation, readableText } from "./ranking.ts";
 
 type Session = ReturnType<typeof collaboration>;
 type Result<K extends keyof Session> = Awaited<ReturnType<Session[K]>>;
@@ -17,14 +24,24 @@ export function collaborationCards(
 ) {
   const ar = locale === "ar";
   const local = (english: string, arabic: string) => (ar ? arabic : english);
-  const time = new Intl.DateTimeFormat(ar ? "ar-AE" : "en-GB", {
-    timeZone,
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
+  const formatter = (zone: string) =>
+    new Intl.DateTimeFormat(ar ? "ar-AE" : "en-GB", {
+      timeZone: zone,
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "short",
+    });
+  // Teams can supply Windows zone names. A bad display preference must
+  // never hide a confirmed operation. The fallback includes the UTC label.
+  let time: Intl.DateTimeFormat;
+  try {
+    time = formatter(timeZone === "Arabian Standard Time" ? "Asia/Dubai" : timeZone);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    time = formatter("UTC");
+  }
   function name(id: string) {
     const value = labels.get(id);
     if (!value?.trim()) throw new Error("Participant label unavailable");
@@ -42,10 +59,26 @@ export function collaborationCards(
     // container would put Arabic at the left edge.
     return { type: "RichTextBlock", inlines: [run] };
   }
+  function messageLine(text: string, heading = false) {
+    const block = line(text, heading);
+    const run = block.inlines[0]!;
+    // Isolate whole lines after removing direction controls from untrusted text.
+    const first = run.text.match(/\p{Letter}/u)?.[0];
+    if (first && /\p{Script=Arabic}/u.test(first) !== ar)
+      run.text = (ar ? "\u2066" : "\u2067") + run.text + "\u2069";
+    return block;
+  }
   function source(page: Citation) {
+    if (page.sharedExcerpt) return line(local("Approved mailbox excerpt", "مقتطف معتمد من البريد"));
     const url = new URL(page.url);
     if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
-    const label = [page.title, local("Page ", "صفحة ") + page.page, page.version];
+    const label = page.source
+      ? [
+          { outlook: "Outlook", teams: "Teams", gmail: "Gmail", slack: "Slack" }[page.source],
+          page.title,
+          ...(page.attachment ? [local("Page ", "صفحة ") + page.page] : []),
+        ]
+      : [page.title, local("Page ", "صفحة ") + page.page, page.version];
     if (page.partial) label.push(local("Partial extraction", "استخراج جزئي"));
     return line(label.join(" · "), false, url.href);
   }
@@ -81,6 +114,43 @@ export function collaborationCards(
         body,
         actions: [{ type: "Action.Submit", title, data }, ...extra] as const,
       },
+    };
+  }
+  // Render only in the original personal chat after a fresh authorised read.
+  // A request is neither a grant to act nor a claim that work has finished.
+  function privateBrief(assignment: Assignment) {
+    const { interpretation, objective, constraints, completionCheck } = assignment;
+    if (!interpretation) return null;
+    const headings = {
+      question: local("Your question", "سؤالك"),
+      research: local("What to investigate", "موضوع البحث"),
+      deliverable: local("What to prepare", "المطلوب إعداده"),
+      action: local("Requested action", "الإجراء المطلوب"),
+      unclear: local("What I understood so far", "ما فهمته حتى الآن"),
+    };
+    const labels = {
+      context: local("Context", "السياق"),
+      source: local("Requested source", "المصدر المطلوب"),
+      deadline: local("Due", "الموعد المطلوب"),
+      audience: local("Intended audience", "الجمهور المقصود"),
+      reserved: local("Outside my task", "خارج نطاق مهمتي"),
+      constraint: local("Instruction", "تعليمات"),
+      answer: local("Clarification", "توضيح"),
+    };
+    const body = [line(headings[interpretation.intent], true), messageLine(objective)];
+    for (const [i, value] of constraints.entries()) {
+      const role = interpretation.constraintRoles[i]!;
+      if (role !== interpretation.constraintRoles[i - 1]) body.push(line(labels[role], true));
+      body.push(messageLine(value));
+    }
+    if (interpretation.explicitCompletion)
+      body.push(
+        line(local("How to check the result", "كيفية التحقق من النتيجة"), true),
+        messageLine(completionCheck),
+      );
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
     };
   }
   function invitation(p: Result<"preview">) {
@@ -180,7 +250,9 @@ export function collaborationCards(
                   choices: view.findings.map((f, i) => ({
                     value: f.id,
                     title: readableText(
-                      `${i + 1}. ${f.citation.title} · ${local("Page", "صفحة")} ${f.citation.page}`,
+                      f.citation.sharedExcerpt
+                        ? `${i + 1}. ${local("Mailbox excerpt", "مقتطف من البريد")}`
+                        : `${i + 1}. ${f.citation.title} · ${local("Page", "صفحة")} ${f.citation.page}`,
                     ),
                   })),
                 },
@@ -301,18 +373,139 @@ export function collaborationCards(
       forms.goal,
     );
   }
+  const responsibilities = {
+    search: local("Source search", "البحث في المصادر"),
+    gmail: local("Gmail search", "البحث في بريد Gmail"),
+    slack: local("Slack search", "البحث في Slack"),
+    outlook: local("Outlook mail search", "البحث في بريد Outlook"),
+    teams: local("Teams chat search", "البحث في محادثات Teams"),
+    procedure: local("Procedure check", "التحقق من الإجراء"),
+    review: local("Evidence review", "مراجعة الأدلة"),
+  };
+  function specialists(workers: readonly ActiveSpecialist[]) {
+    if (!workers.length) return null;
+    const body = [line(local("Research in progress", "البحث جارٍ"), true)];
+    for (const w of workers) {
+      body.push(line(`${w.step}. ${responsibilities[w.tool]}`, true), messageLine(w.objective));
+      if (w.dependencies.length)
+        body.push(
+          line(
+            local("Using evidence from steps ", "باستخدام أدلة الخطوات ") +
+              w.dependencies.join(ar ? "، " : ", "),
+          ),
+        );
+    }
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
+    };
+  }
+  function clarification(input: HumanInput) {
+    const heading = input.escalated
+      ? local("Decision passed to you", "أُحيل القرار إليك")
+      : local("A decision is needed", "يلزم اتخاذ قرار");
+    const body = [
+      line(heading, true),
+      line(local("For ", "إلى ") + name(input.assignee)),
+      messageLine(input.focus),
+    ];
+    if (input.backup) {
+      const backup = name(input.backup);
+      if (backup === name(input.assignee)) throw new Error("Participant labels must distinguish responders");
+      body.push(
+        line(local("If unsure, pass this question to ", "عند الحاجة، يمكنك إحالة السؤال إلى ") + backup),
+      );
+    }
+    for (const page of input.citations ?? []) {
+      body.push(source(page));
+      if (page.via) body.push(source(page.via.source));
+    }
+    const prompts = {
+      clarify: local("Your answer", "إجابتك"),
+      conflict: local(
+        "The sources disagree. Which should guide this assignment?",
+        "تختلف المصادر. أيّها نعتمد لهذه المهمة؟",
+      ),
+      capability: local(
+        "This action is unavailable. How should the work proceed?",
+        "هذا الإجراء غير متاح. كيف نتابع العمل؟",
+      ),
+      missing: local(
+        "Which permitted source or narrower scope should we use?",
+        "ما المصدر المسموح به أو النطاق الأدق الذي نعتمده؟",
+      ),
+    };
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: {
+        type: "AdaptiveCard",
+        version: "1.3",
+        lang: locale,
+        rtl: ar,
+        body: [
+          ...body,
+          line(
+            local(
+              "Your reply guides this assignment only. Leave out credentials.",
+              "تُستخدم إجابتك لهذه المهمة فقط. لا تُدرج بيانات الدخول.",
+            ),
+          ),
+          {
+            type: "Input.Text",
+            id: "answer",
+            isMultiline: true,
+            isRequired: true,
+            maxLength: input.maxLength,
+            label: prompts[input.reason],
+            errorMessage: local("Enter your answer.", "أدخل إجابتك."),
+          },
+        ],
+        actions: [
+          {
+            type: "Action.Submit",
+            title: local("Save answer", "حفظ الإجابة"),
+            data: { action: "answer", request: input.id },
+          },
+          ...(input.backup
+            ? [
+                {
+                  type: "Action.Submit",
+                  title: local("Pass to backup", "إحالة إلى البديل"),
+                  associatedInputs: "none",
+                  data: { action: "escalate", request: input.id },
+                },
+              ]
+            : []),
+        ],
+      },
+    };
+  }
+  function verifiedLines(step: RunReport["steps"][number]) {
+    const body = [];
+    for (const claim of step.claims ?? []) body.push(messageLine(claim.statement));
+    for (const page of step.citations) {
+      if (!step.claims?.length) {
+        if (needsTranslation(step.question, page.quote))
+          body.push(line(local("Original source excerpt", "مقتطف من المصدر الأصلي"), true));
+        body.push(messageLine(page.quote));
+      }
+      body.push(source(page));
+      if (page.via) body.push(source(page.via.source));
+    }
+    return body;
+  }
+  function evidenceCard(body: ReturnType<typeof line>[]) {
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
+    };
+  }
   // This attachment has no submit action. Showing an evidence report can
   // neither spend the organisation's budget nor mark a work item done.
   function evidence(report: RunReport) {
-    function answerLine(text: string) {
-      const block = line(text);
-      // Keep terminal punctuation with English quotations in an Arabic card.
-      const run = block.inlines[0]!;
-      if (ar && /[a-z]/i.test(run.text) && !/\p{Script=Arabic}/u.test(run.text)) run.text += "\u200e";
-      return block;
-    }
     const labels = {
       pending: local("Pending", "قيد الانتظار"),
+      needs_input: local("Waiting for a decision", "بانتظار القرار"),
       verified: local("Evidence verified", "تم التحقق من الدليل"),
       unavailable: local("Capability unavailable", "الإمكانية غير متاحة"),
       conflict: local("Sources disagree. A decision is needed.", "تختلف المصادر. يلزم اتخاذ قرار."),
@@ -331,19 +524,71 @@ export function collaborationCards(
       line(
         total
           ? local(
-              `Evidence verified for ${count} of ${total} questions`,
+              `Evidence verified for ${count} of ${total} ${total === 1 ? "question" : "questions"}`,
               `تحققنا من الأدلة (${count} من ${total})`,
             )
-          : local("Updated instructions are waiting for a new plan", "التعليمات المحدّثة بانتظار خطة جديدة"),
+          : report.limit === "capabilities"
+            ? local(
+                "I can’t check the sources for this assignment yet.",
+                "لا أستطيع التحقق من مصادر هذه المهمة حاليًا.",
+              )
+            : local(
+                "Updated instructions are waiting for a new plan",
+                "التعليمات المحدّثة بانتظار خطة جديدة",
+              ),
         true,
       ),
     ];
+    const completion = report.completion;
+    if (completion?.status === "blocked") {
+      const reasons = {
+        steps: local(
+          "The objective is still open. Some questions lack verified evidence.",
+          "لا يزال الهدف قيد المراجعة. بعض الأسئلة تفتقر إلى أدلة موثّقة.",
+        ),
+        budget: local(
+          "The model allowance ran out before the objective check.",
+          "نفد حد استخدام النموذج قبل التحقق من الهدف.",
+        ),
+        unavailable: local("The objective check is unavailable.", "تعذّر التحقق من الهدف."),
+      };
+      body.push(line(reasons[completion.reason], true));
+    } else if (completion) {
+      const outcomes = {
+        verified: local("Research objective verified", "تم التحقق من هدف البحث"),
+        incomplete: local("Part of the request is still open", "لم يُستوفَ الطلب بالكامل"),
+        destination_required: local(
+          "Confirmation from the destination is still required.",
+          "لا يزال تأكيد النتيجة من النظام المستهدف مطلوبًا.",
+        ),
+      };
+      body.push(line(outcomes[completion.status], true));
+      const labels = {
+        objective: local("Missing evidence", "الدليل المطلوب"),
+        constraint: local("Unverified constraint", "شرط لم يتم التحقق منه"),
+        completion_check: local("Unmet completion check", "معيار إتمام لم يتحقق"),
+      };
+      for (const check of completion.checks)
+        if (check.gap) {
+          body.push(
+            line(
+              check.verdict === "destination_required"
+                ? local("Awaiting confirmation", "بانتظار التأكيد")
+                : labels[check.kind],
+              true,
+            ),
+            messageLine(check.gap),
+          );
+        }
+    }
     if (total && report.planRevision > 1) {
       const retained = report.steps.filter((s) => s.reused).length;
       const reason =
         report.change === "evidence"
           ? local("Evidence changed", "تغيّرت الأدلة")
-          : local("Instructions changed", "تغيّرت التعليمات");
+          : report.change === "help"
+            ? local("Additional evidence requested", "طُلبت أدلة إضافية")
+            : local("Instructions changed", "تغيّرت التعليمات");
       body.push(
         line(local(`Plan ${report.planRevision} · ${reason}`, `الخطة ${report.planRevision} · ${reason}`)),
       );
@@ -362,61 +607,160 @@ export function collaborationCards(
     if (report.limit)
       body.push(
         line(
-          report.limit === "budget"
-            ? labels.budget
-            : local("Replanning limit reached", "تم بلوغ حد إعادة التخطيط"),
+          report.limit === "capabilities"
+            ? local(
+                "Check access or ask an authorised colleague for help.",
+                "تحقق من صلاحيات الوصول أو اطلب المساعدة من زميل مخوّل.",
+              )
+            : report.limit === "budget"
+              ? labels.budget
+              : local("Replanning limit reached", "تم بلوغ حد إعادة التخطيط"),
         ),
       );
     for (const [i, step] of report.steps.entries()) {
-      body.push(line(`${i + 1}. ${step.question}`, true), line(labels[step.status]));
+      if (step.specialist && step.tool !== "unavailable" && step.tool !== "clarify")
+        body.push(line(`${i + 1}. ${responsibilities[step.tool]}`, true), messageLine(step.question));
+      else body.push(messageLine(`${i + 1}. ${step.question}`, true));
+      const exhausted =
+        step.status === "budget" && step.specialist && step.specialist.calls >= step.specialist.maxModelCalls;
+      body.push(
+        line(
+          exhausted
+            ? local("Specialist allowance reached", "بلغ المختص حد الاستخدام المسموح")
+            : labels[step.status],
+        ),
+      );
+      if (step.help === "reused") body.push(line(local("Used an existing lookup.", "استُخدم بحث سابق.")));
+      if (step.status === "insufficient_evidence" && step.help === "limit")
+        body.push(
+          line(local("The current limits prevent another lookup.", "لا تسمح الحدود الحالية ببحث إضافي.")),
+        );
+      if (step.status === "insufficient_evidence" && step.help === "declined")
+        body.push(line(local("No additional lookup was approved.", "لم يُعتمد بحث إضافي.")));
       if (step.status !== "verified") continue;
-      for (const claim of step.claims ?? []) body.push(answerLine(claim.statement));
-      for (const page of step.citations) {
-        if (!step.claims?.length) body.push(answerLine(page.quote));
-        body.push(source(page));
-        if (page.via) body.push(source(page.via.source));
-      }
+      body.push(...verifiedLines(step));
     }
-    return {
-      contentType: "application/vnd.microsoft.card.adaptive",
-      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
-    };
+    return evidenceCard(body);
   }
   function draft(preview: DraftPreview) {
     const { operation, content, mailbox, expiresAt } = preview;
-    function draftLine(text: string) {
-      const block = line(text);
-      const run = block.inlines[0]!;
-      // Isolate whole lines after removing direction controls from untrusted text.
-      const first = run.text.match(/\p{Letter}/u)?.[0];
-      if (first && /\p{Script=Arabic}/u.test(first) !== ar)
-        run.text = (ar ? "\u2066" : "\u2067") + run.text + "\u2069";
-      return block;
-    }
+    const sending = preview.action === "outlook_send";
+    const { original, selected, files = [] } = preview.details ?? {};
+    const mode = selected?.thread?.kind;
+    const button =
+      mode === "replyAll"
+        ? local("Reply all", "الرد على الجميع")
+        : mode === "reply"
+          ? local("Send reply", "إرسال الرد")
+          : mode === "forward"
+            ? local("Forward email", "إعادة التوجيه")
+            : local("Send email", "إرسال البريد الإلكتروني");
     const actions = [
       {
         type: "Action.Submit",
-        title: local("Approve draft", "اعتماد المسودة"),
-        data: { action: "approveDraft", operation },
+        title: sending ? button : local("Approve draft", "اعتماد المسودة"),
+        data: { action: sending ? "approveSend" : "approveDraft", operation },
       },
-      { type: "Action.Submit", title: local("Reject", "رفض"), data: { action: "rejectDraft", operation } },
+      {
+        type: "Action.Submit",
+        title: local("Reject", "رفض"),
+        data: { action: sending ? "rejectSend" : "rejectDraft", operation },
+      },
     ];
     const body = [
-      line(local("Review Outlook draft", "مراجعة مسودة Outlook"), true),
       line(
-        local(
-          "Approval saves a draft only. Nothing will be sent.",
-          "الموافقة تحفظ المسودة فقط. لن تُرسل الرسالة.",
-        ),
+        sending
+          ? mode === "replyAll"
+            ? local("Review reply to all", "مراجعة الرد على الجميع")
+            : mode === "reply"
+              ? local("Review reply", "مراجعة الرد")
+              : mode === "forward"
+                ? local("Review forward", "مراجعة إعادة التوجيه")
+                : local("Review email before sending", "مراجعة الرسالة قبل الإرسال")
+          : local("Review Outlook draft", "مراجعة مسودة Outlook"),
+        true,
       ),
-      line(local("Mailbox", "صندوق البريد"), true),
-      draftLine(mailbox),
+      line(
+        sending
+          ? preview.details && needsUpload(preview.details)
+            ? local(
+                "Approval creates an Outlook draft, uploads the listed files, then sends the checked message to everyone below.",
+                "بعد الموافقة، تُنشأ مسودة في Outlook وتُرفع الملفات المُدرجة، ثم تُرسل الرسالة بعد التحقق منها إلى جميع المستلمين أدناه.",
+              )
+            : local(
+                "Selecting “" + button + "” sends this message immediately to all listed recipients.",
+                "عند اختيار الإرسال، ستُرسل هذه الرسالة فورًا إلى جميع المستلمين أدناه.",
+              )
+          : local(
+              "Approval saves a draft only. Nothing will be sent.",
+              "الموافقة تحفظ المسودة فقط. لن تُرسل الرسالة.",
+            ),
+      ),
+      ...(original
+        ? [
+            line(
+              mode === "reply" || mode === "replyAll"
+                ? local("Replying to", "الرد على")
+                : local("Forwarding", "الرسالة الأصلية"),
+              true,
+            ),
+            messageLine(original.subject),
+            messageLine(original.from),
+            messageLine(time.format(new Date(original.sentAt))),
+            ...((mode === "reply" || mode === "replyAll") &&
+            !content.to.some((address) => address.toLowerCase() === original.from.toLowerCase())
+              ? [
+                  line(
+                    local(
+                      "The Reply-To address differs from the sender. Check the recipients below.",
+                      "يختلف عنوان الرد عن عنوان المرسل. تحقّق من المستلمين أدناه.",
+                    ),
+                    true,
+                  ),
+                ]
+              : []),
+            ...(mode === "forward" && original.hasFiles
+              ? [
+                  line(
+                    local("Only files listed below will be forwarded.", "ستُرسل فقط الملفات المدرجة أدناه."),
+                  ),
+                ]
+              : []),
+          ]
+        : []),
+      line(sending ? local("From", "من") : local("Mailbox", "صندوق البريد"), true),
+      messageLine(mailbox),
       line(local("To", "إلى"), true),
-      ...content.to.map(draftLine),
+      ...content.to.map((address) => messageLine(address)),
+      ...(content.cc?.length
+        ? [line(local("CC", "نسخة"), true), ...content.cc.map((address) => messageLine(address))]
+        : []),
+      ...(content.bcc?.length
+        ? [
+            line(local("BCC · Hidden from other recipients", "نسخة مخفية عن بقية المستلمين"), true),
+            ...content.bcc.map((address) => messageLine(address)),
+          ]
+        : []),
+      ...(files.length || original
+        ? [
+            line(local("Attachments", "المرفقات") + " (" + files.length + ")", true),
+            ...files.flatMap((file, i) => [
+              messageLine(file.name),
+              messageLine(
+                (selected?.attachments?.[i]?.source === "sharepoint" ? "SharePoint" : "Outlook") +
+                  " · " +
+                  file.contentType +
+                  " · " +
+                  file.size.toLocaleString(ar ? "ar-AE" : "en-GB") +
+                  local(" bytes", " بايت"),
+              ),
+            ]),
+          ]
+        : []),
       line(local("Subject", "الموضوع"), true),
-      draftLine(content.subject),
+      messageLine(content.subject),
       line(local("Message", "الرسالة"), true),
-      ...content.body.split("\n").map((part) => draftLine(part || "\u00a0")),
+      ...content.body.split("\n").map((part) => messageLine(part || "\u00a0")),
       line(local("Approval expires ", "تنتهي صلاحية الموافقة في ") + time.format(expiresAt)),
     ];
     return {
@@ -432,24 +776,50 @@ export function collaborationCards(
     };
   }
   function draftResult(result: DraftResult) {
-    const messages = {
-      verified: local(
-        "Draft verified in Outlook. Nothing was sent.",
-        "تم التحقق من المسودة في Outlook. لم تُرسل الرسالة.",
-      ),
-      uncertain: local(
-        "The draft is unconfirmed. Check Outlook before proceeding.",
-        "لم يتم تأكيد حفظ المسودة. تحقّق من Outlook قبل المتابعة.",
-      ),
-      stale: local(
-        "The original draft was found. Review the updated assignment.",
-        "عثرنا على المسودة الأصلية. راجع المهمة المحدّثة.",
-      ),
-      changed: local(
-        "The saved message differs from the approval. Review it in Outlook.",
-        "تختلف الرسالة المحفوظة عن المسودة المعتمدة. راجعها في Outlook.",
-      ),
-    };
+    const sending = result.action === "outlook_send";
+    const messages = sending
+      ? {
+          verified: local(
+            "Outlook confirmed this email in Sent Items. Delivery to recipients is unconfirmed.",
+            "تم التحقق من الرسالة في العناصر المرسلة في Outlook. لم يتأكّد وصولها إلى المستلمين.",
+          ),
+          uncertain:
+            "uploadPending" in result
+              ? local(
+                  "Upload unconfirmed. Check Outlook Drafts before starting again.",
+                  "لم يتأكّد رفع الملفات. راجع المسودات في Outlook قبل البدء من جديد.",
+                )
+              : local(
+                  "Sending is unconfirmed. Check Sent Items before sending again.",
+                  "لم يتأكّد الإرسال. تحقّق من العناصر المرسلة قبل إعادة الإرسال.",
+                ),
+          stale: local(
+            "The email is in Sent Items. Review the updated assignment.",
+            "الرسالة في العناصر المرسلة. راجع المهمة المحدّثة.",
+          ),
+          changed: local(
+            "The Sent Items copy differs from your approval. Review it in Outlook.",
+            "تختلف نسخة الرسالة في العناصر المرسلة عمّا وافقت عليه. راجعها في Outlook.",
+          ),
+        }
+      : {
+          verified: local(
+            "Draft verified in Outlook. Nothing was sent.",
+            "تم التحقق من المسودة في Outlook. لم تُرسل الرسالة.",
+          ),
+          uncertain: local(
+            "The draft is unconfirmed. Check Outlook before proceeding.",
+            "لم يتم تأكيد حفظ المسودة. تحقّق من Outlook قبل المتابعة.",
+          ),
+          stale: local(
+            "The original draft was found. Review the updated assignment.",
+            "عثرنا على المسودة الأصلية. راجع المهمة المحدّثة.",
+          ),
+          changed: local(
+            "The saved message differs from the approval. Review it in Outlook.",
+            "تختلف الرسالة المحفوظة عن المسودة المعتمدة. راجعها في Outlook.",
+          ),
+        };
     return {
       contentType: "application/vnd.microsoft.card.adaptive",
       content: {
@@ -457,11 +827,144 @@ export function collaborationCards(
         version: "1.2",
         lang: locale,
         rtl: ar,
-        body: [line(messages[result.state], true)],
+        body: [
+          line(messages[result.state], true),
+          ...(result.state === "verified" && result.artifacts.webLink
+            ? [
+                line(
+                  local("Open in Outlook", "فتح في Outlook"),
+                  false,
+                  safeUrl(result.artifacts.webLink, "outlook"),
+                ),
+              ]
+            : []),
+          ...(!sending && result.state === "verified" && result.completion
+            ? [
+                line(
+                  local(
+                    "The approved draft meets the requested outcome.",
+                    "تفي المسودة المعتمدة بالنتيجة المطلوبة.",
+                  ),
+                ),
+              ]
+            : []),
+        ],
       },
     };
   }
-  return { invitation, contribution, summary, evidence, draft, draftResult };
+  function document(preview: DocumentPreview) {
+    const { operation, content, destination, expiresAt } = preview;
+    const { drive, folder, name, replace } = destination;
+    const body = [
+      line(
+        replace
+          ? local("Replace this Word document?", "هل تريد استبدال مستند Word هذا؟")
+          : local("Create a Word document in SharePoint?", "هل تريد إنشاء مستند Word في SharePoint؟"),
+        true,
+      ),
+      messageLine([drive, folder, name].join(" / ")),
+      ...(replace
+        ? [
+            line(local("This replaces the entire file.", "سيحل هذا المستند محل الملف بالكامل."), true),
+            messageLine(replace.id + " · " + replace.version),
+          ]
+        : []),
+      messageLine(content.title, true),
+      ...content.paragraphs.flatMap((p) => [
+        messageLine(p.text),
+        messageLine(p.source + " · “" + p.quote + "”"),
+      ]),
+      line(local("Approval expires ", "تنتهي صلاحية الموافقة في ") + time.format(expiresAt)),
+    ];
+    const actions = [
+      {
+        type: "Action.Submit",
+        title: replace ? local("Replace file", "استبدال الملف") : local("Create file", "إنشاء الملف"),
+        data: { action: "approveDocument", operation },
+      },
+      { type: "Action.Submit", title: local("Reject", "رفض"), data: { action: "rejectDocument", operation } },
+    ];
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body, actions },
+    };
+  }
+
+  // Only the next operation can be submitted. Control payloads carry no
+  // destination, text, mailbox identifiers or earlier approvals.
+  function execution(state: ExecutionResult) {
+    const links = state.documents.map((d) => {
+      const url = new URL(d.url);
+      if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid document link");
+      return line(local("Verified in SharePoint · ", "تم التحقق في SharePoint · ") + d.name, false, url.href);
+    });
+    function view() {
+      if (state.status === "needs_input") return clarification(state.input);
+      if (state.status === "approval")
+        return state.action === "document" ? document(state.preview) : draft(state.preview);
+      if (state.mail) return draftResult(state.mail);
+      if (state.report) {
+        // For one completed question, lead with the answer and its current
+        // sources. Keep the full report for gaps, replans and multi-step work.
+        const { steps, planRevision, completion } = state.report;
+        const step = steps[0];
+        if (
+          state.status === "verified" &&
+          completion?.status === "verified" &&
+          planRevision === 1 &&
+          steps.length === 1 &&
+          step?.status === "verified" &&
+          step.citations.length
+        )
+          return evidenceCard(verifiedLines(step));
+        return evidence(state.report);
+      }
+      const labels = {
+        verified: local("Documents verified in SharePoint", "تم التحقق من المستندات في SharePoint"),
+        blocked: local(
+          "Assignment paused. Check access and the current instructions.",
+          "توقف تنفيذ المهمة. راجع الصلاحيات والتعليمات الحالية.",
+        ),
+        rejected: local(
+          "Action declined. No further actions will run.",
+          "تم رفض الإجراء. لن تُنفّذ إجراءات أخرى.",
+        ),
+        uncertain: local(
+          "The result is unconfirmed. Check the destination before proceeding.",
+          "لم يتم تأكيد النتيجة. تحقّق من الوجهة قبل المتابعة.",
+        ),
+        changed: local(
+          "A document or its instructions changed. Review the assignment.",
+          "تغير المستند أو التعليمات. راجع المهمة.",
+        ),
+      };
+      return {
+        contentType: "application/vnd.microsoft.card.adaptive",
+        content: {
+          type: "AdaptiveCard",
+          version: "1.2",
+          lang: locale,
+          rtl: ar,
+          body: [line(labels[state.status], true)],
+        },
+      };
+    }
+    const base = view();
+    return { ...base, content: { ...base.content, body: [...base.content.body, ...links] } };
+  }
+  return {
+    document,
+    execution,
+    privateBrief,
+    invitation,
+    contribution,
+    summary,
+    specialists,
+    evidence,
+    clarification,
+    draft,
+    draftResult,
+  };
 }
 
 // The activity ID and session are supplied by the authenticated host.

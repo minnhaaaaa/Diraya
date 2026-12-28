@@ -8,12 +8,16 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
+    "db:migrate": "node src/production-cli.ts migrate",
+    "production:check": "node src/production-cli.ts check",
+    "start:worker": "node src/worker-start.ts",
     "test": "node --test --test-isolation=none test/*.test.ts",
     "test:provider": "node test/provider.live.ts openai",
     "test:gemini": "node --env-file-if-exists=.env.test.local test/provider.live.ts gemini"
   },
   "exports": "./src/index.ts",
   "dependencies": {
+    "fflate": "0.8.3",
     "pg": "^8.23.1"
   },
   "devDependencies": {

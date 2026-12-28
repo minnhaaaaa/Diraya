@@ -110,27 +110,28 @@ export function graphModel(structured: Structured): GraphModel {
   };
 }
 
+export function containsLabel(text: string, value: unknown) {
+  if (
+    typeof value !== "string" ||
+    value.length > 160 ||
+    value.trim() !== value ||
+    !/[\p{L}\p{N}]/u.test(value)
+  )
+    return false;
+  // Refuse a truncated name or code even if it is a substring of the text.
+  for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) {
+    if (
+      !/[\p{L}\p{M}\p{N}_-]/u.test(text[i - 1] ?? "") &&
+      !/[\p{L}\p{M}\p{N}_-]/u.test(text[i + value.length] ?? "")
+    )
+      return true;
+  }
+  return false;
+}
+
 function candidates(text: string, raw: unknown): Fact[] {
   if (!Array.isArray(raw) || raw.length > 8) throw new Error(invalid);
   const unique = new Map<string, Fact>();
-  function literal(value: unknown) {
-    if (
-      typeof value !== "string" ||
-      value.length > 160 ||
-      value.trim() !== value ||
-      !/[\p{L}\p{N}]/u.test(value)
-    )
-      return false;
-    // Refuse a truncated name or code even if it is a substring of the page.
-    for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) {
-      if (
-        !/[\p{L}\p{M}\p{N}_-]/u.test(text[i - 1] ?? "") &&
-        !/[\p{L}\p{M}\p{N}_-]/u.test(text[i + value.length] ?? "")
-      )
-        return true;
-    }
-    return false;
-  }
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const { subjectKind, subject, predicate, objectKind, object } = item as Fact;
@@ -140,8 +141,8 @@ function candidates(text: string, raw: unknown): Fact[] {
       typeof predicate !== "string" ||
       !Object.hasOwn(pairs, predicate) ||
       !pairs[predicate].includes(subjectKind + "/" + objectKind) ||
-      !literal(subject) ||
-      !literal(object) ||
+      !containsLabel(text, subject) ||
+      !containsLabel(text, object) ||
       subject === object
     )
       continue;

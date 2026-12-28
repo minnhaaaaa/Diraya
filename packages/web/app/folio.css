@@ -327,9 +327,3 @@ body:has(.folio)::after {
     translate: 0 0;
   }
 }
-.folio.intro-paused .opening,
-.folio.intro-paused .opening *,
-.folio.intro-paused main *,
-.folio.intro-paused header {
-  animation-play-state: paused !important;
-}

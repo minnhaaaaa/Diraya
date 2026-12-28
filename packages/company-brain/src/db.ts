@@ -78,22 +78,65 @@ export async function applyDelta(db: Database, source: Source, delta: Delta) {
     );
     if (!updated.rows.length) throw new Error("Source changed during sync");
     for (const change of new Map(delta.changes.map((c) => [c.item, c])).values()) {
-      const key = [source.generation, change.item];
-      if ("deleted" in change) {
-        await tx.query("DELETE FROM brain_files WHERE generation=$1 AND item=$2", key);
-      } else {
-        // Remove superseded evidence before scheduling replacement OCR or embeddings.
-        const { rows } = await tx.query<{ file_id: string }>(
-          "DELETE FROM brain_files WHERE generation=$1 AND item=$2 AND etag<>$3 RETURNING file_id",
-          [...key, change.etag],
-        );
-        await tx.query(
-          `INSERT INTO brain_files(generation,item,etag,file_id)
-           VALUES ($1,$2,$3,coalesce($4::uuid,gen_random_uuid())) ON CONFLICT (generation,item) DO NOTHING`,
-          [...key, change.etag, rows[0]?.file_id ?? null],
-        );
-      }
+      await storeChange(tx, source, change);
     }
+  });
+}
+
+async function storeChange(tx: SQL, source: Source, change: Delta["changes"][number]) {
+  const key = [source.generation, change.item];
+  if ("deleted" in change) {
+    await tx.query("DELETE FROM brain_files WHERE generation=$1 AND item=$2", key);
+  } else {
+    // Remove superseded evidence before scheduling replacement OCR or embeddings.
+    const { rows } = await tx.query<{ file_id: string }>(
+      "DELETE FROM brain_files WHERE generation=$1 AND item=$2 AND etag<>$3 RETURNING file_id",
+      [...key, change.etag],
+    );
+    await tx.query(
+      `INSERT INTO brain_files(generation,item,etag,file_id)
+           VALUES ($1,$2,$3,coalesce($4::uuid,gen_random_uuid())) ON CONFLICT (generation,item) DO NOTHING`,
+      [...key, change.etag, rows[0]?.file_id ?? null],
+    );
+  }
+}
+
+// A foreground lookup may bring an approved PDF forward in the index queue.
+// Never move the delta cursor or overwrite a concurrent scan or lookup.
+export async function prioritizeFile(
+  db: Database,
+  scope: Scope,
+  space: string,
+  file: FileRef,
+  check: () => Promise<boolean>,
+) {
+  const source = await current(db, scope, space);
+  if (!source) return;
+  const read = async (sql: SQL) =>
+    (
+      await sql.query<{ revision: string; etag: string; status: string }>(
+        "SELECT revision,etag,status FROM brain_files WHERE generation=$1 AND item=$2",
+        [source.generation, file.item],
+      )
+    ).rows[0];
+  const prior = await read(db);
+  if (prior?.etag === file.etag && prior.status !== "pending") return;
+  if (!(await check())) return;
+  return db.transaction(async (tx) => {
+    await sourceLock(tx, scope.tenant, true);
+    const locked = await tx.query(
+      "SELECT 1 FROM brain_sources WHERE generation=$1 AND sync_revision=$2 FOR UPDATE",
+      [source.generation, source.sync_revision],
+    );
+    if (!locked.rows.length || (await read(tx))?.revision !== prior?.revision) return;
+    // Fence older delta responses without advancing the Graph cursor.
+    if (prior?.etag !== file.etag)
+      await tx.query("UPDATE brain_sources SET sync_revision=sync_revision+1 WHERE generation=$1", [
+        source.generation,
+      ]);
+    await storeChange(tx, source, file);
+    const saved = await read(tx);
+    if (saved?.etag === file.etag && saved.status === "pending") return saved.revision;
   });
 }
 

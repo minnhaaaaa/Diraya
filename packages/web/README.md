@@ -46,7 +46,7 @@ in the release plan remain unverified live.
 
 ## Two landing drafts · 27 December 2026
 
-The root route and `/draft-1` show the original violet gallery. The blue
+The root route and `/draft-1` show the mountain dawn cover and gallery. The blue
 variant remains at `/draft-2`. Its Draft 1 menu link returns to the homepage.
 Both editions share the logo introduction, sound and chapters.
 
@@ -98,3 +98,324 @@ transitions at 1280×800 and 390×800. Preview only, no live service tests.
 Type check, production build and all seven Chromium tests passed (43.7s),
 including homepage autoplay, scroll takeover and navigation from Draft 2.
 Preview only. No live service checks.
+
+### Orbital cover · 28 December 2026
+
+The logo animation leads into three counter-rotating rings. Enter skips to
+the original gallery and autoplay continues without a click. The accent is
+navy (#102956) on white. Draft 2 retains its separate palette.
+
+Frozen install, type check and production build passed. The initial orbital
+version passed seven Chromium tests. After a port conflict during the navy
+rebuild, reran all four affected tests against that build (4/4 in 13.3s).
+Checked the cover at 390, 596 and 1280 pixels wide. Preview only, no live
+service checks or changes to release checks 01, 04, 05 and 09.
+
+### Mountain cover and interactive examples · 28 December 2026
+
+The current homepage replaces the orbital cover with an original generated
+mountain landscape. The source example quotes the preview FAQ. The verification
+example compares two renderings of the same sample sentence. It illustrates
+the intended interaction and does not contact Outlook or test live readback.
+
+Frozen install, type check and production build passed. After adding keyboard
+coverage, the Enterprise selector matched a second hidden menu entry and the
+draft button focus assertion failed during chapter navigation. Targeted the
+accessible link and waited for each chapter and panel to appear before
+pressing keys. All eight production Chromium tests passed in 46.5 seconds.
+The rerunnable [browser suite](landing.spec.ts) checks source expansion and
+draft comparison at 320, 390, 768 and 1280 CSS pixels. Release checks 01,
+04, 05 and 09 remain preview-only here. No live provider tests were run.
+
+## Mountain title reveal · 28 December 2026
+
+The stacked blue title opens onto the Hajar panorama and then the four-image
+overview. The first mobile check found a header overlap with the expanded
+draft at 320 × 600. Reduced header padding and adjusted the panel position.
+The frozen install, type check, production build and all nine [Chromium
+tests](landing.spec.ts) passed on retest (50.9 seconds, four workers on port
+3213). Checked the gallery framing at widths of 390, 768 and 1280 CSS pixels.
+Release checks 01, 04, 05 and 09 cover preview interactions only. No live
+provider or tenant checks were run.
+
+## Dubai skyline reveal · 28 December 2026
+
+The previous generated skyline is a 3840 × 2160 WebP upscaled
+from 1672 × 941. The browser preserves its proportions and crops around the
+tower. Checked the masked and open frames at 390 × 800, 1280 × 800 and
+3840 × 2160 in Chromium. Frozen install, type check and production build
+passed. All nine [browser tests](landing.spec.ts) passed in 44.9 seconds,
+including decoded dimensions and the final camera scale. These are preview
+checks only for 01, 04, 05 and 09. No live services were exercised.
+
+Retested the purple waterfront replacement with animated grain at the same
+three sizes. Type checking and the production build passed. All nine
+Chromium tests passed in 45.7 seconds.
+
+## Blue waterfront motion · 28 December 2026
+
+The previous waterfront renderer animates the sky and water in
+WebGL 2. Reduced motion and browsers without WebGL 2 use the still image.
+Checked the production view at 390 × 844 and 1280 × 720. Compared two
+desktop frames during the full reveal with grain disabled for measurement.
+Clouds and reflections changed while the sampled tower and building regions
+were pixel-identical. Type checking, production build and all nine
+[Chromium tests](landing.spec.ts) passed in the final run (51.3 seconds for
+the browser suite). Preview scope only for checks 01, 04, 05 and 09.
+
+## Still waterfront and five-colour palette · 28 December 2026
+
+The main page uses [Dubai Skyline reflection](https://commons.wikimedia.org/wiki/File:Dubai_Skyline_reflection.jpg)
+by Tvisha2, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+The local JPEG is the 6000 × 4000 original. The cropped photograph
+is also offered under CC BY-SA 4.0. This replaces the generated skyline and
+removes the waterfront renderer. The two drafts now share the automatic
+playback timeline as well as the audio files and mixer.
+
+Checked the phone and desktop crops at 390 × 800 and 2364 × 1479. Two
+3840 × 2160 captures at adjacent scroll positions differed only at the
+progress bar. Frozen install, type check and build passed. All nine
+[Chromium tests](landing.spec.ts) passed in 45.1 seconds including matching
+audio sources. Preview checks 01, 04, 05 and 09 only. No live tests.
+
+## Palette comparison · 28 December 2026
+
+This earlier version defaulted to ink and gold. Use the header swatches or the query
+`?palette=ocean` to compare the frosted blue version at the same scroll
+position. The skyline now uses the original monochrome photograph without
+the colour tint. Checked both palettes at 390 and 1280 CSS pixels.
+Type checking and production build passed. All ten Chromium tests passed
+in 44.5 seconds. After adjusting the curtain contrast, rebuilt and reran both
+title and palette checks successfully. Preview scope only for 01, 04, 05
+and 09, with no live services.
+
+## Blue palette · 28 December 2026
+
+The [Color Hunt palette](https://colorhunt.co/palette/f0efe083d7ea4688bd304b8e)
+replaces gold as the default. The two blue swatches select `?palette=blue`
+or `?palette=ocean`. Checked both at 390 and 1280 CSS pixels. Type checking,
+production build and all ten Chromium tests passed (45.6 seconds for the
+suite). Preview checks 01, 04, 05 and 09 only. No live services tested.
+
+## Pastels on black · 28 December 2026
+
+Draft 1 now ignores the old palette query and uses one black background
+with blush, peach, mint, lilac and cream. The opening split uses #001F3F.
+Checked the title, reveal, gallery and source at 390 and 1280 CSS pixels.
+Type checking and production build passed. Nine of ten Chromium checks
+passed initially. The title test matched both SVG groups after the letters
+received separate colours. Scoped the selector to the outer group and
+reran both title tests successfully. Preview scope only for checks 01,
+04, 05 and 09. No live services tested.
+
+## Dune title · 28 December 2026
+
+Draft 1 uses [the five-colour palette](https://coolors.co/000000-7ea16b-f7f7ff-355691-db5461)
+and a [seeded grain texture](app/sand.ts) drawn at viewport size. The first
+visual check showed the title covering the texture. Isolated the scene
+layers and rechecked the title and skyline at 390 and 1280 CSS pixels.
+Frozen install, type check and build passed. Nine Chromium tests passed
+initially. The black fill assertion selected both the title and its mask.
+Scoped it to the mask and reran both title tests successfully, including
+grain density and layer order. Preview scope for 01, 04, 05 and 09 only.
+No live services tested.
+
+## Three-colour dune title · 28 December 2026
+
+Draft 1 uses black, #355691 and #F7F7FF. Sand opacity decreased from
+82% to 66% on the title, 24% to 19% on the skyline and 54% to 43% in
+the chapters. Checked the rendered preview at 1280 and 390 CSS pixels.
+Type checking, production build and all ten Chromium tests passed
+(44.2 seconds for the suite). Preview checks 01, 04, 05 and 09 only.
+
+## Project story and measurement · 28 December 2026
+
+Draft 1 preview coverage for checks 01, 04, 05 and 09. The calculator uses
+illustrative inputs of 12 manual minutes, 4 assisted minutes including review
+and 120 monthly searches. The resulting 16 hours are hypothetical. No matched
+employee baseline, error reduction or production cost has been measured.
+
+The [four-question run](../../TEAM.md#original-four-question-retest)
+measured generation separately from verification. Two verifications retried.
+The [Arabic retest](../../TEAM.md#arabic-verification-retest) used a different
+sample. The [two reviewers](../../TEAM.md#autonomous-specialist-coordination)
+used simulated model calls. [Phone alerts](../../TEAM.md#urgent-email-call-checkpoint)
+remain planned. The two video slots have no footage.
+
+Node 24.15, pnpm 10.31, Poppler 26.01. Frozen installs and type checks passed
+in both packages. Company Brain passed 286/286 offline tests with no skips.
+No new provider or tenant calls. The web production build passed. Reviewed
+the gallery and new sections in Chromium at 390 and 1280 pixels. The first
+browser run passed 10/11. A global summary selector opened the new evidence
+panel. Scoped the selector and open-state assertions to the FAQ.
+Full rerun passed all 11 Chromium tests in 44.1 seconds, including positive, zero, negative and missing calculator inputs at 320 and 1280 pixels.
+
+## Static savings estimate · 28 December 2026
+
+Preview only for check 01. Replaced the calculator with a hypothetical
+16 hours per team per month using the same assumptions. Type check, build
+and focused Chromium test passed at 320 and 1280 pixels. Verified the
+estimate, assumptions and absence of controls. No employee timing study.
+
+## Continuous scroll · 28 December 2026
+
+Preview checks 01, 04, 05 and 09 only. The result pages stack as in
+[Loopsii](https://loopsii.com/). The fixed illustration area follows
+[Light Origins](https://lightorigins.fiddle.digital/en). Diraya draws its own
+grains. Time savings remain hypothetical, calls planned and videos placeholders.
+
+Type checking and production build passed after preserving the canvas null
+check across callbacks. Reviewed five positions at 390 and 1280 pixels.
+The first layout let the waveform overlap the video heading. A shared grid
+now releases it at the end of the call section. Both widths passed visual
+reinspection. Chromium passed 11 of 12 initially. The new test measured
+the illustration during smooth anchor scrolling. After waiting for the
+anchor to settle, the focused retest passed at both widths, including
+reverse scroll and the transition into videos. No live integrations tested.
+
+## Delivery example · 28 December 2026
+
+Preview only for checks 01, 04, 05 and 09. Removed the development results
+from the public story and menu. The warehouse hours, dispatch exception and
+supplier reply are illustrative. Phone alerts remain planned. The monthly
+estimate is unchanged. Type check, build and four focused Chromium tests
+passed, covering navigation, gallery examples, savings, handoff and scroll
+reversal. Reviewed the handoff and call scenes at 390 and 1280 CSS pixels.
+No customer data, live calls or outcome measurements.
+
+## Telecom billing example · 28 December 2026
+
+Website preview for checks 01, 04, 05 and 09. The cancellation clause,
+date, sample invoice reply and monetary assumptions are hypothetical.
+No named customer or live mailbox. The calculation assumes 50 teams ×
+120 monthly disputes × (12 − 4) staff minutes ÷ 60 = 800 hours, or
+16 per team. At AED 120 per hour that time is worth AED 96,000 if fully
+redeployed. The AED 8 per dispute cost assumption is independent of actual
+pricing. AED 48,000 net value divided by AED 48,000 cost gives 100% ROI.
+No measured savings, cash reduction or commercial result. Before making
+customer claims, follow the matched comparison in CHAMPIONSHIP.md and
+the measurement rules in EXECUTION_PLAN.md.
+
+Type check, production build and all 12 Chromium tests passed. Reviewed
+the rendered story and estimate at desktop and phone widths, including
+320 pixels. No model or provider calls.
+
+## Shared agent and organisation-wide estimate · 28 December 2026
+
+Preview checks 01, 04, 05 and 09. The opening now uses an illustrative
+expense claim in a shared chat. Organisation setup remains separate from
+employee installation. This replaces the telecom and percentage example.
+Eight minutes per person over 20 working days gives 16 hours for six
+people or 800 hours for 300 people. AED 120 per hour is an assumed rate.
+No measured customer savings or live connections. Type check, production
+build and all 12 Chromium tests passed. Checked the opening and shared
+agent scenes visually at 320 and 1280 pixels.
+
+## Dubai to Abu Dhabi walkthrough · 28 December 2026
+
+Preview checks 01, 04, 05, 06 and 09. The Microsoft Teams animation uses
+an illustrative Jebel Ali to Mussafah fibre delivery. All excerpts, dates,
+times and people belong to the simulation. It sends no invitations, reads
+no mail and implies no named customer. Only the approved details appear
+in the shared conversation. The time model still assumes eight minutes
+per person, AED 120 per hour and 20 working days. For 300 people that
+means 40 hours per day or 800 hours per month. No customer outcome measured.
+
+Type check and production build passed. Inspected layouts at 320, 390,
+768 and 1280 CSS pixels. Chromium passed 12 of 13 initially, including
+the 50.3-second autoplay test, manual invitation and all three sources.
+The savings assertion matched the hourly rate twice. Scoped it to the
+expanded calculation and the focused retest passed at both widths.
+No live Microsoft services, model requests or tenant acceptance checks.
+
+### 2026-12-28 · Animated Company Brain story
+
+Preview checks 01, 04, 05, 06 and 09. The Dubai café case is illustrative.
+The story scrolls from documents to collaboration to a draft. Only the
+optional demo loads clips. The footage comes from the local prototype in
+walkthrough, with no tenant access or customer data. Replace the three
+diraya-chat clips, posters and transcripts together when approved footage
+is available. The YCInsight cost and accuracy numbers come from supplied
+article text. No independent benchmark or measured Diraya savings.
+
+The production build and type check passed. Chromium passed 13/13 in
+landing.spec.ts, including 52 seconds of automatic playback and demo
+controls at 320, 390, 768 and 1280 pixels. Inspected the story at 320 and
+1280 pixels. Rebuilt after copy edits and moving invariant fold calculations
+outside the point loop. No live integration or provider tests.
+
+### 2026-12-28 · Etisalat example
+
+Preview checks 01, 04, 05, 06 and 09. The hypothetical Etisalat story
+replaces the café case. The 40 stores, AED 250 fee, dates and contract
+are fictional. The AED 10,000 is a disputed bill, not measured savings.
+Re-recorded three local clips and inspected their final frames. No tenant
+or live provider access. Type check and production build passed. Port 3211
+was busy, so Chromium ran on 3296. Four focused tests passed in
+landing.spec.ts covering mobile chapters, transcripts and playback,
+savings and automatic progression to savings. Checked the new questions
+at 320 and 1280 CSS pixels.
+
+### 2026-12-28 · What fixed it last month?
+
+Preview checks 01, 04, 05, 06 and 09. The [spoken pitch](walkthrough/pitch.md)
+and three re-recorded prototype clips replace the billing story. The
+Etisalat top-up incident is fictional. A colleague checks today’s payments
+before the team drafts a reply. The 12-minute and 4-minute lookup times
+are assumptions for the same task. No user study or live services involved.
+
+Type check and production build passed. Inspected all three final video
+frames and the story at 320 and 1280 pixels. Four focused Chromium checks
+passed in landing.spec.ts for manual navigation, demo playback and
+transcripts, time estimates and the sand sequence. The initial test command
+stopped before reporting autoplay.
+The isolated autoplay retest passed in 51.2 seconds on the preview server.
+
+### 2026-12-28 · From last month’s warning to today’s reply
+
+Preview checks 01, 04, 06 and 09. Kept the fictional Etisalat opening.
+The Company Brain surfaces the double payment risk and checks a new
+Operations email and the support guide. No invitation or live connections.
+The [script](walkthrough/story.json) supplies both the transcript and
+the three locally staged clips. Reviewed all three final frames.
+
+Type check and production build passed. Manual navigation, playback and
+transcript checks passed. The gallery transition test checked all three
+titles forward and backward at 390 and 1440 CSS pixels. After inspecting
+mobile screenshots, inset and centred the words to protect their edges.
+The first test command stopped before autoplay reported a result.
+On the rebuilt preview, the transition and autoplay retests both passed. Verified the three mobile title frames visually.
+
+### 2026-12-28 · ADNOC tender and multiplayer
+
+Preview checks 01, 04, 05 and 09. The [tender sequence](app/tender.tsx)
+and [pitch](walkthrough/pitch.md) illustrate a shared assignment. The
+fictional example makes no claim about ADNOC policy or a customer
+deployment. No live invitations, connected services or model requests.
+One change to a 24-person staffing plan results in two distinct checks
+for Finance and Legal. The seven task estimates total 33 h and 8 h 45 min
+across the team, including 3 h of review in both cases. The rounded
+difference of 24 h is a scenario assumption. No measured benchmark.
+
+Type checking and production build passed. Inspected the five scroll stops
+at 320, 390, 768 and 1280 pixels wide and increased mobile document text.
+Checked the update order in motion at 1440 pixels. The first focused run
+passed 4/5. The autoplay test started its five-second viewport wait while
+Etisalat was still playing. Extended the wait to cover the transition.
+Full Chromium retest passed all 15 landing.spec.ts tests, including the automated journey through both examples to daily savings.
+
+### 2026-12-28 · One bid from search to shared review
+
+Preview checks 01, 04, 05, 06 and 09. One hypothetical ADNOC bid now
+connects the Company Brain search and the shared staffing change. The
+[spoken pitch](walkthrough/pitch.md), [prototype](walkthrough/story.json),
+alert and timeline use the same fictional tender. The previous Ruwais
+proposal is evidence in that example. No real client documents or live
+connections were used. The monthly search illustration and per-tender
+estimate overlap and should not be added together.
+
+Re-recorded and inspected all three staged clips. Type check and build
+passed. Visually checked the 30-day and 21-day comparison at 320 and
+1280 CSS pixels. Verified the five focused Chromium checks for keyboard
+navigation, transition separation, multiplayer revisions, estimate and demo.
+End-to-end autoplay also passed, for six of six focused Chromium tests.

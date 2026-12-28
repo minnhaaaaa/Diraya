@@ -2,6 +2,14 @@ import { execFile } from "node:child_process";
 
 export const MAX_BYTES = 32 * 1024 * 1024;
 
+export async function checkPdfTools() {
+  await run("pdftotext", ["-v"], new Uint8Array());
+  await run("pdftoppm", ["-v"], new Uint8Array());
+  const languages = (await run("tesseract", ["--list-langs"], new Uint8Array())).toString().split(/\r?\n/);
+  if (!["ara", "eng"].every((lang) => languages.includes(lang)))
+    throw new Error("Tesseract requires ara and eng");
+}
+
 function run(command: string, args: string[], input: Uint8Array) {
   return new Promise<Buffer>((resolve, reject) => {
     // Never echo a subprocess error containing document data. Run in an isolated worker.

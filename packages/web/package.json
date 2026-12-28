@@ -5,11 +5,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "start:application": "NODE_ENV=production node start-application.mjs",
     "check": "next typegen && tsc --noEmit",
     "test": "playwright test"
   },
   "dependencies": {
     "@fontsource-variable/bodoni-moda": "^6.0.0",
+    "@fontsource-variable/inter": "^6.0.1",
     "@fontsource-variable/manrope": "^6.0.0",
     "@fontsource-variable/plus-jakarta-sans": "^6.0.0",
     "@fontsource/anton": "^6.0.1",
