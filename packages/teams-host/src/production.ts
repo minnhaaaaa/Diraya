@@ -1,12 +1,12 @@
 import {
   gemini,
   openAI,
-  openProductionDatabase,
   readProductionProfile,
   type Database,
   type ProcessRole,
   type ProductionProfile,
 } from "@diraya/company-brain";
+import { sourceAdmin, type AdminSession } from "./admin.ts";
 import { connectorKeys } from "./auth.ts";
 import { connector } from "./connector.ts";
 import { teamsDeployment } from "./deployment.ts";
@@ -24,14 +24,23 @@ export function readSettings(env: Env) {
     return value;
   }
   const isGuid = (value: string) => guid.test(value);
-  const employees = read("DIRAYA_EMPLOYEES", (list) => list.split(",").every((id) => isGuid(id.trim())));
+  const ids = (name: string) => new Set(
+    read(name, (list) => list.split(",").every((id) => isGuid(id.trim())))
+      .split(",").map((id) => id.trim().toLowerCase()),
+  );
+  const employees = ids("DIRAYA_EMPLOYEES");
+  const administration = env.DIRAYA_ADMIN_ORIGIN || env.DIRAYA_SOURCE_ADMINS ? {
+    origin: read("DIRAYA_ADMIN_ORIGIN", (value) =>
+      value.startsWith("https://") && URL.canParse(value) && new URL(value).origin === value),
+    admins: ids("DIRAYA_SOURCE_ADMINS"),
+  } : null;
   const days = read("DIRAYA_RETENTION_DAYS", (value) => value === "none" || /^[1-9]\d{0,4}$/.test(value));
   return {
     // Entra object IDs are lowercase in tokens and Teams activities.
     tenant: read("DIRAYA_TENANT_ID", isGuid).toLowerCase(),
     appId: read("DIRAYA_APP_ID", isGuid).toLowerCase(),
     secret: read("DIRAYA_APP_SECRET"),
-    employees: new Set(employees.split(",").map((id) => id.trim().toLowerCase())),
+    employees, administration,
     retentionDays: days === "none" ? null : Number(days),
     provider: read("DIRAYA_MODEL_PROVIDER", (value) => ["gemini", "openai"].includes(value)),
     model: read("DIRAYA_MODEL"),
@@ -49,47 +58,44 @@ export async function checkTables(db: Database) {
   if (rows.length) throw new Error("Missing Teams table permissions");
 }
 
-// The entry point that the Company Brain loads through host.mjs.
-export async function createHost(role: ProcessRole, env: Env = process.env) {
+// Teams and Company Brain share the restricted pool opened and closed by the runtime.
+export async function createHost(role: ProcessRole, db: Database, env: Env = process.env) {
   const settings = readSettings(env);
   const { tenant, appId, employees, retentionDays } = settings;
-  const profile = readProductionProfile(env.DIRAYA_ORGANISATION) as Partial<ProductionProfile> | null;
-  const drives = Array.isArray(profile?.libraries) ? profile.libraries.map((library) => library.drive) : [];
+  const profile = readProductionProfile(env.DIRAYA_ORGANISATION) as ProductionProfile;
+  if (profile.tenant !== tenant) throw new Error("Tenant mismatch");
+  const drives = profile.libraries.map((library) => library.drive);
   const secret = async () => settings.secret;
   const key = async () => settings.modelKey;
   const models = settings.provider === "gemini" ? gemini(key, settings.model) : openAI(key, settings.model);
-  const storage = await openProductionDatabase({ ...env, DIRAYA_DATABASE_POOL_SIZE: "3" });
-  // Status names and numbers only. Error details could contain links or identities.
+  const accounts = entra({ appId, tenant, secret, keys: entraKeys(tenant) });
+  // Status names and numbers only. Error details can contain links or identities.
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ source: "teams", ...entry }));
-  try {
-    await checkTables(storage.db);
-    const deployment = teamsDeployment(role, {
-      appId,
-      tenant,
-      drives,
-      db: storage.db,
-      keys: connectorKeys(),
-      accounts: entra({ appId, tenant, secret, keys: entraKeys(tenant) }),
-      send: connector({ appId, tenant, secret }),
-      models,
-      eligible: async (organisation, actor) => organisation === tenant && employees.has(actor),
-      allowText: async (text) => withoutCredentials(text),
-      retentionDays,
-      report: (event, error) => {
-        const code = error instanceof Error && /^(Microsoft sign-in refused|Teams delivery \w+): (\d+)$/.exec(error.message)?.[2];
-        log({ event, ...(code ? { code } : {}) });
-      },
-      close: storage.close,
-    });
-    if (role === "application") return deployment;
+  await checkTables(db);
+  const deployment = teamsDeployment<AdminSession>(role, {
+    appId, tenant, drives, db, accounts, models, retentionDays,
+    limits: profile.limits,
+    keys: connectorKeys(),
+    send: connector({ appId, tenant, secret }),
+    eligible: async (organisation, actor) => organisation === tenant && employees.has(actor),
+    allowText: async (text) => withoutCredentials(text),
+    report: (event, error) => {
+      const code = error instanceof Error && /^(Microsoft sign-in refused|Teams delivery \w+): (\d+)$/.exec(error.message)?.[2];
+      log({ event, ...(code ? { code } : {}) });
+    },
+  });
+  if (role === "worker") {
     return {
       ...deployment,
       report: (event: { kind: string }) => log({ event: "worker", kind: event.kind, ...outcome(event) }),
     };
-  } catch (error) {
-    await storage.close();
-    throw error;
   }
+  if (!settings.administration) return deployment;
+  const { admin, adminSession, adminSignIn } = sourceAdmin({
+    tenant, appId, secret: settings.secret, ...settings.administration,
+    libraries: profile.libraries, service: accounts.service,
+  });
+  return { ...deployment, host: { ...deployment.host, admin }, adminSession, adminSignIn };
 }
 
 function outcome(event: object) {

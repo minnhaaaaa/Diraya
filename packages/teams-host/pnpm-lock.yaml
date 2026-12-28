@@ -14,6 +14,9 @@ importers:
       jose:
         specifier: ^6.3.1
         version: 6.3.1
+      openid-client:
+        specifier: ^6.9.1
+        version: 6.9.1
     devDependencies:
       '@electric-sql/pglite':
         specifier: ^0.6.4
@@ -44,6 +47,12 @@ packages:
   jose@6.3.1:
     resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
+  oauth4webapi@3.8.9:
+    resolution: {integrity: sha512-gyn4jpaxyYFm1epl3mwqc1sFShLjT9eq/63JW+Nvk286Lz6FC72pVv/SyhJHxo+sQiHEcjIHs4TtFKX/+Md07A==}
+
+  openid-client@6.9.1:
+    resolution: {integrity: sha512-wysSRjtNRRpu1S/HCVaQ7LRPSNc42lhS1szB1SihVTcA2kAarpzKyvAd+sjFX41ky7iDblGerORC8ASwpt3zqA==}
+
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
     engines: {node: '>=14.17'}
@@ -65,6 +74,13 @@ snapshots:
       undici-types: 7.24.6
 
   jose@6.3.1: {}
+
+  oauth4webapi@3.8.9: {}
+
+  openid-client@6.9.1:
+    dependencies:
+      jose: 6.3.1
+      oauth4webapi: 3.8.9
 
   typescript@5.9.3: {}
 

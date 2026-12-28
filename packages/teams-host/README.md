@@ -29,7 +29,7 @@ Diraya reads SharePoint as the employee who asked, never with its own access.
 - **Tokens stay in memory.** They are never written to the database or logs. After a restart, or within ten minutes of expiry, the next question signs in silently again.
 - **One card, one person, one use.** Several open Teams clients can answer the same card. Only the first answer counts, and another employee's answer is refused.
 - **Failures search nothing.** The employee is asked to try again or contact IT.
-- **The app's own access** is used only by the sync worker, and only for registered libraries.
+- **The service grant** checks approved library metadata for administrators and syncs selected libraries for the worker. It cannot answer an employee in place of their delegated grant.
 
 If the process stops between signing in and starting the answer, that question is lost and the employee must ask again. If Microsoft needs the employee to approve something or complete an extra security check, the silent sign-in fails. A full interactive sign-in page is not built, so an administrator must grant consent in advance.
 
@@ -51,7 +51,15 @@ If the process stops between signing in and starting the answer, that question i
 3. In Entra, set the Application ID URI to `api://botid-<app ID>` with the scope `access_as_user`, pre-authorise the Teams clients, and set `requestedAccessTokenVersion` to 2. Grant admin consent for delegated `Files.Read.All`. The sync worker also needs an **application** permission. Microsoft lists [`Files.Read.All`](https://learn.microsoft.com/graph/api/driveitem-delta) as the least privileged one for following library changes. It covers every library in the organisation, so an administrator must decide on it.
 4. Create an Azure Bot with the same app ID and point its messaging endpoint at `/api/teams`. No OAuth connection is needed.
 
-The host uses up to three database connections in addition to the Company Brain's pool.
+The application and the worker each share one restricted pool with Company Brain. [Azure setup and smoke tests](../../deploy/azure/README.md) cover both images.
+
+## Source administration
+
+Set `DIRAYA_ADMIN_ORIGIN` to the exact public HTTPS origin without a trailing slash and `DIRAYA_SOURCE_ADMINS` to a comma-separated list of permitted Entra object IDs. Supply both to the application or omit both to disable browser administration. Register `<origin>/admin/sign-in` as a Web redirect. Open it in a browser to start the administrator flow.
+
+The [server](src/admin.ts) uses a single-use state, nonce and PKCE, checks the signed ID token and administrator list, and keeps Graph access tokens in process memory. The browser receives an opaque, secure HTTP-only cookie. Sessions end when the token expires, after at most one hour, at the next sign-in for that admin or on restart. Use one replica. Each page load and submission checks the delegated subject. A profile change requires a fresh deployment.
+
+At `/admin/sources`, only registered SharePoint libraries visible to the signed-in administrator and the service are selectable. The worker polls committed changes. Other connectors stay unavailable. Live consent and withdrawal checks in the Microsoft 365 trial are pending.
 
 ## What the simulated demo does with a message
 
@@ -92,7 +100,5 @@ Apply [schema.sql](schema.sql) after both Company Brain scripts. `teamsHost(...)
 ## Not built yet
 
 - **A live check.** Silent sign-in, card display and delivery still need a real tenant and Teams client.
-- **An interactive sign-in page** for consent and extra security checks.
-- **Library selection.** An administrator must choose a library before questions work. The admin page is not connected to a live sign-in yet.
-- **Container packaging.** The Docker images do not include this package yet.
+- **Interactive employee sign-in** for consent and extra security checks in Teams. The browser sign-in above is for source administrators only.
 - Background research for employees, group chats, sharing cards, usage limits and hosting.

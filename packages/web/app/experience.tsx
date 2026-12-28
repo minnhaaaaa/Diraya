@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -11,33 +11,34 @@ import {
   X,
 } from "@phosphor-icons/react";
 
-import { Tender, tenderSteps } from "./tender";
+import { Recovery, recoverySteps } from "./recovery";
+import { IncomingCall } from "./incoming-call";
 import { Project } from "./project";
 
 const galleryChapters = [
   [
-    "Overview",
-    "What is",
-    "Diraya?",
-    "Diraya is your team’s AI agent. Ask one question in your work chat. It searches the emails, chats and files you can access, shows its sources and helps you act.",
+    "Etisalat / Hypothetical example",
+    "AED 2 million",
+    "at risk.",
+    "Imagine you manage an Etisalat account. Your client emails about cancelling a contract worth AED 2 million a year. Diraya calls your mobile before you even open your inbox.",
   ],
   [
-    "ADNOC / Hypothetical tender",
-    "150 pages.",
-    "Due tomorrow.",
-    "Imagine you’re bidding to maintain five ADNOC facilities. You worked on a similar bid last month. Do you spend the evening digging through emails and team chats to find it?",
+    "Planned phone alert",
+    "The client just emailed.",
+    "They’re considering cancelling their contract.",
+    "I’ve updated your briefing with their concerns and our previous commitments.",
   ],
   [
     "Company Brain",
-    "Which version",
-    "did we send?",
-    "Ask Diraya in your work chat. It finds a draft in the team thread, then follows the submission email to the final Ruwais proposal. You can open both sources.",
+    "Why are",
+    "they leaving?",
+    "Ask Diraya, your team’s AI agent, in your usual work chat. It searches six months of emails, service tickets and notes you can access, then shows you the sources.",
   ],
   [
-    "Company Brain / Comparing bids",
-    "What’s",
-    "changed?",
-    "The old proposal gave your team 30 days to start work. Page 38 of the new tender says 21. Diraya flags the difference before anyone copies the old plan.",
+    "Company Brain / Client briefing",
+    "Where’s the",
+    "credit?",
+    "The outages were fixed. But the client asked twice about a credit. Diraya finds the email promising it and checks the bill. The credit never appeared.",
   ],
 ];
 
@@ -102,11 +103,12 @@ const links = [
 ];
 
 const galleryLinks = [
-  ...links.slice(0, 2),
-  ["Multiplayer AI", "#tender"],
-  ["Time savings", "#savings"],
-  ["Company Brain", "#handoff"],
+  links[0],
+  links[1],
   ["Urgent calls", "#calls"],
+  ["Multiplayer AI", "#recovery"],
+  ["Time savings", "#savings"],
+  ["Research", "#handoff"],
   ["Videos", "#videos"],
   links[2],
 ];
@@ -148,25 +150,53 @@ export default function Experience({
   edition: "gallery" | "folio";
 }) {
   const folio = edition === "folio";
+  const [take, setTake] = useState(0);
+  const [motion, setMotion] = useState<"system" | "full" | "reduced" | null>(
+    null,
+  );
+  // This local presentation is explicitly intended to play in embedded browsers
+  // which report reduced motion. Public visits follow the system setting.
+  useLayoutEffect(() => {
+    if (folio) {
+      setMotion("system");
+      return;
+    }
+    const local = ["127.0.0.1", "localhost", "[::1]"].includes(
+      location.hostname,
+    );
+    let mode = local ? "full" : "system";
+    try {
+      mode = localStorage.getItem("diraya-motion") || mode;
+    } catch {}
+    setMotion(mode === "full" || mode === "reduced" ? mode : "system");
+  }, [folio]);
+  const full = take > 0 || motion === "full";
   const [paused, setPaused] = useState(true);
+  const [callActive, setCallActive] = useState(false);
+  const alert = useRef<HTMLAudioElement>(null);
+
   const [scene, setScene] = useState(0);
   const [menu, setMenu] = useState(false);
   const [past, setPast] = useState(false);
   const [phase, setPhase] = useState<"opening" | "tour" | "manual">("opening");
   const replayAudio = useRef<null | (() => void)>(null);
-  const [take, setTake] = useState(0);
+
   const tourFrame = useRef(0);
   const stage = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const area = stage.current!;
+    if (motion === null) return;
 
-    if (!location.hash && !take)
-      window.scrollTo({ top: 0, behavior: "instant" });
     let active = -1,
       previous = false;
-    const cleanup = animate(area, (current, beyond) => {
+    let inCall = false;
+    const cleanup = animate(area, (current, beyond, connected) => {
+      if (inCall !== connected) {
+        inCall = connected;
+        setCallActive(connected);
+      }
       if (current !== active) {
         active = current;
         setScene(current);
@@ -181,7 +211,12 @@ export default function Experience({
       setPhase("manual");
     }
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-    if (!take && (location.hash || (!folio && reduced.matches))) cancel();
+    if (
+      !take &&
+      ((location.hash && location.hash !== "#overview") ||
+        (!folio && !full && (motion === "reduced" || reduced.matches)))
+    )
+      cancel();
     reduced.addEventListener("change", cancel);
     function key(e: KeyboardEvent) {
       if (e.key === "Escape") {
@@ -213,14 +248,36 @@ export default function Experience({
       window.removeEventListener("touchmove", cancel);
       window.removeEventListener("keydown", key);
     };
-  }, [take, folio]);
+  }, [take, folio, motion, full]);
+  // Embedded browsers can restore the old position after hydration. Keep
+  // the aperture at frame zero until the tour or manual scrolling takes over.
+  useLayoutEffect(() => {
+    if (
+      phase !== "opening" ||
+      (location.hash && location.hash !== "#overview" && !take)
+    )
+      return;
+    const original = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    function rewind() {
+      if (window.scrollY) window.scrollTo({ top: 0, behavior: "instant" });
+    }
+    rewind();
+    window.addEventListener("scroll", rewind);
+    return () => {
+      window.removeEventListener("scroll", rewind);
+      history.scrollRestoration = original;
+    };
+  }, [phase, take]);
   // Hold the first frame until the tab is actually visible and hydrated.
   useEffect(() => {
     if (phase !== "opening") return;
     let frame = 0;
+    let ready = false;
+    let disposed = false;
     function sync() {
       cancelAnimationFrame(frame);
-      if (document.hidden) {
+      if (!ready || document.hidden) {
         setPaused(true);
         return;
       }
@@ -228,16 +285,32 @@ export default function Experience({
         frame = requestAnimationFrame(() => setPaused(false));
       });
     }
-    sync();
+    const assets = Array.from(
+      document.querySelectorAll<HTMLImageElement>(".opening img, .skyline"),
+    );
+    const begin = () => {
+      if (disposed || ready) return;
+      ready = true;
+      sync();
+    };
+    const fallback = window.setTimeout(begin, 3500);
+    Promise.allSettled([
+      document.fonts.ready,
+      ...assets.map((img) => img.decode()),
+    ]).then(begin);
     document.addEventListener("visibilitychange", sync);
     return () => {
+      disposed = true;
+      clearTimeout(fallback);
       cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", sync);
     };
   }, [phase, folio, take]);
   function finishOpening() {
     const manual =
-      !take && matchMedia("(prefers-reduced-motion: reduce)").matches;
+      !full &&
+      (motion === "reduced" ||
+        matchMedia("(prefers-reduced-motion: reduce)").matches);
     setPhase((state) =>
       state === "opening" ? (manual ? "manual" : "tour") : state,
     );
@@ -246,10 +319,10 @@ export default function Experience({
     if (phase !== "opening" || paused) return;
     const timer = window.setTimeout(finishOpening, 5100);
     return () => window.clearTimeout(timer);
-  }, [phase, paused, take]);
+  }, [phase, paused, take, full, motion]);
   function jump(index: number) {
     window.scrollTo({
-      top: (index === 0 ? 0 : index + 1) * stage.current!.offsetHeight,
+      top: (index === 0 && folio ? 0 : index + 1) * stage.current!.offsetHeight,
     });
   }
   useEffect(() => {
@@ -257,6 +330,7 @@ export default function Experience({
 
     let start = performance.now();
     let hiddenAt = 0;
+    let previousFrame = start;
     function visibility() {
       if (document.hidden) hiddenAt = performance.now();
       else if (hiddenAt) {
@@ -267,6 +341,10 @@ export default function Experience({
     document.addEventListener("visibilitychange", visibility);
     function play(now: number) {
       // Hold each chapter long enough to read, then follow the same scroll path as manual navigation.
+      // Let a listener who enabled audio late hear the full message.
+      if (alert.current && !alert.current.paused && now - start > 30400)
+        start += Math.min(150, now - previousFrame);
+      previousFrame = now;
       const time = Math.max(0, (now - start - 2200) / 1000);
       const first = Math.min(1, Math.max(0, (time - 1.8) / 4.2));
       let position = Math.min(
@@ -276,8 +354,8 @@ export default function Experience({
 
       if (!folio && time >= 6) {
         position = 1;
-        for (const start of [13, 23, 33, 43, 51, 60, 70, 81, 91]) {
-          const t = Math.max(0, Math.min(1, (time - start) / 1.6));
+        for (const start of [13, 29, 36, 44, 55, 64, 72]) {
+          const t = Math.max(0, Math.min(1, (time - start) / 2.45));
           position += t * t * (3 - 2 * t);
         }
       }
@@ -285,7 +363,7 @@ export default function Experience({
         top: position * stage.current!.offsetHeight,
         behavior: "instant",
       });
-      if (position >= (folio ? 4 : 5 + tenderSteps)) setPhase("manual");
+      if (position >= (folio ? 4 : 5 + recoverySteps)) setPhase("manual");
       else tourFrame.current = requestAnimationFrame(play);
     }
     tourFrame.current = requestAnimationFrame(play);
@@ -306,9 +384,11 @@ export default function Experience({
     <div
       className={
         edition +
-        ((take && phase !== "manual") || (folio && phase === "opening")
+        (full || (folio && phase === "opening")
           ? " motion-enabled"
-          : "") +
+          : motion === "reduced"
+            ? " motion-reduced"
+            : "") +
         (phase === "opening" && paused ? " intro-paused" : "")
       }
     >
@@ -381,14 +461,34 @@ export default function Experience({
               onClick={() => {
                 window.scrollTo({ top: 0, behavior: "instant" });
                 setMenu(false);
+                setCallActive(false);
+                setPaused(true);
                 setTake((n) => n + 1);
                 setPhase("opening");
                 replayAudio.current?.();
                 menuButton.current?.focus({ preventScroll: true });
               }}
             >
-              Replay with sound
+              Replay story
             </button>
+            {!folio && (
+              <button
+                className="replay"
+                onClick={() => {
+                  const next = full ? "reduced" : "full";
+                  try {
+                    localStorage.setItem("diraya-motion", next);
+                  } catch {}
+                  setMenu(false);
+                  setTake(0);
+                  setMotion(next);
+                  setPhase(next === "full" ? "opening" : "manual");
+                  window.scrollTo({ top: 0, behavior: "instant" });
+                }}
+              >
+                {full ? "Reduce motion" : "Enable full motion"}
+              </button>
+            )}
             {folio && (
               <a href="/">
                 Draft 1 <ArrowUpRight />
@@ -397,7 +497,11 @@ export default function Experience({
           </>
         </nav>
         <div className="flex items-center gap-4 lg:gap-8">
-          <Sound replay={replayAudio} />
+          <Sound
+            replay={replayAudio}
+            alert={alert}
+            active={callActive && phase !== "opening" && !menu}
+          />
           <a
             className="pill enterprise"
             onClick={() => {
@@ -446,9 +550,13 @@ export default function Experience({
       </header>
       <main>
         <section id="overview" aria-label="Product preview">
+          {!folio && <div id="calls" />}
           <div id="story" />
           <div className="stage" ref={stage} data-scene={scene}>
             <Journey folio={folio} />
+            {!folio && (
+              <audio ref={alert} preload="auto" src="/diraya-alert.mp3" />
+            )}
             {!folio && <canvas className="sand" aria-hidden="true" />}
             {!folio && <canvas className="weave" aria-hidden />}
             {folio && (
@@ -462,27 +570,35 @@ export default function Experience({
             )}
 
             <div className="copy">
-              <div aria-live="polite" aria-atomic="true">
-                <div className="reveal">
-                  {scene > 0 && (
-                    <div className="kicker">
-                      {folio && "Product preview / "}
-                      {label}
-                    </div>
-                  )}
-                  <h1>
-                    {first}
-                    <br />
-                    <span>{second}</span>
-                  </h1>
-                  <p>{description}</p>
+              {!folio && scene === 1 ? (
+                <IncomingCall
+                  active={callActive}
+                  audio={alert}
+                  lines={[first, second, description]}
+                />
+              ) : (
+                <div aria-live="polite" aria-atomic="true">
+                  <div className="reveal">
+                    {(!folio || scene > 0) && (
+                      <div className="kicker">
+                        {folio && "Product preview / "}
+                        {label}
+                      </div>
+                    )}
+                    <h1>
+                      {first}
+                      <br />
+                      <span>{second}</span>
+                    </h1>
+                    <p>{description}</p>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
             {scene === 3 && phase === "manual" && (
               <div className="director">
-                <a className="pill primary" href={folio ? "#faq" : "#tender"}>
-                  {folio ? "Explore FAQ" : "Build the proposal"} <ArrowDown />
+                <a className="pill primary" href={folio ? "#faq" : "#recovery"}>
+                  {folio ? "Explore FAQ" : "Invite the team"} <ArrowDown />
                 </a>
               </div>
             )}
@@ -516,7 +632,8 @@ export default function Experience({
                   aria-label="Previous chapter"
                   onClick={() => {
                     close();
-                    jump((scene + 3) % 4);
+                    if (!folio && scene === 0) window.scrollTo({ top: 0 });
+                    else jump((scene + 3) % 4);
                   }}
                 >
                   <ArrowLeft />
@@ -527,7 +644,7 @@ export default function Experience({
                   onClick={() => {
                     close();
                     if (!folio && scene === 3)
-                      document.getElementById("tender")?.scrollIntoView();
+                      document.getElementById("recovery")?.scrollIntoView();
                     else jump((scene + 1) % 4);
                   }}
                 >
@@ -537,7 +654,7 @@ export default function Experience({
             </div>
           </div>
         </section>
-        {!folio && <Tender stop={close} />}
+        {!folio && <Recovery stop={close} />}
         {!folio && <Project />}
         <section id="faq" className="grid md:grid-cols-[2fr_3fr] gap-12">
           <h2>

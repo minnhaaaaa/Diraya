@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { SourceCommand, SourceName, SourceResult, SourceRow } from "../src/sources.ts";
+import type { SourceCommand, SourceName, SourceResult, SourceRow } from "../../../../company-brain/src/source-contract";
 
 type List = Extract<SourceResult, { kind: "list" }>;
 type Review = Extract<SourceResult, { kind: "review" }>;
 type Props = {
   initial: List;
-  submitAction: (command: SourceCommand) => Promise<SourceResult>;
+  submitAction: (command: SourceCommand) => Promise<SourceResult | null>;
   language?: "en" | "ar";
 };
 
@@ -76,7 +76,7 @@ function Icon({ name }: { name: keyof typeof paths }) {
 export function Sources({ initial, submitAction, language = "en" }: Props) {
   const ar = language === "ar";
   const label = (en: string, arabic: string) => (ar ? arabic : en);
-  const [data, setData] = useState(initial);
+  const [data, setData] = useState<List | null>(initial);
   const [edit, setEdit] = useState<SourceRow | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [review, setReview] = useState<Review | null>(null);
@@ -120,7 +120,12 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
     setNotice("");
     try {
       const result = await submitAction(command);
-      if (result.kind === "authorize") {
+      if (!result) {
+        setData(null);
+        setEdit(null);
+        setReview(null);
+        setError(true);
+      } else if (result.kind === "authorize") {
         const target = new URL(result.path, window.location.origin);
         if (target.origin !== window.location.origin || !result.path.startsWith("/")) throw new Error();
         window.location.assign(target.href);
@@ -151,6 +156,17 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
       )}
     </p>
   );
+  if (!data)
+    return (
+      <section className="diraya-sources">
+        {failure}
+        <button type="button" onClick={() => window.location.reload()}>
+          <Icon name="reload" />
+          {label("Refresh", "تحديث")}
+        </button>
+      </section>
+    );
+
   function connect(source: SourceName) {
     void send({ action: "connect", source });
   }

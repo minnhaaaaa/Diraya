@@ -72,7 +72,11 @@ One enterprise platform subscription per organisation. The company selects an au
 
 ## Project status
 
-The [source management panel and API](packages/company-brain/README.md#source-management) support English and Arabic. Admins can choose approved resources separately for six services, check SharePoint scan progress and review what a removal will affect. SharePoint supplies the shared PDF index. [Gmail and Slack](packages/company-brain/README.md#gmail-and-slack-search) join Outlook and Teams in private, on-demand searches. A participant can [share an approved mailbox excerpt](packages/company-brain/README.md#individual-mailbox-contributions). The hosted admin route, consent broker and live tenant checks are pending.
+[Azure hosting guide](deploy/azure/README.md) · [Teams host](packages/teams-host/README.md) · [Integration evidence](TEAM.md#teams-host)
+
+Both Docker images include the Teams host. The current Teams app supports personal chats. Its administrator signs in at `/admin/sign-in` to manage approved SharePoint libraries. The running web and worker images passed an isolated PostgreSQL check. Azure hosting, the trial tenant and end-to-end Teams delivery still need verification.
+
+The [source management panel and API](packages/company-brain/README.md#source-management) support English and Arabic. The panel supports six independent services. The packaged host currently supplies SharePoint grants. Administrators can check scan progress and review what a removal will affect. SharePoint supplies the shared PDF index. [Gmail and Slack](packages/company-brain/README.md#gmail-and-slack-search) join Outlook and Teams in private, on-demand searches. A participant can [share an approved mailbox excerpt](packages/company-brain/README.md#individual-mailbox-contributions). The [Next.js admin route](packages/web/app/admin/sources/page.tsx) is available at `/admin/sources` when the host supplies verified administrator sessions. Deployment, real consent and live tenant checks are pending.
 
 A private [English, Arabic or mixed-language request](packages/company-brain/README.md#natural-language-assignment-intake) can now start an assignment on the server. The employee can see the goal, constraints and work they kept for themselves in a private summary. When a choice blocks the entire task, Diraya can ask the employee before starting research. [Offline checks](TEAM.md#natural-language-assignment-intake) covered the handoff to the planner. Live language accuracy and delivery in Teams still need testing.
 

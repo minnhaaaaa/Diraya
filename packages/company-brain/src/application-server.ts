@@ -5,12 +5,24 @@ import type { Deployment, Received } from "./runtime.ts";
 
 export function application<Session, Admin>(
   db: Database,
-  service: Pick<Awaited<ReturnType<typeof productionMicrosoft365<Session, Admin>>>, "personal">,
+  service: Pick<
+    Awaited<ReturnType<typeof productionMicrosoft365<Session, Admin>>>,
+    "personal" | "sourceRequest"
+  >,
   deployment: Deployment<Session, Admin>,
   close: () => Promise<void>,
 ) {
-  const { receive, deliverOnce, host } = deployment;
+  const { receive, deliverOnce, host, adminSession } = deployment;
   if (!receive || !deliverOnce) throw new Error("Missing Teams delivery bindings");
+
+  if (adminSession !== undefined) {
+    const { admin } = host;
+    if (
+      !admin?.connectors ||
+      [adminSession, admin.verify, admin.authorize, admin.reconcile].some((fn) => typeof fn !== "function")
+    )
+      throw new Error("Missing source administration bindings");
+  }
 
   const answer = async ({ session, event }: Received<Session>) => {
     const result = await service.personal(session, event);
@@ -90,6 +102,23 @@ export function application<Session, Admin>(
         return true;
       }, false),
     personal: (request) => run(() => personal(request), 503 as const),
+    adminSignIn: (request) =>
+      run(
+        async () => (await deployment.adminSignIn?.(request)) ?? new Response(null, { status: 404 }),
+        new Response(null, { status: 503 }),
+      ),
+    sources: (headers, change) =>
+      run(async () => {
+        const current = await adminSession?.(headers);
+        if (!current || (current.language !== "en" && current.language !== "ar")) return null;
+        if (change && !change.admin) return null;
+        const page = await service.sourceRequest(
+          current.session,
+          change ? change.command : { action: "list" },
+          change?.admin,
+        );
+        return { ...page, language: current.language };
+      }, null),
   };
   return {
     api,

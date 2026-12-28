@@ -130,6 +130,37 @@ test("admin source management and live index controls", async (t) => {
     assert.deepEqual(await selected(), []);
   });
 
+  await t.test(
+    "losing administrator rights while waiting to write leaves the selection unchanged",
+    async () => {
+      let current = true;
+      let sent = false;
+      const controls = sourceManagement({
+        db: {
+          query: db.query.bind(db),
+          transaction: (run) =>
+            db.transaction(async (tx) => {
+              current = false;
+              return run(tx);
+            }),
+        },
+        admin: { tenant: "revoked", actor },
+        authorize: async () => current,
+        connectors,
+        models,
+        reconcile: async () => {
+          sent = true;
+        },
+      });
+      await assert.rejects(
+        controls.run({ action: "save", source: "sharepoint", revision: "initial", resources: ["a"] }),
+        denied,
+      );
+      assert.deepEqual(await selectedResources(db, "revoked", "sharepoint"), []);
+      assert.equal(sent, false);
+    },
+  );
+
   await t.test("show all six sources and only start consent through a host route", async () => {
     const rows = await list();
     assert.equal(rows.length, 6);

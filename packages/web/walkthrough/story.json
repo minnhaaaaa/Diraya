@@ -1,51 +1,48 @@
 [
   {
-    "title": "Find the bid",
+    "title": "Find the cause",
+    "lines": [
+      ["Mariam", "Why is our biggest client thinking about leaving?"],
+      [
+        "Diraya",
+        "We fixed the outages, but the client followed up twice about a promised credit. The latest bill shows no credit."
+      ],
+      ["Sources", "Service ticket · Billing email · Two client follow-ups"]
+    ]
+  },
+  {
+    "title": "Bring in the team",
     "lines": [
       [
         "Mariam",
-        "Which proposal did we submit last month? Can we reuse it for ADNOC?"
+        "I’ve invited Engineering, Billing and Account Management. What’s still open?"
       ],
+      [
+        "Ahmed",
+        "We fixed the outages yesterday. I’ve shared the service report."
+      ],
+      [
+        "Sara",
+        "The credit was approved last week. It still needs to be applied."
+      ],
+      ["Omar", "They need a written plan before tomorrow’s meeting."],
       [
         "Diraya",
-        "The team chat links to a draft. The submission email links to the final Ruwais proposal. It allows 30 days to start work. The new tender gives us only 21."
-      ],
-      [
-        "Sources",
-        "Ruwais submission email · Final proposal · ADNOC tender, page 38"
+        "I’ve updated our shared briefing. The service is back. Sara, please confirm when the credit appears on the bill."
       ]
     ]
   },
   {
-    "title": "Work together",
+    "title": "Update the plan",
     "lines": [
-      [
-        "Mariam",
-        "I’ve invited Engineering, Finance and Legal. Can we start in 21 days?"
-      ],
-      ["Ahmed", "Yes, with 24 of our engineers."],
-      ["Sara", "Diraya, use our staff rates for that plan."],
-      ["Omar", "I’ve checked the 21-day deadline."],
+      ["Mariam", "Sara, did the credit reach the client’s bill?"],
+      ["Sara", "Yes. I’ve checked the revised bill and the credit is there."],
       [
         "Diraya",
-        "I’ve updated the shared proposal with the 24-person plan, staff costs and 21-day start."
-      ]
-    ]
-  },
-  {
-    "title": "Update the bid",
-    "lines": [
-      ["Mariam", "Any last changes before we review the bid?"],
-      ["Ahmed", "Two engineers are booked elsewhere. We need two contractors."],
-      [
-        "Diraya",
-        "I’ve updated the plan to 22 staff and 2 contractors. Sara, check the new rates. Omar, the tender requires written approval for contractors. Can you confirm we have it?"
+        "I’ve updated the shared briefing for tomorrow. The credit is on the revised bill. Ahmed’s service report confirms the fix. Omar, the draft is ready for review."
       ],
       ["Mariam", "Approves saving the draft."],
-      [
-        "Diraya",
-        "Draft saved. Pricing and written approval are still open. Nothing submitted."
-      ]
+      ["Diraya", "Updated briefing saved as a draft. Nothing sent."]
     ]
   }
 ]

@@ -1,4 +1,4 @@
-import type { Database, Deployment, Models, PrivateEvent, ProcessRole, TeamsIdentity } from "@diraya/company-brain";
+import type { Database, Deployment, Models, PrivateEvent, ProcessRole, ProductionProfile, TeamsIdentity } from "@diraya/company-brain";
 import { readActivity, type Activity, type Address } from "./activity.ts";
 import { Forbidden, verifyCaller, type SigningKeys } from "./auth.ts";
 import type { Send } from "./connector.ts";
@@ -32,6 +32,7 @@ type Settings = {
   accounts: ReturnType<typeof entra>;
   send: Send;
   models: Models;
+  limits: ProductionProfile["limits"];
   // A live check that this employee may use Diraya.
   eligible: Eligible;
   allowText: (text: string) => Promise<boolean>;
@@ -48,7 +49,7 @@ const maxQuestion = 2000;
 const answerTime = 10 * 60_000;
 
 // Connects verified Teams chats and each employee's own Microsoft access to the Company Brain.
-export function teamsDeployment(role: ProcessRole, settings: Settings): Deployment<Session> {
+export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Settings): Deployment<Session, Admin> {
   const { appId, tenant, drives, db, keys, accounts, models, eligible, retentionDays } = settings;
   if (!appId || !tenant || !drives.length) throw new Error("Invalid Teams deployment");
   if (retentionDays !== null && !(retentionDays > 0)) throw new Error("Invalid retention period");
@@ -161,7 +162,7 @@ export function teamsDeployment(role: ProcessRole, settings: Settings): Deployme
     return { status: 200 } as const;
   }
 
-  const application: Pick<Deployment<Session>, "receive" | "deliverOnce" | "undelivered"> = {
+  const application: Pick<Deployment<Session, Admin>, "receive" | "deliverOnce" | "undelivered"> = {
     receive,
     async deliverOnce({ to }, { card }) {
       try {
@@ -194,13 +195,10 @@ export function teamsDeployment(role: ProcessRole, settings: Settings): Deployme
         orchestration: async (scope, request) =>
           role === "application" && scope.tenant === tenant && (await enabled(request.actor))
             ? {
-                revision: "teams-questions-1",
-                tools: ["search"],
-                maxSteps: 4,
-                parallelism: 2,
-                maxModelCalls: 16,
-                maxReplans: 1,
-                allowIntake: true,
+                ...settings.limits,
+                // This integration only provides private search, even if another host can do more.
+                tools: settings.limits.tools.filter((tool) => tool === "search"),
+                allowSpecialistHelp: false,
                 objectiveVerification: "research",
                 humanInput: { responder: request.actor },
               }

@@ -1,21 +1,27 @@
 import { test, expect } from "@playwright/test";
 
-test("story plays through, with independent opt-in sound", async ({ page }) => {
+test.use({
+  launchOptions: {
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ["--autoplay-policy=no-user-gesture-required"],
+  },
+});
+test("story plays through, with automatic sound", async ({ page }) => {
   test.setTimeout(60000);
   await page.goto("/draft-2");
   await expect(page.locator(".opening")).toBeVisible();
   await expect(page.locator(".opening")).toHaveCount(0, { timeout: 6500 });
   const audio = page.locator("audio").first();
-  await expect(audio).toHaveJSProperty("paused", true);
+  await expect(audio).toHaveJSProperty("paused", false);
   const sound = page.getByRole("button", { name: "Sound" });
   await page.getByLabel("Menu").click();
-  await page.getByRole("button", { name: "Replay with sound" }).click();
+  await page.getByRole("button", { name: "Replay story" }).click();
   await expect(page.locator(".opening")).toBeVisible();
-  await expect(sound).toHaveAttribute("aria-pressed", "true");
+  await expect(sound).toHaveCount(0);
   await expect
     .poll(() => audio.evaluate((a) => (a as HTMLAudioElement).currentTime))
     .toBeGreaterThan(0);
-  await expect(page.getByText("Play story")).toHaveCount(0);
+  await expect(page.getByText("Play story", { exact: true })).toHaveCount(0);
   const fan = page.locator(".paper");
   await expect(fan.locator(".leaf")).toHaveCount(9);
   await expect(fan).toHaveAttribute("data-checkpoint", "1", {
@@ -29,7 +35,7 @@ test("story plays through, with independent opt-in sound", async ({ page }) => {
     await expect(page.locator("h1")).toContainText(text, { timeout: 17000 });
   }
   await expect(page.getByText("Explore FAQ")).toBeVisible({ timeout: 17000 });
-  await sound.click();
+  await page.getByText("Explore FAQ").click();
   await expect(audio).toHaveJSProperty("paused", true);
 });
 
@@ -37,6 +43,9 @@ test("touch layout, manual chapters, keyboard, enterprise and FAQ", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("diraya-motion", "reduced"),
+  );
   await page.goto("/draft-1");
   for (const width of [1440, 820, 390, 320]) {
     await page.setViewportSize({ width, height: 844 });
@@ -45,14 +54,18 @@ test("touch layout, manual chapters, keyboard, enterprise and FAQ", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel("Menu").click();
   await page.locator("nav").getByText("How it works").click();
-  await expect(page.locator("h1")).toContainText("Due tomorrow.");
+  await expect(page.locator("h1")).toContainText("at risk.");
+  await page.getByLabel("Next chapter").click();
+  await expect(page.locator(".incoming")).toBeInViewport();
   await page.getByLabel("Next chapter").press("Enter");
-  await expect(page.locator("h1")).toContainText("did we send?");
+  await expect(page.locator("h1")).toContainText("they leaving?");
   await expect(page.locator(".stage video")).toHaveCount(0);
   await expect(page.locator(".weave")).toHaveCSS("opacity", "1");
   await expect(page.locator(".cinema")).toHaveCSS("opacity", "0");
   await page.getByLabel("Previous chapter").click();
-  await expect(page.locator("h1")).toContainText("Due tomorrow.");
+  await expect(page.locator(".incoming")).toBeInViewport();
+  await page.getByLabel("Previous chapter").click();
+  await expect(page.locator("h1")).toContainText("at risk.");
   await page.getByLabel("Menu").click();
   await page.getByRole("link", { name: "Enterprise", exact: true }).click();
   await expect(page.locator("#faq details[open]")).toContainText(
@@ -77,15 +90,17 @@ test("scroll reverses the camera and mixes the corresponding score", async ({
     };
   });
   await page.goto("/draft-1");
+  await expect(page.locator(".stage")).toHaveAttribute("style", /travel/);
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Sound" }).click();
+  await page.mouse.click(240, 300);
+
   const levels = () =>
     page.evaluate(() =>
       (window as unknown as { gains: GainNode[] }).gains.map(
         (g) => g.gain.value,
       ),
     );
-  for (const step of [0, 1.5, 2, 3, 4, 2, 0]) {
+  for (const step of [0, 1.5, 2, 3, 5, 6, 7, 8, 5, 0]) {
     await page.evaluate(
       (p) => scrollTo({ top: p * innerHeight, behavior: "instant" }),
       step,
@@ -94,14 +109,17 @@ test("scroll reverses the camera and mixes the corresponding score", async ({
       .poll(async () => {
         const v = await levels();
         if (step === 1.5) return v[0] > 0.31 && v[1] > 0.31;
-        return v[Math.max(0, step - 1)] > 0.48;
+        if (step === 2) return v[1] > 0.05 && v[1] < 0.12;
+        if (step >= 7) return v[3] > 0.59;
+        if (step >= 5) return v[2] > 0.44 && v[3] < 0.01;
+        return v[step === 3 ? 1 : 0] > 0.48;
       })
       .toBe(true);
   }
   await expect(page.locator(".ink")).toHaveCSS("opacity", "1");
   const tracks = () =>
     page
-      .locator("audio")
+      .locator(".sound audio")
       .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("src")));
   const mainScore = await tracks();
   await page.goto("/draft-2");
@@ -122,6 +140,9 @@ test("the first wheel gesture takes over from autoplay", async ({ page }) => {
 
 test("folio opening, menu, story and first draft link", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("diraya-motion", "reduced"),
+  );
   await page.goto("/draft-2");
   await expect(page.locator(".masthead")).toBeVisible();
   await expect(page.locator(".print")).toHaveCount(0);
@@ -145,13 +166,16 @@ test("replay explicitly starts the intro from the final chapter even with reduce
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("diraya-motion", "reduced"),
+  );
   await page.goto("/draft-2");
   await expect(page.locator(".paper")).toHaveAttribute("data-checkpoint", "0");
   await page.keyboard.press("Escape");
   await page.evaluate(() => scrollTo(0, 4 * innerHeight));
   await expect(page.locator(".paper")).toHaveAttribute("data-checkpoint", "4");
   await page.getByLabel("Menu").click();
-  await page.getByRole("button", { name: "Replay with sound" }).click();
+  await page.getByRole("button", { name: "Replay story" }).click();
   await expect(page.locator(".opening")).toHaveCSS(
     "animation-name",
     "open-stage",
@@ -182,9 +206,9 @@ test("fresh Draft 2 shows the intro before the moving fan and continuous ink", a
   const line = page.locator(".currents path").first();
   const start = await line.getAttribute("d");
   await expect.poll(() => line.getAttribute("d")).not.toBe(start);
-  await page.mouse.move(5, 90);
   const left = () => paper.evaluate((el) => el.getBoundingClientRect().x);
   const x = await left();
+  await page.mouse.move(5, 90);
   await expect.poll(left).toBeLessThan(x - 20);
   await page.mouse.move(1250, 600);
   await expect.poll(left).toBeGreaterThan(x + 20);
@@ -197,6 +221,9 @@ test("recorded walkthrough controls, transcripts and mobile layout", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("diraya-motion", "reduced"),
+  );
   for (const [width, height] of [
     [320, 600],
     [390, 844],
@@ -206,21 +233,21 @@ test("recorded walkthrough controls, transcripts and mobile layout", async ({
     await page.setViewportSize({ width, height });
     await page.goto("/#story");
     const chat = page.locator(".teams-demo");
-    await expect(page.locator(".copy")).toContainText("150 pages.");
-    await expect(page.locator(".copy")).toContainText("ADNOC");
-    await expect(page.locator(".copy")).toContainText("Due tomorrow.");
+    await expect(page.locator(".copy")).toContainText("AED 2 million");
+    await expect(page.locator(".copy")).toContainText("Etisalat");
+    await expect(page.locator(".copy")).toContainText("at risk.");
     await expect(page.locator(".stage video")).toHaveCount(0);
     await expect(page.locator(".weave")).toBeInViewport({ ratio: 0.99 });
     await page.getByText("Watch demo").click();
     for (const [i, text] of [
-      "Ruwais",
-      "24 of our engineers",
-      "written approval",
+      "outages",
+      "service report",
+      "revised bill",
     ].entries()) {
       if (i)
         await chat
           .getByRole("button", {
-            name: i === 1 ? "Work together" : "Update the bid",
+            name: i === 1 ? "Bring in the team" : "Update the plan",
           })
           .click();
       const video = chat.locator("video");
@@ -272,8 +299,12 @@ test("title opens through the I and rewinds on scroll", async ({ page }) => {
   await expect(page.locator(".cinema canvas")).toHaveCount(0);
   await seek(1);
   await expect(page.locator(".copy")).toHaveCSS("opacity", "1");
-  await expect(page.locator(".print")).toHaveCount(4);
-  await expect(page.locator(".print").first()).toHaveCSS("opacity", "1");
+  await expect(page.locator(".copy")).toContainText("at risk.");
+  await seek(2);
+  await expect(page.locator(".incoming")).toBeInViewport();
+  await expect(page.locator(".incoming")).toContainText(
+    "The client just emailed",
+  );
   await expect(page.locator(".title-frame > g")).toHaveAttribute(
     "transform",
     /scale\(8\)/,
@@ -281,11 +312,11 @@ test("title opens through the I and rewinds on scroll", async ({ page }) => {
   await seek(0);
   await expect(ink).toHaveCSS("opacity", "1");
   await page.getByLabel("Menu").click();
-  await page.getByText("Replay with sound").click();
+  await page.getByText("Replay story").click();
   await expect(page.locator(".opening")).toBeVisible();
-  await expect(page.getByLabel("Sound", { exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
+  await expect(page.locator(".sound audio").first()).toHaveJSProperty(
+    "paused",
+    false,
   );
 });
 
@@ -293,6 +324,9 @@ test("blue title on black has a textured sand layer even with a previous palette
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("diraya-motion", "reduced"),
+  );
   await page.setViewportSize({ width: 320, height: 700 });
   await page.goto("/?palette=ocean");
   await expect(page.locator(".gallery")).toHaveCSS(
@@ -333,44 +367,43 @@ test("blue title on black has a textured sand layer even with a previous palette
 
 test("estimated savings, survey and future guides", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("diraya-motion", "reduced"),
+  );
   for (const width of [320, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/");
-    await expect(page.locator("h1")).toContainText("Diraya?");
+    await expect(page.locator("h1")).toContainText("at risk.");
     await page.getByLabel("Menu").click();
     await page.locator("nav").getByText("Time savings").click();
     const savings = page.locator("#savings");
     await expect(savings.locator("h2")).toBeInViewport();
-    await expect(savings.locator("h2")).toHaveText("16 hours.");
-    await expect(savings).toContainText(
-      "How much time could six people save each month?",
-    );
-    await expect(savings).toContainText("six colleagues");
-    await expect(savings.locator(".lookup b")).toHaveText(["12 min", "4 min"]);
-    await expect(savings).toContainText("AED 96,000");
-    await expect(savings).toContainText("800 hours");
-    await expect(page.locator("body")).not.toContainText(/100% (return|ROI)/i);
-    await savings.locator("summary").click();
+    await expect(savings.locator("h2")).toHaveText("16 hours saved");
+    await expect(savings).toContainText("6 people");
+    await expect(savings.locator("details, button, input")).toHaveCount(0);
     await expect(
-      savings.locator("details").getByText(/assumed AED 120/),
-    ).toBeVisible();
-    await expect(savings.locator("input, output, button")).toHaveCount(0);
-    await expect(page.locator('#results, [href="#results"]')).toHaveCount(0);
+      page.locator(".roi, .lookup, .threads, .handoff article"),
+    ).toHaveCount(0);
     await page.getByLabel("Menu").click();
-    await page.getByRole("link", { name: "Company Brain" }).click();
-    await expect(page.locator("#handoff h2")).toBeInViewport();
-    await expect(page.locator("#handoff article")).toHaveCount(3);
+    await page.getByRole("link", { name: "Research" }).click();
+    await expect(page.locator("#handoff dl")).toBeInViewport();
+    await expect(page.locator("#handoff dt")).toHaveCount(3);
     await expect(page.locator("#handoff")).toContainText("62%");
     await expect(page.locator("#handoff")).toContainText("$14,000");
     await expect(page.locator("#handoff")).toContainText("95%+");
     await expect(page.locator("#handoff")).toContainText("YCInsight");
-    await expect(page.locator("#calls")).toContainText("Opt-in");
+    await page.getByLabel("Menu").click();
+    await page.getByText("Urgent calls", { exact: true }).click();
+    await expect(page.locator(".incoming")).toContainText("urgent email");
+    await expect(page.locator(".incoming")).toContainText(
+      "cancelling their contract",
+    );
     await expect(page.locator("#videos figure")).toHaveCount(2);
     expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width);
   }
 });
 
-test("sand stays in frame while handoff pages stack and leaves before the videos", async ({
+test("hourglass leads into research and leaves before the videos", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -396,19 +429,8 @@ test("sand stays in frame while handoff pages stack and leaves before the videos
     await expect
       .poll(async () => (await page.locator("#savings").boundingBox())!.y)
       .toBeCloseTo(0, 0);
-    const start = (await grains.boundingBox())!.y;
-    await seek("handoff", 840);
-    await expect
-      .poll(() =>
-        page
-          .locator(".handoff article")
-          .first()
-          .evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a),
-      )
-      .toBeLessThan(0.99);
-    expect((await grains.boundingBox())!.y).toBeCloseTo(start, 0);
-    await seek("calls");
-    await expect(grains).toBeInViewport();
+    await seek("handoff");
+    await expect(page.locator("#handoff dt").first()).toBeInViewport();
     await seek("videos");
     await expect(grains).not.toBeInViewport();
     await seek("savings");
@@ -419,26 +441,33 @@ test("sand stays in frame while handoff pages stack and leaves before the videos
 test("the story weaves the sources together before savings without chat footage", async ({
   page,
 }) => {
-  test.setTimeout(125000);
+  test.setTimeout(145000);
   await page.goto("/");
-  for (const text of ["150 pages.", "Ruwais proposal", "Page 38"]) {
-    await expect(page.locator(".copy")).toContainText(text, { timeout: 30000 });
-    await expect(page.locator(".weave")).toHaveCSS("opacity", "1");
+  for (const text of ["AED 2 million", "six months", "credit never appeared"]) {
+    await expect(page.locator(".copy")).toContainText(text, { timeout: 43000 });
+    await expect(page.locator(".weave")).toHaveCSS("opacity", "1", {
+      timeout: 20000,
+    });
     await expect(page.locator("video")).toHaveCount(0);
   }
-  for (const text of [
-    "we reuse?",
-    "to weigh in?",
-    "One agent.",
-    "Two engineers",
-    "About 24 hours.",
-  ]) {
-    await expect(page.locator(".tender-copy h2")).toContainText(text, {
+  for (const text of ["One agent.", "credit came through", "3h 15m saved"]) {
+    await expect(page.locator(".recovery-copy h2")).toContainText(text, {
       timeout: 16000,
     });
-    await expect(page.locator(".bid-paper")).toBeInViewport({ timeout: 14000 });
+    await expect(page.locator(".recovery-copy")).toBeInViewport({
+      timeout: 14000,
+    });
   }
   await expect(page.locator("#savings h2")).toBeInViewport({ timeout: 14000 });
+  await expect(page.locator(".sound audio").last()).toHaveJSProperty(
+    "paused",
+    false,
+  );
+  await page
+    .locator("#videos")
+    .evaluate((el) => el.scrollIntoView({ behavior: "instant" }));
+  for (const track of await page.locator(".sound audio").all())
+    await expect(track).toHaveJSProperty("paused", true);
 });
 
 test("gallery transitions keep words clear of art and copy in both directions", async ({
@@ -469,10 +498,13 @@ test("gallery transitions keep words clear of art and copy in both directions", 
   }
 });
 
-test("one staffing change reaches all three teams and the time estimate adds up", async ({
+test("one credit update reaches all three teams and the time estimate adds up", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("diraya-motion", "reduced"),
+  );
   for (const [width, height] of [
     [320, 600],
     [390, 844],
@@ -480,42 +512,226 @@ test("one staffing change reaches all three teams and the time estimate adds up"
     [1440, 900],
   ]) {
     await page.setViewportSize({ width, height });
-    await page.goto("/#tender");
-    const tender = page.locator("#tender");
-    await expect(tender.getByText("Check the requirements")).toBeInViewport();
-    await tender.getByText("Check the requirements").click();
-    await expect(tender).toContainText("47 requirements");
-    await tender.getByText("Invite the team").click();
-    await expect(tender).toContainText("same chat");
-    await expect(tender).toContainText("24 staff engineers");
-    await tender.getByText("Change the staffing plan").click();
-    await expect(tender.locator(".bid-person strong")).toHaveText([
-      "22 staff + 2 contractors",
-      "Reprice two contractors",
-      "Check written approval",
+    await page.goto("/#recovery");
+    const recovery = page.locator("#recovery");
+    await expect(recovery).toContainText("same chat");
+    await expect(recovery).toContainText("Service restored");
+    await recovery.getByText("See Sara’s update").click();
+    await expect(recovery.locator(".case-person strong")).toHaveText([
+      "Repair report attached",
+      "Credit on revised bill",
+      "Briefing ready to review",
     ]);
-    await expect(tender.locator(".bid-paper")).toBeInViewport({ ratio: 0.99 });
+    await expect(recovery.locator(".shared-plan")).toBeInViewport({
+      ratio: 0.99,
+    });
     expect(
-      await tender.evaluate((el) => {
-        const paper = el.querySelector(".bid-paper")!.getBoundingClientRect(),
-          copy = el.querySelector(".tender-copy")!.getBoundingClientRect(),
-          nav = el.querySelector(".tender-nav")!.getBoundingClientRect();
-        return (
-          (paper.bottom <= copy.top || paper.left >= copy.right) &&
-          copy.bottom <= nav.top
-        );
+      await recovery.evaluate((el) => {
+        const paper = el.querySelector(".shared-plan")!.getBoundingClientRect(),
+          copy = el.querySelector(".recovery-copy")!.getBoundingClientRect(),
+          nav = el.querySelector(".recovery-nav")!.getBoundingClientRect();
+        return copy.bottom <= paper.top && paper.bottom <= nav.top;
       }),
     ).toBeTruthy();
-    await tender.getByLabel("Previous tender scene").click();
-    await expect(tender).toContainText("Staff costs included");
-    await tender.getByText("Change the staffing plan").click();
-    await tender.getByText("See time saved").click();
-    await tender.getByText("How did we estimate this?").click();
-    await expect(tender.getByRole("dialog")).toContainText(
-      "24 hours and 15 minutes",
-    );
-    await tender.getByLabel("Close estimate").click();
-    await tender.getByText("See monthly impact").click();
+    await recovery.getByLabel("Previous recovery scene").click();
+    await expect(recovery).toContainText("Credit still pending");
+    await recovery.getByText("See Sara’s update").click();
+    await recovery.getByText("See time saved").click();
+    await expect(recovery.locator("h2")).toHaveText("3h 15m saved");
+    await expect(recovery).toContainText("45 minutes");
+    await expect(recovery).toHaveCSS("background-color", "rgb(53, 86, 145)");
+    await recovery.getByText("See monthly impact").click();
     await expect(page.locator("#savings h2")).toBeInViewport();
   }
+});
+
+test("the opening leads to a ring, speech and automatic playback", async ({
+  page,
+}) => {
+  test.setTimeout(45000);
+  await page.goto("/");
+  await expect(page.locator(".opening")).toBeVisible();
+  const call = page.locator(".incoming");
+  const clip = page.locator(".stage audio");
+  await expect(page.locator("h1")).toContainText("at risk.");
+  await expect(clip).toHaveJSProperty("paused", true);
+  await expect(call).toHaveAttribute("data-call", "ring", { timeout: 32000 });
+  await expect(call).toHaveAttribute("data-call", "voice", { timeout: 6000 });
+  await expect(call.locator(".spoken")).toContainText(
+    "The client just emailed",
+  );
+  await expect(call.locator(".spoken")).toContainText("considering cancelling");
+  await expect(call.locator(".spoken")).toContainText("previous commitments");
+  await expect(call).toHaveAttribute("data-call", "done", { timeout: 6500 });
+  await expect(call.locator("button, canvas, svg")).toHaveCount(0);
+  await expect(call).not.toContainText("Your phone rings");
+  await page.mouse.wheel(0, 850);
+  await expect(clip).toHaveJSProperty("paused", true);
+});
+
+test("a blocked call retries on ordinary interaction and stops on exit", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("diraya-motion", "reduced"),
+  );
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    let blocked = false;
+    HTMLMediaElement.prototype.play = function () {
+      if (!blocked && this.src.endsWith("/diraya-alert.mp3")) {
+        blocked = true;
+        return Promise.reject(
+          new DOMException("Autoplay blocked", "NotAllowedError"),
+        );
+      }
+      return play.call(this);
+    };
+  });
+  await page.goto("/");
+  await expect(page.locator(".stage")).toHaveAttribute("style", /travel/);
+  await page.evaluate(() =>
+    scrollTo({ top: innerHeight * 2, behavior: "instant" }),
+  );
+  const clip = page.locator(".stage audio");
+  await expect(page.locator(".incoming")).toBeInViewport();
+  await expect(page.locator(".incoming button, button.sound")).toHaveCount(0);
+  await expect(page.locator(".copy")).toHaveCSS("opacity", "1");
+  await page.mouse.click(320, 280);
+  await expect(clip).toHaveJSProperty("paused", false);
+  await page.evaluate(() =>
+    scrollTo({ top: innerHeight * 3, behavior: "instant" }),
+  );
+  await expect(clip).toHaveJSProperty("paused", true);
+  await page.evaluate(() =>
+    scrollTo({ top: document.body.scrollHeight, behavior: "instant" }),
+  );
+  await page.keyboard.press("Tab");
+  for (const track of await page.locator(".sound audio").all())
+    await expect(track).toHaveJSProperty("paused", true);
+});
+
+test("floating gallery and briefing typography scrub in both directions", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  await page.keyboard.press("Escape");
+  const seek = (n: number) =>
+    page.evaluate(
+      (pos) => scrollTo({ top: pos * innerHeight, behavior: "instant" }),
+      n,
+    );
+  const prints = page.locator(".print");
+  await expect(prints).toHaveCount(4);
+  await seek(2);
+  await expect(prints.first()).toHaveCSS("opacity", "1");
+  const before = (await prints.first().boundingBox())!.x;
+  await seek(2.2);
+  await expect
+    .poll(async () => (await prints.first().boundingBox())!.x)
+    .toBeLessThan(before - 40);
+  await seek(1.5);
+  await expect(prints.first()).toHaveCSS("opacity", "0");
+  await expect(page.locator(".verbs svg")).toHaveText([
+    "CALL",
+    "FIND",
+    "TRACE",
+  ]);
+  for (const i of [0, 1, 2, 1, 0]) {
+    await seek(5 + i);
+    await expect(page.locator(".recovery-stage")).toHaveAttribute(
+      "data-case",
+      String(i),
+    );
+    await expect(
+      page.locator(i === 2 ? ".sand-orb" : ".shared-plan"),
+    ).toBeInViewport();
+    if (i === 2) {
+      const orb = page.locator(".sand-orb");
+      await expect(page.locator(".recovery-stage")).toHaveCSS(
+        "background-image",
+        "none",
+      );
+      await expect
+        .poll(() => orb.evaluate((el) => (el as HTMLCanvasElement).width))
+        .toBeGreaterThan(300);
+      const snapshot = () =>
+        orb.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+      const first = await snapshot();
+      await expect.poll(snapshot).not.toBe(first);
+    }
+  }
+  await seek(2);
+  await expect(prints.first()).toHaveCSS("opacity", "1");
+  await seek(0);
+  await expect(prints.first()).toHaveCSS("opacity", "0");
+  await expect(page.locator(".ink")).toHaveCSS("opacity", "1");
+});
+
+test("local preview plays the opening and scroll transitions with the embedded browser motion setting", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await expect(page.locator(".curtain")).toHaveCSS(
+    "animation-name",
+    "aperture",
+  );
+  await expect(page.locator(".mark img")).toHaveCSS("animation-name", "unfurl");
+  await expect(page.locator(".opening")).toHaveCount(0, { timeout: 7000 });
+  await expect(page.locator(".ink")).toHaveCSS("opacity", "0", {
+    timeout: 8500,
+  });
+  await expect(page.locator(".copy")).toHaveCSS("opacity", "1", {
+    timeout: 6000,
+  });
+  await page.mouse.wheel(0, 30);
+  for (const step of [1, 2, 3]) {
+    await page.evaluate((n) => {
+      scrollTo({ top: innerHeight * (n + 0.5), behavior: "instant" });
+    }, step);
+    await expect(page.locator(".verbs svg").nth(step - 1)).toHaveCSS(
+      "opacity",
+      "1",
+    );
+  }
+  await page.evaluate(() => {
+    scrollTo({ top: 4 * innerHeight, behavior: "instant" });
+  });
+  await expect(page.locator(".copy")).toContainText("credit never appeared");
+  await page.getByLabel("Menu").click();
+  await page.getByText("Reduce motion", { exact: true }).click();
+  await page.reload();
+  await expect(page.locator(".motion-reduced")).toHaveCount(1);
+  await expect(page.locator(".opening")).toHaveCount(0);
+});
+
+test("cold load hides all chapter content until hydration", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/*.js*", async (route) => {
+    await wait;
+    await route.continue();
+  });
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(page.locator(".gallery .copy")).toHaveCSS("opacity", "0");
+    await expect(page.locator(".gallery main")).toHaveCSS(
+      "visibility",
+      "hidden",
+    );
+  } finally {
+    release();
+  }
+  await expect(page.locator(".curtain")).toHaveCSS(
+    "animation-play-state",
+    "running",
+  );
+  await expect(page.locator(".opening")).toHaveCount(0, { timeout: 8000 });
+  await expect(page.locator(".copy")).toHaveCSS("opacity", "0");
 });

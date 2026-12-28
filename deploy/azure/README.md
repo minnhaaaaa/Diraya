@@ -1,0 +1,107 @@
+# Host Diraya on Azure Container Apps
+
+The pilot runs one organisation. The Next.js application receives personal Teams messages and serves the admin page. A private worker polls selected SharePoint libraries. Both run the same reviewed Teams host and use the existing PostgreSQL database. The app and worker each have one restricted database pool. Neither image contains a tenant, login or model key.
+
+The [foundation](foundation.bicep) and [application](main.bicep) templates are optional deployment inputs. Compiling them does not contact your subscription. Creating a registry, running replicas, storing secrets, networking and AI use can incur charges. Review the plan and costs before provisioning. No live deployment or Microsoft 365 acceptance is recorded here.
+
+## Check the release locally
+
+From the repository root on Linux with Docker, OpenSSL, Bash and the [Bicep CLI](https://learn.microsoft.com/azure/azure-resource-manager/bicep/install), build both images from the same tree.
+
+```sh
+bicep build deploy/azure/foundation.bicep --stdout >/dev/null
+bicep build deploy/azure/main.bicep --stdout >/dev/null
+docker build --platform linux/amd64 --target worker -t diraya-local-worker:teams-azure .
+docker build --platform linux/amd64 --target application -t diraya-local-application:teams-azure .
+docker pull pgvector/pgvector:pg18
+bash deploy/azure/smoke.sh
+```
+
+The [test](smoke.sh) uses a new internal Docker network, disposable TLS credentials and an empty PostgreSQL 18 database. It checks migrations twice, preflight failures, both entry points, health, denial of unsigned requests, the Entra redirect and clean shutdown. It removes its containers, database volume and network on exit. The database has no selected source. This check cannot send requests to a live tenant or model.
+
+## Agree on the tenant before creating the bot
+
+- **Microsoft 365 administrator** — Identify the trial directory containing the two Teams users. Confirm the single-tenant app registration, admin consent, employee object IDs and who may manage Diraya sources. Follow the [Teams settings](../../packages/teams-host/README.md#run-it-with-the-company-brain). Configure the app registration for the [web authorization code flow](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow) with the exact HTTPS redirect below. Keep Teams sign-in and browser administration separate.
+- **Azure operator** — Confirm the subscription, resource group, region, network route and authority to create the Azure Bot with that app ID and tenant. Verify the directory IDs explicitly when Azure and the trial have different owners. The subscription's Contributor role alone does not establish Microsoft 365 permissions. Avoid creating a duplicate registration in the wrong directory.
+- **Both** — Confirm the approved Graph grants and one library. The current host checks the administrator's delegated access and the service's ability to read the [library root](https://learn.microsoft.com/graph/api/driveitem-get). The worker uses application access to follow [drive changes](https://learn.microsoft.com/graph/api/driveitem-delta). Review the breadth of that grant with the tenant administrator. Employee retrieval requires each reader's delegated permission. Enabling a library never grants an employee access.
+
+## Prepare hosting
+
+Use existing infrastructure or review [foundation.bicep](foundation.bicep) for a new dedicated application resource group. It defines a Consumption environment, Basic Container Registry with admin credentials disabled, a Key Vault using Azure RBAC, and a user-assigned managed identity. It creates no role assignments and leaves PostgreSQL unchanged. Use an existing network-integrated environment if a private route or controlled egress is required. Review [Container Apps networking](https://learn.microsoft.com/azure/container-apps/networking) and provide a restricted, tested database route. A developer workstation's firewall rule does not cover a hosted process. Do not open the database to all IPs or all Azure services.
+
+1. Confirm the required providers for Container Apps, registry, vault, identity and Azure Bot in the chosen subscription. Set the Azure CLI context explicitly. Verify the resource group and subscription before any write. In the following commands, uppercase shell variables refer to your chosen non-secret settings. Registry and vault names must be available. Reuse the same settings for both templates.
+2. Preview the foundation only if new infrastructure is needed. Run all shell examples in Bash.
+
+```sh
+az account show --query '{subscription:name,directory:tenantId}'
+foundation=(location="$REGION" environmentName="$ENVIRONMENT" registryName="$REGISTRY" vaultName="$VAULT" identityName="$IDENTITY")
+az deployment group what-if --resource-group "$GROUP" --template-file deploy/azure/foundation.bicep --parameters "${foundation[@]}"
+```
+
+3. After approval, provision the reviewed resources using [Azure's deployment procedure](https://learn.microsoft.com/azure/azure-resource-manager/bicep/deploy-cli). The application template expects those resources in the same group. Grant the runtime identity [image pull access](https://learn.microsoft.com/azure/container-apps/managed-identity-image-pull) on the registry and [secret read access](https://learn.microsoft.com/azure/container-apps/manage-secrets) on the dedicated runtime vault. Keep the migration login and any unrelated secrets outside this vault. Give the build operator permission to publish both images separately.
+4. Set `NAME` to a lowercase application name of 2–24 characters that also permits the suffix `-worker`. Using the environment's `defaultDomain`, the admin Web redirect is `https://<name>.<defaultDomain>/admin/sign-in`. The bot messaging endpoint ends in `/api/teams` on the same origin. Keep the original host and origin headers. Do not place an interactive sign-in redirect in front of the bot endpoint or health probe.
+
+## Runtime inputs
+
+Store the following values directly in Key Vault. The template uses managed identity references. Never put values in Bicep files, the Teams package, build arguments or Git. Restart the affected revisions and recheck them after changing identity lists or secrets.
+
+| Key Vault secret | Runtime setting | Content |
+|---|---|---|
+| `diraya-database-url` | `DIRAYA_DATABASE_URL` | Restricted PostgreSQL URL with percent-encoded credentials and a verified hostname |
+| `diraya-organisation` | `DIRAYA_ORGANISATION` | One approved [organisation profile](../../packages/company-brain/README.md#configure-one-organisation) as JSON |
+| `diraya-app-secret` | `DIRAYA_APP_SECRET` | Entra application credential |
+| `diraya-model-api-key` | `DIRAYA_MODEL_API_KEY` | Organisation-approved provider API key |
+| `diraya-employees` | `DIRAYA_EMPLOYEES` | Comma-separated employee object IDs |
+| `diraya-source-admins` | `DIRAYA_SOURCE_ADMINS` | Separately authorised administrator object IDs, application only |
+
+Use the real tenant GUID in lowercase and actual Graph drive IDs and SharePoint hosts. Enable `sync`, `index`, `read`, `generate`, the `search` tool, `allowIntake` and an approved `workers.librariesMs` interval for the first PDF question. Leave `assignmentsMs` unset because this host has no background employee grant. The worker waits for an administrator's selection.
+
+Other parameters supply the Entra directory and application IDs, approved model name, `gemini` or `openai`, and the agreed assignment retention in days or `none`. The template sets `DIRAYA_ADMIN_ORIGIN` and `PORT`. The proposed pool limit is five connections per process. Allow for overlapping revisions during updates. Both replicas stay running because employee tokens and admin sessions are process-local and the worker polls. Restarting the app requires signing in again.
+
+## Prepare PostgreSQL and verify the images
+
+Use a private migration job with network access to the target database. Have its owner review the schema changes, backup and grants. Install pgvector in the target database first if the migration role cannot do it. In the worker image's default working directory, supply only `DIRAYA_MIGRATION_DATABASE_URL` and run these in order, stopping on any failure.
+
+```sh
+node src/production-cli.ts migrate
+node ../teams-host/src/migrate.ts
+```
+
+Run [runtime-grants.sql](runtime-grants.sql) with psql as the table owner using the existing restricted role's name. The example uses a protected libpq service configuration. The runtime role also needs database connect and schema usage, with no create or ownership privileges.
+
+```sh
+psql -X "service=$MIGRATION_SERVICE" -v runtime_role="$RUNTIME_ROLE" -f deploy/azure/runtime-grants.sql
+```
+
+In a separate job using the worker image, set the application runtime inputs above including the admin origin. Remove the migration credential. Run `node src/production-cli.ts check-host`. It opens and closes both roles without starting HTTP listeners or background work. Check the profile, TLS and restricted login if the runtime database fails. Check both Teams tables, grants, IDs, provider settings and the administrator pair if the trusted host fails.
+
+## Publish the reviewed images and preview the release
+
+When authorised to publish, authenticate to the registry and push the reviewed images using a unique release tag. The template deploys each image by digest.
+
+```sh
+set -euo pipefail
+az acr login --name "$REGISTRY"
+server=$(az acr show --name "$REGISTRY" --query loginServer -o tsv)
+for role in application worker; do
+  image="$server/diraya/$role:$RELEASE"
+  docker tag "diraya-local-$role:teams-azure" "$image"
+  docker push "$image"
+done
+digest() {
+  az acr repository show --name "$REGISTRY" --image "diraya/$1:$RELEASE" --query digest -o tsv
+}
+release=("${foundation[@]}" name="$NAME" directoryId="$DIRECTORY_ID" botAppId="$BOT_APP_ID"
+  provider="$PROVIDER" model="$MODEL" retentionDays="$RETENTION_DAYS"
+  applicationDigest="$(digest application)" workerDigest="$(digest worker)")
+az deployment group what-if --resource-group "$GROUP" --template-file deploy/azure/main.bicep --parameters "${release[@]}"
+```
+
+Check the identity, secret references, image digests, single-revision strategy and ingress in the preview. After approval, use `az deployment group create` with those reviewed arguments. Keep the previous image digests and compatible configuration for rollback. If a release fails, pause the worker, restore the compatible pair and recheck readiness and the selected library. Review database recovery separately. Never replay an uncertain delivery.
+
+## Joint live acceptance
+
+1. Check both revisions in Azure. Only the web app should expose ingress. Its [readiness probe](https://learn.microsoft.com/azure/container-apps/health-probes) must return 204. An unsigned POST to the Teams route must return 401. These checks establish neither consent nor delivery.
+2. Sign in at `/admin/sign-in`. Verify the approved library, select it at `/admin/sources`, and confirm an actual PDF and its indexed version. Check that an employee cannot administer sources.
+3. Configure the [Azure Bot and Microsoft Teams channel](https://learn.microsoft.com/microsoftteams/platform/concepts/build-and-test/manage-azure-bots) with the matching app ID and deployment output. Build the [Teams ZIP](../../packages/teams-host/README.md#app-package) with real IDs and public policy URLs. Install it for the two test users in the trial tenant.
+4. Ask about the same restricted PDF in English and Arabic from separate personal chats. Open the citation as the permitted reader. Verify that the other reader learns nothing about the restricted document. Revoke access, repeat, restart the application, sign in again and check duplicate delivery. Record redacted outcomes in [TEAM.md](../../TEAM.md#teams-host). Group chat deployment remains separate.

@@ -1,3 +1,4 @@
+import type { Database } from "./db.ts";
 import type { PrivateEvent, PrivateReply } from "./microsoft365.ts";
 import { checkPdfTools } from "./pdf.ts";
 import { openProductionDatabase } from "./production-db.ts";
@@ -21,6 +22,9 @@ export type Handled<Session> = { status: 200 | 412 | 503; resume?: Received<Sess
 // Only the delivery adapter can post, recheck the audience and verify a Teams receipt.
 export type Deployment<Session, Admin = Session> = {
   host: ProductionHost<Session, Admin>;
+  // Resolve the host's authenticated browser session afresh on every page load and action.
+  adminSession?: (headers: Headers) => Promise<{ session: Admin; language: "en" | "ar" } | null>;
+  adminSignIn?: (request: Request) => Promise<Response>;
   receive?: (request: Request) => Promise<Received<Session> | Handled<Session> | null>;
   // Reconcile retries by the verified target (tenant, actor, conversation, activity).
   deliverOnce?: (
@@ -33,13 +37,13 @@ export type Deployment<Session, Admin = Session> = {
   close?: () => Promise<void>;
 };
 
-export type CreateHost<Session, Admin = Session> = (role: ProcessRole) => Promise<Deployment<Session, Admin>>;
+export type CreateHost<Session, Admin = Session> = (role: ProcessRole, db: Database) => Promise<Deployment<Session, Admin>>;
 
-// The deployment supplies this read-only server module alongside package.json.
+// Both images bundle the same read-only server module alongside package.json.
 // No request, profile field, working directory or URL selects executable code.
-async function loadHost(role: ProcessRole): Promise<Deployment<unknown>> {
+async function loadHost(role: ProcessRole, db: Database): Promise<Deployment<unknown>> {
   const { createHost } = await import(new URL("../host.mjs", import.meta.url).href);
-  return createHost(role);
+  return createHost(role, db);
 }
 
 export async function openRuntime(role: ProcessRole) {
@@ -63,15 +67,15 @@ export async function openRuntime(role: ProcessRole) {
       throw new Error("Supply only the runtime credential");
     stage = "PDF and OCR dependencies";
     await checkPdfTools();
+    stage = "runtime database";
+    storage = await openProductionDatabase();
     stage = "trusted host";
-    deployment = await loadHost(role);
+    deployment = await loadHost(role, storage.db);
     if (role === "application") {
       if (typeof deployment.receive !== "function" || typeof deployment.deliverOnce !== "function")
         throw new Error("Missing delivery bindings");
     } else if (typeof deployment.report !== "function") throw new Error("Missing worker reporting");
     if (deployment.host.tenant !== profile.tenant) throw new Error("Tenant mismatch");
-    stage = "runtime database";
-    storage = await openProductionDatabase();
     stage = "service permissions and models";
     const service = await productionMicrosoft365(storage.db, input, deployment.host);
     return { service, deployment, db: storage.db, close };

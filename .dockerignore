@@ -2,6 +2,12 @@
 !packages/company-brain/package.json
 !packages/company-brain/pnpm-lock.yaml
 !packages/company-brain/*.sql
+!packages/company-brain/host.mjs
+!packages/teams-host/package.json
+!packages/teams-host/pnpm-lock.yaml
+!packages/teams-host/schema.sql
+!packages/teams-host/src/
+!packages/teams-host/src/**
 !packages/company-brain/src/
 !packages/company-brain/src/**
 !packages/web/package.json

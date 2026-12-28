@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { calculatePKCECodeChallenge } from "openid-client";
+import { sourceAdmin } from "../src/admin.ts";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
+import { productionMicrosoft365 } from "@diraya/company-brain";
+import { application } from "../../company-brain/src/application-server.ts";
+import { createHost, readSettings } from "../src/production.ts";
+
+// No tenant, provider or database traffic. Exercise the actual code exchange and signature checks.
+const tenant = "11111111-1111-4111-8111-111111111111";
+const appId = "22222222-2222-4222-8222-222222222222";
+const actor = "33333333-3333-4333-8333-333333333333";
+const origin = "https://diraya.example";
+const callback = origin + "/admin/sign-in";
+const issuer = "https://login.microsoftonline.com/" + tenant;
+const host = "unit.sharepoint.com";
+const keys = await generateKeyPair("RS256");
+const publicKey = { ...await exportJWK(keys.publicKey), kid: "one" };
+
+const env = {
+  DIRAYA_TENANT_ID: tenant, DIRAYA_APP_ID: appId, DIRAYA_EMPLOYEES: actor,
+  DIRAYA_APP_SECRET: "test-only", DIRAYA_RETENTION_DAYS: "7", DIRAYA_MODEL_PROVIDER: "gemini",
+  DIRAYA_MODEL: "gemini-offline", DIRAYA_MODEL_API_KEY: "test-only",
+};
+
+function setup() {
+  const state = {
+    claims: {} as Record<string, unknown>, user: "subject", serviceStatus: 200,
+    delegatedStatus: 200, host, exchanges: 0, serviceChecks: 0, verifiedPKCE: false,
+  };
+  let auth: URLSearchParams;
+  const admins = new Set([actor]);
+  const request: typeof fetch = async (input, options) => {
+    const url = new URL(String(input));
+    assert.equal(options?.redirect, "error");
+    if (url.href === issuer + "/discovery/v2.0/keys") return Response.json({ keys: [publicKey] });
+    if (url.href === issuer + "/oauth2/v2.0/token") {
+      const form = new URLSearchParams(String(options.body));
+      if (form.get("grant_type") === "client_credentials")
+        return Response.json({ access_token: "service-access", expires_in: 600 });
+      state.exchanges++;
+      assert.equal(form.get("client_secret"), "test-only");
+      assert.equal(form.get("redirect_uri"), callback);
+      assert.equal(form.get("grant_type"), "authorization_code");
+      state.verifiedPKCE = await calculatePKCECodeChallenge(form.get("code_verifier")!) === auth.get("code_challenge");
+      const id = await new SignJWT({
+        tid: tenant, oid: actor, iss: issuer + "/v2.0", sub: "subject", aud: appId,
+        nonce: auth.get("nonce"), ...state.claims,
+      }).setProtectedHeader({ alg: "RS256", kid: "one" }).setIssuedAt().setExpirationTime("10m").sign(keys.privateKey);
+      return Response.json({
+        token_type: "Bearer", access_token: "admin-access", scope: "openid profile Files.Read.All",
+        id_token: id, expires_in: 600,
+      });
+    }
+    assert.equal(url.origin, "https://graph.microsoft.com");
+    const authHeader = new Headers(options?.headers).get("authorization");
+    if (url.pathname === "/oidc/userinfo") {
+      assert.equal(authHeader, "Bearer admin-access");
+      return Response.json({ sub: state.user });
+    }
+    if (url.pathname === "/v1.0/drives/approved") {
+      assert.equal(authHeader, "Bearer admin-access");
+      return Response.json({ id: "approved", name: "Library", webUrl: "https://" + state.host + "/docs",
+        driveType: "documentLibrary" }, { status: state.delegatedStatus });
+    }
+    assert.equal(url.pathname, "/v1.0/drives/approved/root");
+    assert.equal(authHeader, "Bearer service-access");
+    state.serviceChecks++;
+    return Response.json({ id: "root", folder: {}, webUrl: "https://" + host + "/docs" }, { status: state.serviceStatus });
+  };
+  const app = sourceAdmin({
+    tenant, appId, admins, origin, secret: "test-only", libraries: [{ drive: "approved", host }],
+    service: async () => "service-access",
+  }, request);
+  async function begin(signIn = app.adminSignIn) {
+    const response = await signIn(new Request("http://internal:3000/admin/sign-in"));
+    const url = new URL(response.headers.get("location")!);
+    assert.equal(url.origin + url.pathname, issuer + "/oauth2/v2.0/authorize");
+    auth = url.searchParams;
+    assert.equal(auth.get("redirect_uri"), callback);
+    assert.equal(auth.get("response_mode"), "form_post");
+    assert.equal(auth.get("code_challenge_method"), "S256");
+    const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
+    return (value = auth.get("state")!) => signIn(new Request("http://internal:3000/admin/sign-in", {
+      method: "POST", headers: { cookie }, body: new URLSearchParams({ code: "one-use", state: value }),
+    }));
+  }
+  return { ...app, begin, state, admins, request };
+}
+
+test("admin login binds the browser, tenant, application, nonce and administrator before granting a session", async () => {
+  const app = setup();
+  const first = await app.begin();
+  assert.equal((await first("mismatched")).status, 403);
+  assert.equal((await first()).status, 403);
+  assert.equal(app.state.exchanges, 0);
+  for (const claims of [{ tid: appId }, { aud: actor }, { oid: tenant }, { nonce: "wrong" }, { iss: origin }]) {
+    app.state.claims = claims;
+    assert.equal((await (await app.begin())()).status, 403);
+  }
+  assert.equal(app.state.verifiedPKCE, true);
+  assert.equal(await app.adminSession(new Headers({ "x-ms-client-principal-id": actor })), null);
+});
+
+test("admin sessions expose only registered libraries visible to both identities and stop on revocation", async () => {
+  const app = setup();
+  const finish = await app.begin();
+  const result = await finish();
+  assert.equal(result.status, 303);
+  assert.equal(result.headers.get("location"), origin + "/admin/sources");
+  assert.equal((await finish()).status, 403);
+  const cookie = result.headers.getSetCookie().find((line) => line.startsWith("__Host-diraya-admin="))!;
+  assert.match(cookie, /Secure; HttpOnly; Path=\/; SameSite=Lax/);
+  assert.doesNotMatch(cookie, /admin-access|test-only/);
+  const headers = new Headers({ cookie: cookie.split(";")[0]!, "accept-language": "ar-AE" });
+  const session = await app.adminSession(headers);
+  assert.equal(session?.language, "ar");
+  const who = await app.admin.verify(session!.session);
+  assert.ok(who && await who.current());
+  const inspect = () => app.admin.connectors.sharepoint!.inspect(who);
+  assert.deepEqual(await inspect(), { state: "granted", options: [{ id: "approved", label: "Library · /docs" }] });
+  app.state.delegatedStatus = 403;
+  assert.deepEqual(await inspect(), { state: "granted", options: [] });
+  assert.equal(app.state.serviceChecks, 1);
+  app.state.delegatedStatus = 200;
+  app.state.serviceStatus = 404;
+  assert.deepEqual(await inspect(), { state: "granted", options: [] });
+  app.state.host = "wrong.sharepoint.com";
+  await assert.rejects(inspect(), /origin/);
+  headers.set("origin", "https://other.example");
+  assert.equal(await app.adminSession(headers), null);
+  headers.delete("origin");
+  app.state.user = "different-subject";
+  await assert.rejects(app.adminSession(headers));
+  app.admins.clear();
+  assert.equal(await who.current(), false);
+  assert.equal(await app.adminSession(headers), null);
+});
+
+test("admin configuration requires both an exact HTTPS origin and separate administrator IDs", () => {
+  assert.equal(readSettings(env).administration, null);
+  assert.throws(() => readSettings({ ...env, DIRAYA_ADMIN_ORIGIN: origin }), /DIRAYA_SOURCE_ADMINS/);
+  const admin = { ...env, DIRAYA_SOURCE_ADMINS: actor };
+  for (const value of ["", "http://bad.example", origin + "/elsewhere", origin + "?code=test"]) {
+    assert.throws(() => readSettings({ ...admin, DIRAYA_ADMIN_ORIGIN: value }), /DIRAYA_ADMIN_ORIGIN/);
+  }
+  assert.ok(readSettings({ ...admin, DIRAYA_ADMIN_ORIGIN: origin }).administration?.admins.has(actor));
+});
+
+test("the production host persists a permitted selection, hides credentials and rejects a revoked session", async (t) => {
+  const db = new PGlite({ extensions: { vector } });
+  t.after(() => db.close());
+  for (const file of ["../../company-brain/schema.sql", "../../company-brain/assignments.sql", "../schema.sql"])
+    await db.exec(await readFile(new URL(file, import.meta.url), "utf8"));
+  const profile = {
+    tenant, primary: "approved", libraries: [{ drive: "approved", host }],
+    operations: ["sync", "index", "read", "generate"],
+    limits: { revision: "trial", tools: ["search"], maxSteps: 3, parallelism: 1, maxModelCalls: 12, allowIntake: true },
+    workers: { librariesMs: 1000 },
+  };
+  const app = setup();
+  t.mock.method(globalThis, "fetch", app.request);
+  const settings = {
+    ...env, DIRAYA_ORGANISATION: JSON.stringify(profile),
+    DIRAYA_ADMIN_ORIGIN: origin, DIRAYA_SOURCE_ADMINS: actor,
+  };
+  const deployment = await createHost("application", db, settings);
+  const service = await productionMicrosoft365(db, profile, deployment.host);
+  const web = application(db, service, deployment, async () => {});
+  t.after(() => web.stop());
+  const login = await (await app.begin(web.api.adminSignIn!))();
+  assert.equal(login.status, 303);
+  const cookie = login.headers.getSetCookie().find((line) => line.startsWith("__Host-diraya-admin="))!;
+  const headers = new Headers({ cookie: cookie.split(";")[0]!, origin, "accept-language": "ar" });
+  const panel = await web.api.sources(headers);
+  assert.ok(panel && panel.result.kind === "list");
+  assert.equal(panel.language, "ar");
+  assert.doesNotMatch(JSON.stringify(panel), /admin-access|service-access|test-only/);
+  const sharepoint = panel.result.rows.find((row) => row.source === "sharepoint")!;
+  assert.deepEqual(sharepoint.options.map((row) => row.id), ["approved"]);
+  assert.ok(panel.result.rows.filter((r) => r.source !== "sharepoint").every((r) => r.status === "unavailable"));
+  const save = (drive: string) => web.api.sources(headers, {
+    admin: panel.admin,
+    command: { action: "save", source: "sharepoint", resources: [drive], revision: sharepoint.revision },
+  });
+  assert.equal(await save("outside"), null);
+  app.state.serviceStatus = 403;
+  assert.equal(await save("approved"), null);
+  app.state.serviceStatus = 200;
+  const result = await save("approved");
+  assert.ok(result && result.result.kind === "list");
+  const row = result.result.rows.find((r) => r.source === "sharepoint")!;
+  assert.equal(row.status, "syncing");
+  assert.deepEqual(row.selected, ["approved"]);
+  app.state.user = "another-subject";
+  assert.equal(await web.api.sources(headers), null);
+  assert.equal(await web.api.sources(headers, {
+    admin: panel.admin, command: { action: "disconnect", source: "sharepoint", revision: row.revision },
+  }), null);
+  assert.deepEqual((await db.query("SELECT drive FROM brain_sources")).rows, [{ drive: "approved" }]);
+  const worker = await createHost("worker", db, settings);
+  assert.equal(worker.adminSession, undefined);
+  assert.equal(worker.host.admin, undefined);
+  assert.equal(worker.receive, undefined);
+});

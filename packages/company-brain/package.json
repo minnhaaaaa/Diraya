@@ -10,6 +10,7 @@
     "check": "tsc --noEmit",
     "db:migrate": "node src/production-cli.ts migrate",
     "production:check": "node src/production-cli.ts check",
+    "production:check-host": "node src/production-cli.ts check-host",
     "start:worker": "node src/worker-start.ts",
     "test": "node --test --test-isolation=none test/*.test.ts",
     "test:provider": "node test/provider.live.ts openai",
@@ -25,7 +26,6 @@
     "@electric-sql/pglite-pgvector": "^0.2.0",
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
-    "@types/react": "^19.3.4",
     "typescript": "~5.9.3"
   }
 }

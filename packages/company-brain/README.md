@@ -44,17 +44,19 @@ docker build --target application -t diraya-application .
 docker build --target worker -t diraya-worker .
 ```
 
-1. Run the database migration separately with the migration credential. In the worker image the command is `node src/production-cli.ts migrate`. Run `node src/production-cli.ts check` with the runtime identity and profile in a separate job.
+1. Apply both packages’ [migrations and grants](../../deploy/azure/README.md#prepare-postgresql-and-verify-the-images) under the migration role. With only runtime settings, run `node src/production-cli.ts check-host` in the worker image to verify both entry points.
 2. Provide `DIRAYA_ORGANISATION` and `DIRAYA_DATABASE_URL` at runtime to each process. Size `DIRAYA_DATABASE_POOL_SIZE` for both processes together. Neither process accepts the migration environment variable. The runtime login must lack database and current-schema creation rights, administrative role flags and membership in the roles owning the source and assignment tables.
-3. Install the reviewed host integration as a read-only ES module at `/srv/diraya/packages/company-brain/host.mjs` in both images, using a deployment layer or a read-only mount. Provide its secrets through the hosting environment. This repository's [host.mjs](host.mjs) loads the [Teams host](../teams-host/README.md#run-it-with-the-company-brain), which the images do not include yet. Neither image includes a tenant or a test fallback. The process stops on a missing dependency or a tenant mismatch.
+3. Both images include [host.mjs](host.mjs) and the [Teams integration](../teams-host/README.md#run-it-with-the-company-brain). Supply its settings through the runtime environment. No tenant or fallback is included. Missing bindings or a tenant mismatch stop startup.
 4. Start the application with its default command. Route the verified personal Teams activity endpoint to `POST /api/teams`. The default port is 3000, configurable through `PORT`. Probe `GET /api/ready` for HTTP 204 after startup. A 503 indicates the application is unavailable. This probe checks database connectivity and makes no external provider requests.
 5. Start one separate worker for the same tenant with at least one configured interval. Keep it running without public ingress. Check the host's event reports and allow time for active work to drain on SIGTERM or SIGINT. An unexpected supervisor or reporting failure stops the process with a nonzero exit status.
 
-For a source checkout install both packages with `pnpm install --frozen-lockfile`. Place the same trusted module alongside this package's `package.json` and supply the same settings through the process environment. In [packages/web](../web) run `pnpm build` and `pnpm start:application`. Run `pnpm start:worker` from [packages/company-brain](.) in a separate process. Plain `pnpm start` in the web package serves the public preview. The two API routes return 503 in preview mode.
+To enable the [source administration page](#source-management), configure the [administrator login](../teams-host/README.md#source-administration) and SharePoint grants.
+
+For a source checkout run `pnpm install --frozen-lockfile` in Company Brain, Teams host and web, in that order. Supply the same process settings. In [packages/web](../web) run `pnpm build` and `pnpm start:application`. Run `pnpm start:worker` from [packages/company-brain](.) in a separate process. Plain `pnpm start` in the web package serves the public preview. The two API routes return 503 in preview mode.
 
 #### Host integration
 
-The teammate's module exports an asynchronous `createHost(role)` matching [CreateHost](src/runtime.ts). Return the [ProductionHost](src/production.ts) under `host`, together with the role-specific methods below. Resolve the tenant from trusted host configuration independently of the profile. Both processes require current access decisions, content screening for private instructions and source material, scoped library grants, and the organisation's approved model callbacks. Keep policy checks live so withdrawal takes effect without a restart.
+The module exports an asynchronous `createHost(role, db)` matching [CreateHost](src/runtime.ts). Return the [ProductionHost](src/production.ts) under `host`, together with the role-specific methods below. Resolve the tenant from trusted host configuration independently of the profile. Both processes require current access decisions, content screening for private instructions and source material, scoped library grants, and the organisation's approved model callbacks. Keep policy checks live so withdrawal takes effect without a restart.
 
 - For `application`, `receive(request)` authenticates the entire Teams activity and returns its bound `{ session, event }` or `null`. Handle personal activities only. Derive identity and activity IDs from the verified envelope. Never accept client-supplied roles or grants. For an activity the host handles itself, such as a Teams sign-in, return `{ status }`. Add `resume` with an earlier `{ session, event }` to answer it after the response. Shutdown waits for that answer.
 - `undelivered(session, status)` is optional. It tells the employee when a question ends without a reply card.
@@ -117,7 +119,7 @@ The names on the right are host dependencies. The [configuration checks](test/pr
 - **Identity.** Resolve the tenant before choosing a service. Verify the signed Teams activity, employee, eligibility, personal or group conversation, activity ID, language and optional time zone. Supply `current()` to recheck that exact session. Bind the event and its text or card submission to the same verified activity. Derive purpose and absolute retention expiry in `opening`. Verify admin sessions separately. The card renderer accepts IANA zones and maps `Arabian Standard Time` to `Asia/Dubai`. It labels times in UTC if the supplied zone is unknown.
 - **Policy and models.** Supply the organisation’s [provider](#connect-the-host), intake interpreter, planner, embeddings, answer and objective verifiers. For a research question the current policy must permit intake and search and enable [research objective verification](#objective-completion-verification). Enforce content, cost and operation limits server-side. Configure [message grants](#private-microsoft-365-search), [collaboration](#multiplayer-collaboration) and [destinations](#assignment-execution) only for approved operations.
 - **Library grants.** Map each registered drive ID to its SharePoint hostname. The broker must verify the tenant, drive, token subject and permitted scope each time. Return `{ tenant, drive, actor, token }` or `null`. A null actor requests an independently approved service grant for full-library indexing. An employee ID requires that employee’s delegated grant. For explicitly related libraries pass `linked` drive IDs. The service intersects these with the current admin selection. The first selected drive in `[primary, ...linked]` handles the foreground search. A sole registered, selected drive can also serve on its own. Register shared record namespaces explicitly. Selection alone never links libraries.
-- **Administration.** Route the [source panel](#source-management) through `service.sources(adminSession, command)` on each server action. The SharePoint choices are limited to registered drives in the current consent grant. A successful save persists source scope. Employee access still depends on a current delegated check.
+- **Administration.** The [source panel](#source-management) uses `service.sourceRequest` to bind actions to the original verified administrator. Other trusted server callers can use `service.sources(adminSession, command)`. The SharePoint choices are limited to registered drives in the current consent grant. A successful save persists source scope. Employee access still depends on a current delegated check.
 
 ### Handling a Teams activity
 
@@ -201,29 +203,20 @@ const result = await brain.ask({ actor, audience, assignment, assignmentRevision
 
 ## Source management
 
-Mount the [English and Arabic admin panel](ui/Sources.tsx) in the authenticated Next.js admin area. The host supplies React, session verification, consent routes, scoped credentials, capability checks and worker scheduling. Only the panel and its [styles](ui/sources.css) go to the browser. Keep the package entry point on the server.
+The production application serves the [English and Arabic panel](../web/app/admin/sources/Sources.tsx) at `/admin/sources`. The [Next.js page](../web/app/admin/sources/page.tsx) reads the current selection on each visit. The public preview, missing sessions and denied accounts receive a 404. Keep private responses out of shared caches. Preserve the original host and origin through your trusted proxy.
 
-The following integration sketch uses host functions for session and service lookup. Bind each server action to the same verified organisation and admin as the initial page. Recheck that binding after account changes, use a fresh page per identity and never share cached responses.
+#### Connect the administrator session
 
-```tsx
-import { Sources } from "./packages/company-brain/ui/Sources.tsx";
-import "./packages/company-brain/ui/sources.css";
-import { sourceManagement, type SourceCommand } from "./packages/company-brain/src/index.ts";
+The bundled host implements this contract for SharePoint. For another host, use the same checks.
 
-export default async function SourcePage() {
-  const { tenant, actor, language } = await requireAdminSession();
-  async function submitAction(command: SourceCommand) {
-    "use server";
-    const admin = await requireAdminSession();
-    if (admin.tenant !== tenant || admin.actor !== actor) throw new Error("Access denied");
-    const services = await sourceServicesFor(admin);
-    return sourceManagement({ ...services, admin }).run(command);
-  }
-  const initial = await submitAction({ action: "list" });
-  if (initial.kind !== "list") throw new Error("Source settings unavailable");
-  return <Sources initial={initial} language={language} submitAction={submitAction} />;
-}
-```
+1. In the application’s [host module](src/runtime.ts), implement `adminSession(headers)`. Resolve a valid browser session through the organisation’s sign-in system. Return `{ session, language }` with `"en"` or `"ar"`, or `null` if signed out. Never trust a header claiming a tenant, role or employee ID.
+2. Supply `host.admin.verify(session)` returning `{ tenant, actor, current }` or `null`. The asynchronous `current()` checks the same live session. Use `host.admin.authorize({ tenant, actor })` to check the current administrative permission. Keep these callbacks bounded and independent of the source transaction. A failed check before commit rolls back the change.
+3. Register `host.admin.connectors` and `host.admin.reconcile` as described below. The application rejects incomplete admin bindings when `adminSession` is supplied. Omit it for a deployment without the admin page. Worker processes need no browser session.
+4. Use the same organisation profile for the application and worker. Enable `workers.librariesMs` with the approved sync and index operations for SharePoint. Select an approved library, save and refresh to inspect the scan and pending PDF counts. The worker polls committed selections even if a notification fails.
+
+The server action requests a fresh session for every command. The [service](src/microsoft365.ts) compares the verified administrator and tenant with the original page before running the command. A stale save or a failed access check clears the choices and offers a reload. The panel receives only [source data](src/source-contract.ts). Authentication, connectors, database access and raw errors stay on the server.
+
+#### Consent and saved selections
 
 - `authorize` verifies the current admin role for each request. Supply the same `db` and approved model space and dimensions as the workers. Never take the organisation, actor, authority or provider from a client command.
 - Each [connector](src/sources.ts) implements `inspect(admin)` using a time-limited lookup of the live grant. Return only selectable IDs and safe display labels for fully approved units. For SharePoint use whole drive IDs. Never expose tokens or file lists. A missing connector is unavailable. Optional `begin(admin)` returns a same-origin path to the host consent route. Bind the OAuth round trip to the session and source, then reload the page. Granting consent alone does not start ingestion.
@@ -962,7 +955,7 @@ The full and Arabic public tests exercise recovery within their request caps. Th
 
 ## Limits before rollout
 
-- The Teams authentication and delivery module, authenticated admin route, consent broker, organisation screening policies, hosted secrets, deployment and production tenant remain external dependencies. Graph, Gmail, Slack and each AI provider need verification in an authorised deployment. The document path currently supports cited Word reports and an optional Outlook link handoff.
+- The Teams authentication and delivery module, live administrator session, consent broker, organisation screening policies, hosted secrets, deployment and production tenant remain external dependencies. Graph, Gmail, Slack and each AI provider need verification in an authorised deployment. The document path currently supports cited Word reports and an optional Outlook link handoff.
 - New files can lag until the next delta and indexing pass. Stale revisions are refused. The [optional first lookup](#finding-a-pdf-while-the-library-is-syncing) covers one PDF in the primary library. Wider live search and push notifications remain open. Multiple delegated Graph checks and exact vector search require load testing. Restricted entries can crowd permitted results out of the bounded candidate lists.
 - PDF limits are 32 MiB and 300 pages. Mixed pages with both a text layer and scanned regions still need region-level OCR. Failed or locked files require operator review. A partial citation indicates that pages were omitted.
 - Exercise [checkpoints 1–3](../../TEAM.md#checkpoints) with authorised accounts. Check two identities with different access, a shared assignment and handoff, a revised PDF, withdrawal, English and Arabic questions, time to first correct citation and cost. An offline pass does not establish live readiness.

@@ -46,7 +46,7 @@ function Clip({ scene, advance }: Props) {
   return (
     <>
       <div className="film-caption">
-        <span>Prototype · Hypothetical ADNOC tender</span>
+        <span>Prototype · Client recovery example</span>
       </div>
       <video
         ref={video}
@@ -158,7 +158,7 @@ export function TeamsDemo() {
         className="teams-demo"
         ref={ref}
         onClose={() => setScene(0)}
-        aria-label="ADNOC tender prototype walkthrough"
+        aria-label="Client recovery prototype walkthrough"
       >
         <div className="film-tools">
           {chapters.map(({ title }, i) => (

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState, useImperativeHandle } from "react";
+import { useEffect, useRef, useImperativeHandle } from "react";
 
 import { weave } from "./weave";
 import { drawSand } from "./sand";
@@ -9,6 +9,39 @@ const clamp = (x: number) => Math.max(0, Math.min(1, x));
 function smooth(x: number) {
   const t = clamp(x);
   return t * t * (3 - 2 * t);
+}
+
+function TransitionWords({ words }: { words: string[] }) {
+  return (
+    <div className="verbs" aria-hidden="true">
+      {words.map((word) => (
+        <svg key={word} viewBox="0 0 1000 71" preserveAspectRatio="none">
+          <text x="0" y="70" textLength="1000" lengthAdjust="spacingAndGlyphs">
+            {word}
+          </text>
+        </svg>
+      ))}
+    </div>
+  );
+}
+
+// Each transition is centred halfway between two scenes, in either direction.
+function scrubWords(
+  verbs: NodeListOf<SVGSVGElement>,
+  progress: number,
+  gallery = true,
+) {
+  verbs.forEach((verb, i) => {
+    const delta = progress - i - 0.5;
+    const visibility =
+      1 - smooth((Math.abs(delta) - 0.045) / (gallery ? 0.115 : 0.17));
+    verb.style.opacity = String(visibility);
+    verb.style.transform = `translateX(${delta * (i % 2 ? 95 : -95)}%) scaleY(${0.7 + 0.3 * visibility})`;
+  });
+}
+
+function chapterOpacity(distance: number) {
+  return 1 - smooth((Math.abs(distance) - 0.17) / 0.17);
 }
 
 export function Journey({ folio }: { folio: boolean }) {
@@ -25,22 +58,9 @@ export function Journey({ folio }: { folio: boolean }) {
         </>
       )}
       {!folio && <TitleFrame />}
-      <div className="verbs">
-        {(folio ? ["FIND", "SHARE", "VERIFY"] : ["ASK", "FIND", "CHECK"]).map(
-          (word) => (
-            <svg key={word} viewBox="0 0 1000 71" preserveAspectRatio="none">
-              <text
-                x="0"
-                y="70"
-                textLength="1000"
-                lengthAdjust="spacingAndGlyphs"
-              >
-                {word}
-              </text>
-            </svg>
-          ),
-        )}
-      </div>
+      <TransitionWords
+        words={folio ? ["FIND", "SHARE", "VERIFY"] : ["CALL", "FIND", "TRACE"]}
+      />
       {!folio &&
         [0, 2, 4, 5].map((i) => (
           <div
@@ -94,7 +114,7 @@ export function Journey({ folio }: { folio: boolean }) {
 
 export function animate(
   stage: HTMLElement,
-  changed: (scene: number, past: boolean) => void,
+  changed: (scene: number, past: boolean, connected: boolean) => void,
 ) {
   const flight = createFlight(stage);
   const cover = stage.querySelector<HTMLElement>(".cover");
@@ -146,14 +166,19 @@ export function animate(
   function draw(now: number) {
     const dt = Math.min(80, now - last);
     last = now;
-    const still = motion.matches && !stage.closest(".motion-enabled");
+    const still =
+      !!stage.closest(".motion-reduced") ||
+      (motion.matches && !stage.closest(".motion-enabled"));
     progress = still
       ? target
       : progress + (target - progress) * (1 - Math.exp(-dt / 72));
     if (Math.abs(progress - target) < 0.001) progress = target;
     const p = Math.min(4, still ? Math.round(progress) : progress);
     const scene = Math.max(0, Math.round(p) - 1);
-    changed(scene, progress > 4.2);
+    const connected =
+      !!art && p >= 1.87 && p < 2.3 && target > 1.65 && target < 2.35;
+    changed(scene, progress > 4.2, connected);
+    copy.inert = !!art && p < 0.8;
     const time = still ? 0 : now * 0.001;
     const follow = 1 - Math.exp(-dt / 135);
     tilt = still ? 0 : tilt + (mouse - tilt) * follow;
@@ -163,7 +188,7 @@ export function animate(
     // Gallery scenes finish fading at .34. Reserve .35–.65 for type alone.
     // Use scroll position so rewinding follows exactly the same sequence.
     const distance = p < 1 ? 0 : p - Math.round(p);
-    const sceneOpacity = 1 - smooth((Math.abs(distance) - 0.19) / 0.15);
+    const sceneOpacity = chapterOpacity(distance);
     if (cinema && aperture && ink) {
       const zoom = smooth((p - 0.26) / 0.28);
       const scale = 1 + 7 * zoom ** 2;
@@ -180,7 +205,8 @@ export function animate(
       cinema.style.opacity = String(1 - smooth((p - 0.79) / 0.21));
       stage.classList.toggle("title-visible", p < 0.76);
       if (art && paint) {
-        const focus = p > 1.5 ? sceneOpacity : 0;
+        const focus =
+          scene === 1 ? 0 : sceneOpacity * smooth((p - 0.76) / 0.24);
         if (focus > 0) paint(smooth(p - 2), smooth(p - 3), time, tilt, pitch);
         art.style.opacity = String(focus);
         art.style.transform = `translate(-50%,-50%) translateY(${(1 - focus) * height * 0.18}px) scale(${0.88 + 0.12 * focus})`;
@@ -200,33 +226,22 @@ export function animate(
       if (cover.inert !== !front) cover.inert = !front;
       stage.classList.toggle("at-cover", front);
     }
-    verbs.forEach((verb, i) => {
-      const delta = p - i - 1.5;
-      const visibility =
-        1 - smooth((Math.abs(delta) - 0.025) / (art ? 0.125 : 0.19));
-      verb.style.opacity = String(visibility);
-      verb.style.transform =
-        "translateX(" +
-        delta * (i === 1 ? 95 : -95) +
-        "%) scaleY(" +
-        (0.7 + 0.3 * visibility) +
-        ")";
-    });
-    const arrival = smooth((p - 0.76) / 0.24);
-    const gather = smooth(p - 1),
+    scrubWords(verbs, p - 1, !!art);
+    const arrival = smooth((p - 1.64) / 0.36);
+    const gather = smooth(p - 2),
       pair = smooth(p - 2),
       finish = smooth(p - 3);
     const places = mobile
       ? [
-          [20, 23],
-          [76, 21],
-          [26, 78],
-          [79, 76],
+          [12, 20],
+          [88, 18],
+          [11, 78],
+          [89, 79],
         ]
       : [
           [14, 32],
-          [80, 29],
-          [20, 73],
+          [86, 29],
+          [14, 73],
           [86, 65],
         ];
     prints.forEach((print, i) => {
@@ -235,14 +250,14 @@ export function animate(
       const depth = 1 + gather * 3.2;
       const tx =
         (x - 50) * width * 0.01 * depth * (1.75 - 0.75 * arrival) +
-        tilt * (mobile ? 10 : 36);
+        tilt * (mobile ? 6 : Math.min(28, width * 0.018));
       const ty =
         (y - 50) * height * 0.01 * depth * (2.5 - 1.5 * arrival) +
         Math.sin(time * 0.85 + i) * 7 +
-        pitch * 18;
+        pitch * (mobile ? 6 : 18);
       const scale = 0.45 + 0.55 * arrival + gather * 0.95;
       print.style.transform = `translate(-50%,-50%) translate3d(${tx}px,${ty}px,0) rotateY(${tilt * 8 + side * gather * 35}deg) scale(${scale})`;
-      print.style.opacity = String(arrival * (p < 1.5 ? sceneOpacity : 0));
+      print.style.opacity = String(arrival * (scene === 1 ? sceneOpacity : 0));
     });
     colleagues.forEach((portrait, i) => {
       const side = i === 0 ? -1 : 1;
@@ -288,20 +303,19 @@ export function animate(
     );
     copy.style.transform =
       "translate(-50%,-50%) translateY(" + -distance * height * 0.24 + "px)";
-    copy.style.top =
-      p <= 1.5
-        ? cover
-          ? (mobile ? 74 : 79) - (mobile ? 24 : 19) * unfold + "%"
-          : 40 + 10 * unfold + "%"
-        : mobile
-          ? art
-            ? "70%"
-            : "68%"
-          : flight && scene === 2
-            ? "60%"
-            : "49%";
+    copy.style.top = (art ? scene === 1 : p <= 1.5)
+      ? cover
+        ? (mobile ? 74 : 79) - (mobile ? 24 : 19) * unfold + "%"
+        : 40 + 10 * unfold + "%"
+      : mobile
+        ? art
+          ? "70%"
+          : "68%"
+        : flight && scene === 2
+          ? "60%"
+          : "49%";
     copy.style.left =
-      !mobile && (scene === 1 || scene === 3 || (art && scene === 2))
+      !mobile && (art ? scene !== 1 : scene === 1 || scene === 3)
         ? "26%"
         : "50%";
     stage.style.setProperty("--travel", String(0.03 + (0.97 * p) / 4));
@@ -328,96 +342,144 @@ export function animate(
 
 export function Sound({
   replay,
+  alert,
+  active,
 }: {
+  alert: React.RefObject<HTMLAudioElement | null>;
+  active: boolean;
   replay: React.RefObject<null | (() => void)>;
 }) {
-  const button = useRef<HTMLButtonElement>(null);
-  const mix = useRef<{ ctx: AudioContext; gains: GainNode[] } | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [error, setError] = useState(false);
-  function balance() {
-    const engine = mix.current;
-    if (!engine) return;
-    const position =
-      window.scrollY /
-      document.querySelector<HTMLElement>(".stage")!.offsetHeight;
-    const travel = Math.max(0, Math.min(3, position - 1));
-    engine.gains.forEach(({ gain }, i) => {
-      const weight = 1 - smooth(Math.abs(i - travel));
-      gain.setTargetAtTime(
-        Math.sqrt(weight) * 0.54 * (1 - 0.75 * smooth(position - 4)),
-        engine.ctx.currentTime,
-        0.15,
-      );
-    });
-  }
+  const rack = useRef<HTMLDivElement>(null);
+  const restart = useRef(() => {});
+  useImperativeHandle(replay, () => () => restart.current(), []);
+
   useEffect(() => {
-    window.addEventListener("scroll", balance);
-    window.addEventListener("resize", balance);
-    return () => {
-      window.removeEventListener("scroll", balance);
-      window.removeEventListener("resize", balance);
-      void mix.current?.ctx.close();
-      mix.current = null;
-    };
-  }, []);
-  useImperativeHandle(replay, () => () => {
-    void toggle(true);
-  });
-  async function toggle(restart = false) {
-    const tracks = Array.from(button.current!.querySelectorAll("audio"));
-    if (restart)
+    const tracks = Array.from(rack.current!.querySelectorAll("audio"));
+    const clip = alert.current;
+    const stage = document.querySelector<HTMLElement>(".stage")!;
+    const end = document.getElementById(clip ? "videos" : "faq")!;
+    let context: AudioContext | undefined;
+    let gains: GainNode[] = [];
+    const savings = clip && document.getElementById("savings");
+    let finished = false;
+    let atResult = false;
+    function mix() {
+      const remaining =
+        end.getBoundingClientRect().top - (clip ? innerHeight * 0.92 : 0);
+      if (
+        remaining <= 2 ||
+        window.innerHeight + scrollY >=
+          document.documentElement.scrollHeight - 2
+      ) {
+        finished = true;
+        tracks.forEach((t) => t.pause());
+        clip?.pause();
+        return;
+      }
+      if (!context || finished) return;
+      const position = scrollY / stage.offsetHeight;
+      // Cue the brightest loop with the savings reveal, independent of reading speed.
+      const result = savings
+        ? smooth(
+            (1.5 - savings.getBoundingClientRect().top / stage.offsetHeight) /
+              0.48,
+          )
+        : 0;
+      if (result > 0 && !atResult) tracks[3].currentTime = 0;
+      atResult = result > 0;
+      const travel = clip
+        ? smooth(position - 1) + smooth((position - 3) / 2.8) + result
+        : position - 1;
+      const level =
+        (clip && !clip.paused ? 0.075 : 0.54) *
+        (clip ? 1 + 0.15 * result : 1 - 0.75 * smooth(position - 4)) *
+        smooth(remaining / (stage.offsetHeight * (clip ? 0.38 : 0.75)));
+      gains.forEach(({ gain }, i) =>
+        gain.setTargetAtTime(
+          level * Math.sqrt(1 - smooth(Math.abs(i - travel))),
+          context!.currentTime,
+          0.12,
+        ),
+      );
+    }
+    function start() {
+      if (document.hidden || finished) return;
+      if (!context) {
+        context = new AudioContext();
+        gains = tracks.map((track) => {
+          const gain = context!.createGain();
+          gain.gain.value = 0;
+          context!
+            .createMediaElementSource(track)
+            .connect(gain)
+            .connect(context!.destination);
+          return gain;
+        });
+      }
+      mix();
+      if (finished) return;
+      if (context.state === "suspended") void context.resume().catch(() => {});
+      tracks.forEach((t) => {
+        if (t.paused) void t.play().catch(() => {});
+      });
+    }
+    restart.current = () => {
+      finished = false;
       tracks.forEach((t) => {
         t.currentTime = 0;
       });
-    if (playing && !restart) {
-      tracks.forEach((t) => t.pause());
-      setPlaying(false);
-      return;
+      start();
+    };
+    function visibility() {
+      if (document.hidden) tracks.forEach((t) => t.pause());
+      else start();
     }
-    setError(false);
-    try {
-      if (!mix.current) {
-        const ctx = new AudioContext();
-        const gains = tracks.map((t) => {
-          const gain = ctx.createGain();
-          gain.gain.value = 0;
-          ctx
-            .createMediaElementSource(t)
-            .connect(gain)
-            .connect(ctx.destination);
-          return gain;
-        });
-        mix.current = { ctx, gains };
-      }
-      const resumed = mix.current.ctx.resume();
-      balance();
-      await Promise.all([resumed, ...tracks.map((t) => t.play())]);
-      setPlaying(true);
-    } catch {
+    const controller = new AbortController();
+    const { signal } = controller;
+    // Autoplay can be denied on a fresh visit. Retry within normal user activation.
+    for (const event of ["click", "keydown", "touchend", "pointerdown"])
+      window.addEventListener(event, start, { signal, capture: true });
+    window.addEventListener("scroll", mix, { signal });
+    window.addEventListener("resize", mix, { signal });
+    document.addEventListener("visibilitychange", visibility, { signal });
+    clip?.addEventListener("playing", mix, { signal });
+    clip?.addEventListener("pause", mix, { signal });
+    const initial = requestAnimationFrame(start);
+    return () => {
+      cancelAnimationFrame(initial);
+      controller.abort();
       tracks.forEach((t) => t.pause());
-      setError(true);
+      void context?.close();
+    };
+  }, [alert]);
+  useEffect(() => {
+    const clip = alert.current;
+    if (!clip || !active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    function speak() {
+      if (!document.hidden && !clip!.ended && clip!.paused)
+        void clip!.play().catch(() => {});
     }
-  }
+    for (const event of ["click", "keydown", "touchend", "pointerdown"])
+      window.addEventListener(event, speak, { signal, capture: true });
+    document.addEventListener(
+      "visibilitychange",
+      () => (document.hidden ? clip.pause() : speak()),
+      { signal },
+    );
+    speak();
+    return () => {
+      controller.abort();
+      clip.pause();
+      clip.currentTime = 0;
+    };
+  }, [alert, active]);
   return (
-    <button
-      ref={button}
-      aria-label="Sound"
-      aria-pressed={playing}
-      onClick={() => void toggle()}
-      className="sound flex items-center gap-3 min-h-11"
-    >
+    <div ref={rack} className="sound" hidden aria-hidden="true">
       {[0, 1, 2, 3].map((i) => (
         <audio key={i} preload="none" loop src={"/score-" + i + ".mp3"} />
       ))}
-      <span className="wave" aria-hidden>
-        {[6, 13, 20, 10, 16, 7].map((h, i) => (
-          <i key={i} style={{ height: h, animationDelay: i * 0.16 + "s" }} />
-        ))}
-      </span>
-      <span className={error ? "" : "hidden sm:inline"}>
-        {error ? "Retry audio" : playing ? "Sound on" : "Sound off"}
-      </span>
-    </button>
+    </div>
   );
 }

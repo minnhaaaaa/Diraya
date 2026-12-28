@@ -500,7 +500,7 @@ test("configured Microsoft 365 host and workers with isolated database and contr
       sent = 0;
     const web = application(
       db,
-      { personal: async () => result },
+      { ...api, personal: async () => result },
       {
         host: {
           ...callbacks,
@@ -544,6 +544,121 @@ test("configured Microsoft 365 host and workers with isolated database and contr
     await web.stop();
   });
 
+  await t.test("only the same live administrator can submit a source page action", async () => {
+    let allowed = true;
+    let consulted = 0;
+    let changes = 0;
+    const host: ProductionHost<string> = {
+      ...callbacks,
+      admin: {
+        ...callbacks.admin!,
+        verify: async (actor) => ({
+          tenant: actor === "outside" ? "another" : tenant,
+          actor,
+          current: async () => allowed,
+        }),
+        authorize: async ({ actor }) => actor === "admin" || actor === "second",
+        reconcile: async () => {
+          changes++;
+        },
+        connectors: {
+          ...callbacks.admin!.connectors,
+          teams: {
+            inspect: async () => {
+              consulted++;
+              return { state: "granted", options: [{ id: "team", label: "Permitted channel" }] };
+            },
+          },
+          outlook: {
+            inspect: async () => ({ state: "pending_consent" }),
+            begin: async () => "/consent/mail",
+          },
+        },
+      },
+    };
+    const web = application(
+      db,
+      await start(profile, host),
+      {
+        host,
+        receive: async () => null,
+        deliverOnce: async () => null,
+        adminSession: async (headers) => {
+          const session = headers.get("x-test-session");
+          return session ? { session, language: "ar" } : null;
+        },
+      },
+      async () => {},
+    );
+    assert.throws(
+      () =>
+        application(
+          db,
+          api,
+          {
+            host: { ...host, admin: undefined },
+            receive: async () => null,
+            deliverOnce: async () => null,
+            adminSession: async () => null,
+          },
+          async () => {},
+        ),
+      /administration bindings/,
+    );
+    const page = web.api.sources;
+    const headers = (actor: string) => new Headers({ "x-test-session": actor });
+    const admin = headers("admin");
+    for (const missing of [new Headers(), headers("reader"), headers("outside")])
+      assert.equal(await page(missing), null);
+    assert.equal(consulted, 0);
+    const opened = await page(admin);
+    assert.ok(opened && opened.language === "ar" && opened.result.kind === "list");
+    assert.equal(opened.result.rows.length, 6);
+    assert.deepEqual(opened.result.rows.find((r) => r.source === "sharepoint")?.options, [
+      { id: drive, label: "Approved" },
+    ]);
+    const binding = opened.admin;
+    const save = {
+      action: "save" as const,
+      source: "teams" as const,
+      revision: "initial",
+      resources: ["team"],
+    };
+    const change = { admin: binding, command: save };
+    assert.equal(await page(headers("second"), change), null);
+    assert.equal(await page(admin, { ...change, admin: { ...binding, tenant: "another" } }), null);
+    allowed = false;
+    assert.equal(await page(admin, change), null);
+    allowed = true;
+    for (const extra of [{ actor: "admin" }, { tenant }, { resources: ["unapproved"] }])
+      assert.equal(await page(admin, { ...change, command: { ...save, ...extra } }), null);
+    assert.equal(changes, 0);
+    const connect = await page(admin, { admin: binding, command: { action: "connect", source: "outlook" } });
+    assert.deepEqual(connect?.result, { kind: "authorize", path: "/consent/mail" });
+    const saved = await page(admin, change);
+    assert.ok(saved?.result.kind === "list");
+    assert.equal(await page(admin, change), null);
+    const row = saved.result.rows.find((r) => r.source === "teams");
+    assert.ok(row?.active);
+    const review = await page(admin, {
+      admin: binding,
+      command: { action: "disconnect", source: "teams", revision: row.revision },
+    });
+    assert.ok(review?.result.kind === "review");
+    const confirm = {
+      admin: binding,
+      command: { action: "confirm" as const, source: "teams" as const, token: review.result.token },
+    };
+    assert.equal(await page(headers("second"), confirm), null);
+    assert.equal(changes, 1);
+    const done = await page(admin, confirm);
+    assert.ok(done?.result.kind === "list" && !done.result.rows.find((r) => r.source === "teams")?.active);
+    assert.equal(changes, 2);
+    assert.equal(await page(admin, confirm), null);
+    await web.stop();
+    assert.equal(await page(admin), null);
+  });
+
   await t.test("shutdown drains in-flight requests, refuses new work and closes only once", async () => {
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
@@ -566,6 +681,7 @@ test("configured Microsoft 365 host and workers with isolated database and contr
       },
     );
     const request = new Request("https://example.invalid");
+    assert.equal(await web.api.sources(new Headers()), null);
     const active = web.api.personal(request);
     const stopping = web.stop();
     assert.equal(web.stop(), stopping);

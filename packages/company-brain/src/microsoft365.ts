@@ -568,13 +568,19 @@ export function microsoft365<Session, AdminSession = Session>(
     );
   }
 
-  async function sources(session: AdminSession, command: SourceCommand) {
+  async function sourceRequest(
+    session: AdminSession,
+    command: SourceCommand,
+    expected?: SourceSettings["admin"],
+  ) {
     const admin = options.admin;
     requireAccess(admin);
     const verified = await admin.verify(session);
     requireAccess(
       verified && verified.tenant === tenant && valid(verified.actor) && (await verified.current()) === true,
     );
+    // A different administrator must reopen the page, even in the same organisation.
+    if (expected) requireAccess(expected.tenant === tenant && expected.actor === verified.actor);
     const connectors = { ...admin.connectors };
     const share = connectors.sharepoint;
     if (share)
@@ -587,14 +593,20 @@ export function microsoft365<Session, AdminSession = Session>(
             : grant;
         },
       };
-    return sourceManagement({
+    const identity = { tenant, actor: verified.actor };
+    const result = await sourceManagement({
       db,
       models,
-      admin: { tenant, actor: verified.actor },
+      admin: identity,
       connectors,
       reconcile: admin.reconcile,
       authorize: async (who) => (await verified.current()) === true && (await admin.authorize(who)) === true,
     }).run(command);
+    return { admin: identity, result };
+  }
+
+  async function sources(session: AdminSession, command: SourceCommand) {
+    return (await sourceRequest(session, command)).result;
   }
 
   async function runLibraries(
@@ -638,5 +650,5 @@ export function microsoft365<Session, AdminSession = Session>(
     }
     if (failed.signal.aborted) throw new Error("SharePoint worker stopped");
   }
-  return { personal, collaboration, sources, watches, runLibraries, runAssignments };
+  return { personal, collaboration, sources, sourceRequest, watches, runLibraries, runAssignments };
 }

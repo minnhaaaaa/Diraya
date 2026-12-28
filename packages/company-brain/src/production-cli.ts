@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { DatabaseError } from "pg";
 import { postgres } from "./db.ts";
+import { openRuntime } from "./runtime.ts";
 import { checkPdfTools } from "./pdf.ts";
 import { checkStorage, databasePool, openProductionDatabase } from "./production-db.ts";
 import { productionProfile, readProductionProfile } from "./production.ts";
@@ -54,7 +55,14 @@ try {
   } else if (process.argv[2] === "check") {
     await check();
     console.log("Organisation settings, PostgreSQL, pgvector, Poppler and Arabic/English OCR checks passed");
-  } else throw new Error("Use pnpm db:migrate or pnpm production:check");
+  } else if (process.argv[2] === "check-host") {
+    // Validate both entry points, including the Teams schema. No listeners or sync jobs.
+    for (const role of ["application", "worker"] as const) {
+      const runtime = await openRuntime(role);
+      await runtime.close();
+      console.log("Diraya " + role + " host check passed");
+    }
+  } else throw new Error("Use pnpm db:migrate, pnpm production:check or pnpm production:check-host");
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Production setup failed");
   process.exitCode = 1;

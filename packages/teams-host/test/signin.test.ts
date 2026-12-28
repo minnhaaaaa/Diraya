@@ -142,6 +142,7 @@ async function world() {
       appId,
       tenant,
       drives: [drive],
+      limits: profile.limits,
       db,
       keys,
       accounts: entra({ appId, tenant, secret: async () => "simulated", keys }, microsoft),

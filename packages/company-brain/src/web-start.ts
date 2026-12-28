@@ -5,7 +5,7 @@ export async function startApplication() {
   const runtime = await openRuntime("application");
   try {
     const web = application(runtime.db, runtime.service, runtime.deployment, runtime.close);
-    // Next's route bundles share the two HTTP operations, never the host or its credentials.
+    // Next's route bundles share request handlers, never the host or its credentials.
     Object.defineProperty(globalThis, "dirayaApplication", { value: web.api });
     return web;
   } catch {

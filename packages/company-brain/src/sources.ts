@@ -1,20 +1,18 @@
 import { embeddingSpace, sourceLock, type Database, type SQL } from "./db.ts";
 import type { Models } from "./types.ts";
+import {
+  sourceNames,
+  type SourceAdmin as Admin,
+  type SourceGrant as Grant,
+  type SourceImpact as Impact,
+  type SourceProgress as Progress,
+  type SourceName,
+  type SourceCommand,
+  type SourceResult,
+  type SourceRow,
+} from "./source-contract.ts";
 
-export const sourceNames = Object.freeze([
-  "sharepoint",
-  "outlook",
-  "teams",
-  "gmail",
-  "slack",
-  "entra",
-] as const);
-export type SourceName = (typeof sourceNames)[number];
-type Admin = Readonly<{ tenant: string; actor: string }>;
-type Option = { id: string; label: string };
-type Grant =
-  | { state: "granted"; options: readonly Option[] }
-  | { state: "disconnected" | "pending_consent" | "restricted" | "unavailable" };
+export { sourceNames, type SourceCommand, type SourceName, type SourceResult, type SourceRow };
 
 // The host resolves the live tenant grant. Options are complete permitted units,
 // such as a document library, never free-form OAuth scopes or access tokens.
@@ -32,40 +30,17 @@ type Settings = {
   reconcile: (event: { tenant: string; source: SourceName; revision: string }) => Promise<void>;
 };
 type Selection = { revision: string; resources: string[] };
-type Progress = {
-  files: number;
-  pending: number;
-  issues: number;
-  scanned: boolean;
-  scanFailed: boolean;
-  oldestScanAt: number | null;
-};
-export type SourceRow = {
-  source: SourceName;
-  revision: string;
-  status: Exclude<Grant["state"], "granted"> | "ready" | "syncing" | "attention";
-  active: boolean;
-  action: "connect" | "configure" | null;
-  selected: string[];
-  options: Option[];
-  progress?: Progress;
-};
-export type SourceCommand =
-  | { action: "list" }
-  | ({ source: SourceName } & (
-      | { action: "connect" }
-      | { action: "save"; revision: string; resources: string[] }
-      | { action: "disconnect"; revision: string }
-      | { action: "confirm"; token: string }
-    ));
-type Impact = { files: number; assignments: number };
-export type SourceResult =
-  | { kind: "list"; rows: SourceRow[]; notifyFailed?: boolean }
-  | { kind: "authorize"; path: string }
-  | ({ kind: "review"; source: SourceName; token: string; removed: number; disconnect: boolean } & Impact);
 type Review = Selection & Impact & { removed: string[] };
 const changed = "Source selection changed. Refresh and review again.";
 const invalid = "Invalid source request";
+
+const commandFields = {
+  list: ["action"],
+  connect: ["action", "source"],
+  save: ["action", "source", "revision", "resources"],
+  disconnect: ["action", "source", "revision"],
+  confirm: ["action", "source", "token"],
+} satisfies Record<SourceCommand["action"], string[]>;
 
 function valid(source: string): asserts source is SourceName {
   if (!sourceNames.some((name) => name === source)) throw new Error(invalid);
@@ -255,9 +230,13 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
 
   async function run(command: SourceCommand): Promise<SourceResult> {
     const input = structuredClone(command);
-    if (input?.action === "list") return list();
+    if (!input || typeof input.action !== "string" || !Object.hasOwn(commandFields, input.action))
+      throw new Error(invalid);
+    const fields = commandFields[input.action];
+    if (Object.keys(input).length !== fields.length || !fields.every((key) => Object.hasOwn(input, key)))
+      throw new Error(invalid);
+    if (input.action === "list") return list();
     await guard();
-    if (!input) throw new Error(invalid);
     const { source, action } = input;
     valid(source);
     if (action === "connect") {
@@ -276,6 +255,7 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
     const expected = input.action === "confirm" ? previous!.revision : input.revision;
     const chosen = input.action === "save" ? input.resources : (previous?.resources ?? []);
     if (
+      !nonempty(expected) ||
       !Array.isArray(chosen) ||
       (action === "save" && !chosen.length) ||
       new Set(chosen).size !== chosen.length ||
@@ -317,6 +297,7 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
               assignments=excluded.assignments,expires_at=excluded.expires_at RETURNING token`,
             [tenant, actor, source, expected, resources, removed, affected.files, affected.assignments],
           );
+          await guard();
           return {
             kind: "review" as const,
             source,
@@ -377,6 +358,8 @@ export function sourceManagement({ db, admin, authorize, connectors, models, rec
         [tenant, source, actor, resources],
       );
       await tx.query("DELETE FROM brain_source_reviews WHERE tenant=$1 AND source=$2", [tenant, source]);
+      // Access can expire while waiting for the tenant lock. Roll the change back before notifying workers.
+      await guard();
       return { kind: "saved" as const, revision: rows[0]!.revision };
     });
     if (result?.kind === "review") {

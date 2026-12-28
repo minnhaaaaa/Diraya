@@ -517,8 +517,8 @@ details p {
 }
 @media (prefers-reduced-motion: reduce) {
   *:not(.motion-enabled *),
-  *::before,
-  *::after {
+  *:not(.motion-enabled *)::before,
+  *:not(.motion-enabled *)::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
@@ -717,12 +717,10 @@ header {
     clip-path: inset(0 50%);
   }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .opening ~ main .reveal,
-  .opening ~ main .controls,
-  .opening ~ header {
-    animation: arrive 0.65s 3.5s both;
-  }
+.opening ~ main .reveal,
+.opening ~ main .controls,
+.opening ~ header {
+  animation: arrive 0.65s 3.5s both;
 }
 @keyframes arrive {
   from {
@@ -744,4 +742,17 @@ header {
 .intro-paused main *,
 .intro-paused header {
   animation-play-state: paused !important;
+}
+
+.motion-reduced *,
+.motion-reduced *::before,
+.motion-reduced *::after {
+  animation: none !important;
+  transition: none !important;
+}
+html:has(.motion-reduced) {
+  scroll-behavior: auto;
+}
+html:has(.motion-enabled) {
+  scroll-behavior: smooth !important;
 }

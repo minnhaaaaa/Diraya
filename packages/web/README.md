@@ -388,7 +388,7 @@ On the rebuilt preview, the transition and autoplay retests both passed. Verifie
 
 ### 2026-12-28 · ADNOC tender and multiplayer
 
-Preview checks 01, 04, 05 and 09. The [tender sequence](app/tender.tsx)
+Preview checks 01, 04, 05 and 09. The original tender sequence
 and [pitch](walkthrough/pitch.md) illustrate a shared assignment. The
 fictional example makes no claim about ADNOC policy or a customer
 deployment. No live invitations, connected services or model requests.
@@ -419,3 +419,124 @@ passed. Visually checked the 30-day and 21-day comparison at 320 and
 1280 CSS pixels. Verified the five focused Chromium checks for keyboard
 navigation, transition separation, multiplayer revisions, estimate and demo.
 End-to-end autoplay also passed, for six of six focused Chromium tests.
+
+### 2026-12-28 · The 7:30 pm call
+
+Preview coverage for [checks 01, 04, 05, 07 and 09](../../plan.md#release-evidence)
+and [urgent email calls](../../architecture.md#urgent-email-calls). No live
+release check was closed. The [call](app/incoming-call.tsx) uses a generated
+ringtone and recorded synthetic voice. Browser autoplay policy may require
+“Hear the call”. No phone service, mailbox or live Teams connection was used.
+
+The [briefing](app/recovery.tsx) and [prototype transcripts](walkthrough/story.json)
+describe a fictional Etisalat account. The AED 2 million contract and both
+preparation times are hypothetical. The 195-minute difference is arithmetic
+on assumptions, with no measured baseline, customer outcome or user trial.
+
+Production build and type checks passed. The first Chromium run of
+[landing.spec.ts](landing.spec.ts) passed 14 of 15 cases, including the full
+timed tour. The transcript assertion expected “repair report” where Ahmed
+says “service report”. Corrected that assertion and reran the walkthrough
+successfully alongside two new call tests. These verified the ring, timed
+sentences, replay, scroll cancellation, simulated autoplay denial and mute.
+Checked the briefing at widths of 320, 390, 768 and 1280 CSS pixels.
+Physical devices and other browser engines remain untested.
+
+After fixing reverse navigation and resetting call state on replay, all six
+focused Chromium checks passed against the rebuilt preview.
+
+### 2026-12-28 · Scroll motion restoration
+
+Restored the floating gallery around the call and extended the reversible
+type transitions to the shared briefing. Preview coverage for checks 01,
+04 and 07 only. This change does not exercise live connections.
+
+Type checking and the production build passed. All 18 Chromium checks in
+[landing.spec.ts](landing.spec.ts) passed, including the complete timed
+tour, forward and reverse transitions, and call controls. Inspected the
+gallery at widths of 320, 390, 768 and 1366 CSS pixels. The Firefox driver
+rejected direct evaluation even on a blank page. A separate Firefox check
+using an initialization script confirmed the opening and seven scroll
+positions covering the title, gallery, RISK, SHARE and return to the title.
+Firefox blocked unprompted audio as expected. No physical-device tests.
+
+### 2026-12-28 · Shorter shared briefing and automatic audio
+
+The current preview uses one word transition after the call. The waves morph
+continuously, then three colleagues update a single shared plan. The meeting
+change and illustrative time comparison replace the five-page sequence.
+Preview scope remains checks 01, 04 and 07. No live connections or outcomes
+were tested.
+
+The score starts with the opening, lowers for the recorded call and stops
+when the story reaches monthly savings (FAQ on Draft 2). Replay story starts
+a new run. If a browser blocks audio, the page retries on ordinary interaction
+while the transcript remains visible. The old listen and sound buttons are gone.
+
+Build and type checks passed. Checked all three briefing views at 320, 390,
+768 and 1280 CSS pixels. In Chromium the first suite passed 14 of 18 tests.
+Retests set a known autoplay policy, waited for hydration before interacting,
+sampled the fan position before moving the pointer and matched the exact
+play button name so it would not match Replay story. Separate playback
+checks covered a simulated refusal and recovery, and all four music tracks
+remaining paused after the savings boundary, including after another keypress.
+All four initially failing cases passed on targeted reruns. The uninterrupted tour also passed with autoplay enabled.
+
+### 2026-12-28 · Restore opening chapter transitions
+
+The main gallery again uses RISK, FIND and TRACE before the shared plan.
+The voice recording plays with its transcript and no phone graphic or waveform.
+Preview coverage for release checks 01, 04 and 07 only. No live service tested.
+
+Type checking, production build and seven focused Chromium tests passed.
+Checked the transcript layout at 320, 390, 768 and 1366 CSS pixels.
+Firefox confirmed the opening, all three words and the reverse path back
+to the title at nine sampled positions. Firefox blocked unprompted audio.
+
+### 2026-12-28 · Embedded preview motion
+
+Reproduced a skipped opening and missing transitions in the existing preview.
+The browser reported reduced motion. Rounding scroll progress skipped every
+halfway word. Local loopback gallery previews now start in full motion, with
+a saved Reduce motion option in the menu. Hosted pages follow system settings
+by default. The dated timeline was replaced with a fictional billing example.
+
+Build and type checks passed. Nine targeted Chromium cases passed including
+a new test for the embedded browser setting and the saved motion preference.
+Observed the automatic title reveal, call, RISK, FIND, TRACE and client bill
+in the original in-app tab. Preview checks 01, 04 and 07 only. No real bill,
+email, call or live company source was accessed.
+After the scroll restoration fix, all four targeted retests passed including automatic playback and wheel takeover.
+
+### Mobile call and shared briefing preview
+
+Release checks 01, 04 and 07, local preview only. Type checking and production build passed.
+Chromium passed 19 of 20 [landing cases](landing.spec.ts) initially. The remaining
+test checked a transparent child for the blue background. Corrected the assertion
+to check the parent that paints it. All seven focused retests passed, including
+delayed JavaScript, automatic intro and call audio, scroll transitions, the shared
+credit update, hourglass and savings. Inspected layouts at 320, 680, 768 and 1440 px.
+The call is a recorded example of a planned opt-in feature. No live account or
+phone was accessed. The contract value and time comparisons in the
+[walkthrough](walkthrough/pitch.md) are illustrative, with no measured baseline.
+
+Call preview audio check for the [single ring](public/diraya-alert.mp3) — the served file matched the replacement. FFmpeg detected one ring from 0.19 to 1.76 seconds and speech at 2.31 seconds. Both Chromium call tests passed (automatic playback and blocked playback retry). No live call was placed.
+
+### Contract first and savings soundtrack
+
+Local preview checks 01, 04 and 07. Build and type checks passed.
+10 of 12 focused [Chromium tests](landing.spec.ts) passed initially. A walkthrough
+timed out and the story test expected art before the automatic intro ended.
+Allowed time for the intro and reran both with the score test, 3/3 passed.
+The final dial motion, score and wheel checks passed 3/3. Verified reduced
+music during the call, the highest loop at both estimates, and paused tracks
+at Video Guides. Checked layouts at 320, 680, 768 and 1440 px. No live calls
+or measured savings.
+
+### Savings orb preview
+
+Checks 01, 04 and 07, local visuals only. Build and type check passed.
+Four [Chromium cases](landing.spec.ts) passed for the shared update, moving
+orb on a flat background, score and hourglass. Increased grain contrast after
+reviewing screenshots. Both orb and shared update retests passed. Inspected
+the final result at 320, 680, 768 and 1440 px. Estimates are unchanged.

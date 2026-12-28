@@ -1,3 +1,16 @@
+body:has(.ds-page)::after {
+  display: none;
+}
+.ds-page {
+  min-height: 100dvh;
+  padding: clamp(16px, 4vw, 56px) 16px;
+  background: #eff4f4;
+}
+.diraya-sources :is(h1, h2) {
+  font-family: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+}
 .diraya-sources {
   --paper: #fff;
   --ink: #142d37;
@@ -15,6 +28,7 @@
   --radius: 12px;
   color: var(--ink);
   background: var(--paper);
+  border: 1px solid var(--rule);
   width: 100%;
   max-width: 1056px;
   margin: auto;
@@ -230,6 +244,7 @@
   width: 17px;
 }
 .diraya-sources dialog {
+  margin: auto;
   border: 1px solid var(--rule);
   border-radius: 18px;
   color: var(--ink);
@@ -354,7 +369,12 @@
   }
 }
 @media (max-width: 560px) {
+  .ds-page {
+    padding: 0;
+  }
   .diraya-sources {
+    border: none;
+    border-radius: 0;
     padding: 20px 14px;
   }
   .diraya-sources li {
@@ -406,6 +426,9 @@
   }
 }
 @media (prefers-color-scheme: dark) {
+  .ds-page {
+    background: #0c191f;
+  }
   .diraya-sources {
     color-scheme: dark;
     --paper: #13232c;

@@ -1,23 +1,19 @@
-# One tender. Three teams. One agent.
+# The 7:30 pm call
 
-## Spoken pitch
+After the opening, let the phone ring and Diraya speak.
 
-Imagine you’re bidding to maintain five ADNOC facilities. The tender is 150 pages long and your proposal is due tomorrow. You worked on something similar last month. Which version did you actually send?
+> The client just emailed. They're considering cancelling their contract. I've updated your briefing with their concerns and our previous commitments.
 
-Ask Diraya, your team’s AI agent, right in your work chat. Its Company Brain connects the records you’re allowed to see. The team thread points to a draft. The submission email takes you to the final Ruwais bid.
+Imagine you manage an Etisalat account worth AED 2 million a year. What went wrong?
 
-Diraya checks that bid against the new tender. Last month, you had 30 days to start work. Page 38 of this tender gives you 21. Copying the old plan would put you nine days behind.
+Ask Diraya in your usual work chat. Its Company Brain connects six months of records you have permission to see. A service ticket shows outages three months ago. An email shows Billing promised a credit the next month. The client followed up twice. Did the credit ever reach their bill?
 
-Diraya reuses relevant safety procedures and equipment lists to help draft answers to 31 of the 47 requirements. That leaves eight questions for Engineering, five for Finance and three for Legal.
+Invite the three people who can finish the briefing. Everyone works with the same agent in the same chat. Ahmed shares the service report confirming the fix. Sara confirms the credit was approved but is still missing. Omar says the client wants a written plan before tomorrow’s meeting.
 
-You invite Ahmed, Sara and Omar into the same chat. Ahmed confirms that 24 engineers can start within 21 days. Sara asks Diraya to apply the staff rates. Omar checks the terms. All three are working with one agent on the same proposal.
-
-Then Ahmed writes, “Two of our engineers are booked elsewhere. We’ll need two contractors.”
-
-Watch the proposal change. Diraya revises Ahmed’s plan to 22 employees and two contractors. It asks Sara to check contractor rates and points Omar to the clause requiring written approval. Both checks stay open. Nobody has to forward an email or explain what changed.
-
-What if the same proposal took 8 hours and 45 minutes of staff time instead of 33? That would give the team roughly 24 hours back on one tender, including the same three hours of human review.
+Sara checks the revised bill. The credit is there. Diraya updates the shared draft so Omar can review the latest facts before tomorrow’s meeting. Nothing has gone to the client.
 
 ## Presenter notes
 
-The tender, earlier bid, staffing, clauses and timing are fictional. No ADNOC relationship or verified time savings are implied. Use “How did we estimate this?” to show the task breakdown. The monthly document search illustration overlaps with the per-tender estimate. The prototype uses no real invitations or external actions.
+This is a fictional account. The call is a recording of a proposed opt-in feature. The chat clips demonstrate the design without accessing a mailbox, inviting colleagues or contacting a client.
+
+Four hours of manual work compared with 45 minutes would free up 3 hours and 15 minutes of staff time. The assumed minutes for history, team updates, drafting and review are 90, 60, 60 and 30 manually versus 5, 15, 10 and 15 with Diraya. Do not present this as a measured result, add it to the monthly example or imply that the contract was saved.

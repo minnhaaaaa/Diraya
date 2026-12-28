@@ -1,13 +1,13 @@
-// One set of grains moves between the time, evidence and voice scenes.
+// The hourglass assembles as the savings figure enters.
 export function animateGrains(root: HTMLElement) {
   const canvas = root.querySelector("canvas")!;
   const context = canvas.getContext("2d");
   if (!context) return;
   const ctx = context;
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
-  const handoff = root.querySelector<HTMLElement>("#handoff")!;
-  const calls = root.querySelector<HTMLElement>("#calls")!;
-  const cards = Array.from(root.querySelectorAll("article"));
+  const isStill = () =>
+    !!root.closest(".motion-reduced") ||
+    (reduce.matches && !root.closest(".motion-enabled"));
   const films = Array.from(root.querySelectorAll("figure"));
   const ink = getComputedStyle(root);
   const blue = ink.getPropertyValue("--blue"),
@@ -28,14 +28,6 @@ export function animateGrains(root: HTMLElement) {
     const stream = i % 12 === 0;
     const x = stream ? (v - 0.5) * 0.022 : radius * cos(a);
     const z = stream ? 0 : radius * sin(a);
-    // Layered sheets, with denser edges and horizontal rows of printed type.
-    const sheet = i % 4,
-      edge = i % 5;
-    const px = edge === 0 ? Math.round(u) : u;
-    const py = edge === 1 ? Math.round(v) : Math.round(v * 32) / 32;
-    const sx = (px - 0.5) * 0.82,
-      sy = (py - 0.5) * 0.59;
-    const t = u * 2 - 1;
     return {
       x,
       y,
@@ -43,10 +35,7 @@ export function animateGrains(root: HTMLElement) {
       a,
       v,
       stream,
-      sx,
-      sy,
-      sheet,
-      t,
+
       noise: random() - 0.5,
       size: 0.0012 + random() ** 3 * 0.0029,
     };
@@ -57,8 +46,6 @@ export function animateGrains(root: HTMLElement) {
   let w = 0,
     h = 0,
     scale = 1,
-    progress = 0,
-    turnOffset = 0,
     entry = 0;
   function layout() {
     const rect = canvas.getBoundingClientRect();
@@ -75,32 +62,10 @@ export function animateGrains(root: HTMLElement) {
     scale = Math.min(w * 0.86, h * 0.82);
     ctx.setTransform(dpr, 0, 0, dpr, (w * dpr) / 2, (h * dpr) / 2);
     const vh = innerHeight;
-    const top = handoff.getBoundingClientRect().top;
-    const callTop = calls.getBoundingClientRect().top;
-    entry = reduce.matches
-      ? 1
-      : ease((vh - root.getBoundingClientRect().top) / vh);
-    progress =
-      ease((0.92 - top / vh) / 0.7) + ease((0.92 - callTop / vh) / 0.72);
-    const positions = cards.map((c) => c.getBoundingClientRect().top);
-    turnOffset = reduce.matches ? 0 : clamp(-top / (vh * 1.8)) * Math.PI;
+    entry = isStill() ? 1 : ease((vh - root.getBoundingClientRect().top) / vh);
     const filmTop = films[0].parentElement!.getBoundingClientRect().top;
-    cards.forEach((card, i) => {
-      const depth = reduce.matches
-        ? 0
-        : positions
-            .slice(i + 1)
-            .reduce(
-              (s, y) => s + ease(1 - (y - positions[i]) / (vh * 0.62)),
-              0,
-            );
-      card.style.transform = "scale(" + (1 - 0.047 * depth) + ")";
-      card.style.filter = "brightness(" + (1 - 0.21 * depth) + ")";
-    });
     films.forEach((film, i) => {
-      const distance = reduce.matches
-        ? 0
-        : 1 - ease((1.1 - filmTop / vh) / 0.8);
+      const distance = isStill() ? 0 : 1 - ease((1.1 - filmTop / vh) / 0.8);
       film.style.transform =
         "translateX(" +
         (i ? 1 : -1) * distance * 40 +
@@ -115,20 +80,13 @@ export function animateGrains(root: HTMLElement) {
       layout();
       dirty = false;
     }
-    const still = reduce.matches;
+    const still = isStill();
     if (!still && canvas.getBoundingClientRect().bottom > 0)
       frame = requestAnimationFrame(draw);
     if (frame && now - last < 30) return;
     last = now;
     const time = still ? 0 : now * 0.001;
-    const p = still ? Math.round(progress) : progress;
-    const pages = clamp(p),
-      voice = clamp(p - 1);
-    const spread = sin(PI * (p % 1)) * 0.3 + (1 - entry) * 0.8;
-    const turn =
-      turnOffset + 0.52 + 0.14 * sin(time * 0.55) + 0.4 * (pages - 1);
-    const c = cos(turn),
-      s = sin(turn);
+    const spread = (1 - entry) * 0.8;
     ctx.clearRect(-w / 2, -h / 2, w, h);
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = blue;
@@ -144,22 +102,8 @@ export function animateGrains(root: HTMLElement) {
       const shimmer = 0.01 * sin(time * 1.4 + g.a + y * 6);
       const hx = g.x + shimmer + 0.13 * y;
       const hy = y - g.z * 0.2;
-      const dx = c * g.sx - s * g.sy;
-      const dy =
-        (s * g.sx + c * g.sy) * 0.47 +
-        (g.sheet - 1.5) * (0.145 + 0.02 * sin(time)) +
-        0.006 * g.noise;
-      let x = hx + (dx - hx) * pages;
-      let yy = hy + (dy - hy) * pages;
-      if (voice) {
-        const t = g.t;
-        const envelope = Math.exp(-4 * t * t);
-        const wave =
-          sin(10 * t - time * 1.3 + g.v * 3) *
-          (0.65 + 0.35 * cos(14 * t + time));
-        x += (t * 0.57 - x) * voice;
-        yy += (0.42 * envelope * wave + g.noise * 0.025 - yy) * voice;
-      }
+      const x = hx,
+        yy = hy;
       const size = g.size * Math.max(385, scale);
       ctx.fillRect(
         (x + spread * g.noise) * scale,
@@ -183,6 +127,11 @@ export function animateGrains(root: HTMLElement) {
     }
   });
   observer.observe(root);
+  const mode = new MutationObserver(refresh);
+  if (root.parentElement?.parentElement)
+    mode.observe(root.parentElement.parentElement, {
+      attributeFilter: ["class"],
+    });
   const resize = new ResizeObserver(refresh);
   resize.observe(root);
   resize.observe(canvas);
@@ -191,6 +140,7 @@ export function animateGrains(root: HTMLElement) {
   return () => {
     cancelAnimationFrame(frame);
     observer.disconnect();
+    mode.disconnect();
     resize.disconnect();
     window.removeEventListener("scroll", refresh);
     reduce.removeEventListener("change", refresh);
