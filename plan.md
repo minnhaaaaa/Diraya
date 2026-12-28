@@ -48,6 +48,8 @@ Persist the organisation, assignment, work steps, evidence, decisions, approvals
 
 Start automatic discovery when an approved source connects. Keep authorised live search available during initial indexing where the provider supports it.
 
+The first [Microsoft 365 integration](packages/company-brain/README.md#microsoft-365-server-integration) now routes verified activities, private approvals, group interactions, admin source commands and worker jobs. A private question can trigger a scoped PDF lookup during the first scan. Run the [two-account test](TEAM.md#microsoft-365-server-integration) after connecting hosted identity, the organisation’s provider and real Microsoft grants.
+
 **Implementation status.** The [source panel and server controls](packages/company-brain/README.md#source-management) support independent selections, SharePoint scan status and confirmed scope reductions. [Private assignment recovery](TEAM.md#private-assignment-recovery) and [natural language intake](TEAM.md#natural-language-assignment-intake) passed offline with controlled responses. Check the interpretation of new requests in English, Arabic and both languages with the organisation’s approved model in Teams. Mount the controls in the authenticated host, connect the real consent service and verify worker startup and withdrawal in the [joint walkthrough](TEAM.md#source-management).
 
 **Source checks.** Test Gmail alone, Outlook alone, both and neither as mail sources. Verify a non-admin cannot change the configuration, changes persist only for the selected company, and a user declining Gmail consent can continue with permitted sources. Disconnect Gmail mid-assignment and confirm no further use of its mail or cached results.

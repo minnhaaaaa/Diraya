@@ -46,6 +46,24 @@ CREATE TABLE IF NOT EXISTS brain_chunks (
 );
 CREATE INDEX IF NOT EXISTS brain_keywords ON brain_chunks USING gin(keywords);
 
+-- Resolve run dependencies while the cited PDF versions still exist. Keep
+-- message keys out of the join and scope every revision to its organisation.
+CREATE OR REPLACE FUNCTION brain_run_drives(org text, steps jsonb) RETURNS text[]
+LANGUAGE sql STABLE STRICT AS $$
+  SELECT ARRAY(
+    SELECT DISTINCT s.drive
+    FROM jsonb_array_elements_text(
+      jsonb_path_query_array(steps, '$[*].proof.evidence[*]') ||
+      jsonb_path_query_array(steps, '$[*].proof.origins.*') ||
+      jsonb_path_query_array(steps, '$[*].proof.preferred[*]')
+    ) AS keys(k)
+    JOIN brain_files f ON f.revision = CASE WHEN k ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$'
+      THEN split_part(k, ':', 1)::uuid END
+    JOIN brain_sources s USING(generation)
+    WHERE s.tenant=org ORDER BY s.drive
+  )
+$$;
+
 -- A passage can mention several records. A shared ID is a lookup path only.
 -- The index follows the lifetime of each revision, including existing PDFs.
 -- Fold Arabic and Persian digits, hyphen variants and bidi formatting marks.

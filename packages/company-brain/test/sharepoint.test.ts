@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ExpiredCursor, sharePoint } from "../src/sharepoint.ts";
+import { runWorker } from "../src/worker.ts";
+import { ExpiredCursor, GraphThrottle, sharePoint } from "../src/sharepoint.ts";
 
 const scope = { tenant: "test", drive: "library" };
 const host = "test.sharepoint.com";
@@ -87,4 +88,84 @@ test("a selected PDF for mail uses the employee's own grant and respects the rem
   await assert.rejects(source.download(file, { reader: "member", limit: 6 }), /size limit/);
   assert.equal((await source.download(file, { reader: "member", limit: 7 }))?.length, 7);
   assert.equal(reads, 2);
+});
+
+test("only a missing file or delegated denial is treated as absent", async () => {
+  let status = 403;
+  const source = sharePoint(scope, host, auth, async () => new Response(null, { status }));
+  assert.equal(await source.inspect(file, "reader"), null);
+  await assert.rejects(source.download(file), /403/);
+  await assert.rejects(source.isCurrent(file), /403/);
+  status = 404;
+  assert.equal(await source.download(file), null);
+});
+
+test("a throttled worker honors Retry-After and stops during the wait", async () => {
+  let requests = 0;
+  const source = sharePoint(scope, host, auth, async () => {
+    requests++;
+    return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+  });
+  await assert.rejects(source.changes(null), (e) => e instanceof GraphThrottle && e.delay === 60000);
+  assert.ok(new GraphThrottle(new Date(Date.now() + 60000).toUTCString()).delay > 55000);
+  assert.equal(new GraphThrottle("invalid").delay, 0);
+  const events: string[] = [];
+  requests = 0;
+  await runWorker(
+    {
+      async syncPage() {
+        await source.changes(null);
+        return { more: false, reset: false };
+      },
+      async indexNext() {
+        return assert.fail("must not index while throttled");
+      },
+    },
+    AbortSignal.timeout(1200),
+    1000,
+    (event) => events.push(event),
+  );
+  assert.equal(requests, 1);
+  assert.deepEqual(events, ["sync_error"]);
+});
+
+test("an asynchronous reporter failure reaches the supervisor once", async () => {
+  const events: string[] = [];
+  await assert.rejects(
+    runWorker(
+      {
+        async syncPage() {
+          return { more: false, reset: false };
+        },
+        async indexNext() {
+          return assert.fail("must stop after a reporting failure");
+        },
+      },
+      AbortSignal.timeout(2000),
+      1000,
+      async (event) => {
+        events.push(event);
+        throw new Error("reporter offline");
+      },
+    ),
+    /reporter offline/,
+  );
+  assert.deepEqual(events, ["reconciled"]);
+});
+
+test("shutting down a worker cancels its outstanding request", async () => {
+  const stop = new AbortController();
+  const source = sharePoint(
+    scope,
+    host,
+    auth,
+    async (_, init) => {
+      stop.abort();
+      assert.ok(init?.signal?.aborted);
+      init.signal.throwIfAborted();
+      return assert.fail();
+    },
+    stop.signal,
+  );
+  await assert.rejects(source.changes(null), { name: "AbortError" });
 });

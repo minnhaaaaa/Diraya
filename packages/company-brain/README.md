@@ -24,9 +24,86 @@ Use a dedicated test project with an approved budget. Review the project's billi
 
 Both commands use [the same public implementation facts](test/provider-cases.ts) in two in-memory PDFs, isolated PostgreSQL with pgvector and the selected live API. They never read a customer drive or local PDF. Four questions cover English and Arabic answers from both English and Arabic text. Two questions lack evidence. Inspect the retrieved rank, answer wording, exact source, page and version. The tagged Arabic text tests extraction only. Scanned pages, live access checks, realistic questions and Teams rendering still require [joint acceptance](../../TEAM.md#checkpoints).
 
+## Microsoft 365 server integration
+
+Use [`microsoft365`](src/microsoft365.ts) in the authenticated Node.js host and its workers. Apply [schema.sql](schema.sql) followed by [assignments.sql](assignments.sql) in the same PostgreSQL database. Construct one instance per verified organisation. Keep its callbacks, credentials, session handles and returned routing data on the server.
+
+```ts
+import { microsoft365, postgres } from "./packages/company-brain/src/index.ts";
+
+const service = microsoft365({
+  tenant,
+  brain: {
+    db: postgres(pool),
+    models: organisationModels,
+    authorize: checkOperation,
+    allowText: checkContent,
+    orchestration: currentAssignmentLimits,
+    microsoftMessages: { delegated: currentMessageGrant },
+  },
+  sharePoint: {
+    primary: libraryId,
+    hosts: registeredLibraryHosts,
+    grant: currentLibraryGrant,
+    lookup: approvedSearchPhrase,
+  },
+  teams: {
+    verify: verifyTeamsActivity,
+    opening: purposeAndExpiry,
+    memory: assignmentPolicy,
+    collaboration: sharingAndRosterPolicy,
+    authorizeBackground: checkBackgroundAccess,
+    execution: destinationServices,
+  },
+  admin: adminSessionAndSourceServices,
+});
+```
+
+The names on the right are host dependencies. The complete [offline integration test](test/microsoft365.test.ts) exercises these interfaces. For the first tenant check, provide the following.
+
+- **Identity.** Resolve the tenant before choosing a service. Verify the signed Teams activity, employee, eligibility, personal or group conversation, activity ID, language and optional time zone. Supply `current()` to recheck that exact session. Bind the event and its text or card submission to the same verified activity. Derive purpose and absolute retention expiry in `opening`. Verify admin sessions separately. The card renderer accepts IANA zones and maps `Arabian Standard Time` to `Asia/Dubai`. It labels times in UTC if the supplied zone is unknown.
+- **Policy and models.** Supply the organisation’s [provider](#connect-the-host), intake interpreter, planner, embeddings, answer and objective verifiers. For a research question the current policy must permit intake and search and enable [research objective verification](#objective-completion-verification). Enforce content, cost and operation limits server-side. Configure [message grants](#private-microsoft-365-search), [collaboration](#multiplayer-collaboration) and [destinations](#assignment-execution) only for approved operations.
+- **Library grants.** Map each registered drive ID to its SharePoint hostname. The broker must verify the tenant, drive, token subject and permitted scope each time. Return `{ tenant, drive, actor, token }` or `null`. A null actor requests an independently approved service grant for full-library indexing. An employee ID requires that employee’s delegated grant. For explicitly related libraries pass `linked` drive IDs. The service intersects these with the current admin selection. The first selected drive in `[primary, ...linked]` handles the foreground search. A sole registered, selected drive can also serve on its own. Register shared record namespaces explicitly. Selection alone never links libraries.
+- **Administration.** Route the [source panel](#source-management) through `service.sources(adminSession, command)` on each server action. The SharePoint choices are limited to registered drives in the current consent grant. A successful save persists source scope. Employee access still depends on a current delegated check.
+
+### Handling a Teams activity
+
+```ts
+const reply = await service.personal(session, { type: "message", text });
+if ("card" in reply) {
+  await deliverToVerifiedPrivateActivity(reply.target, reply.reference, reply.card);
+}
+```
+
+Use `{ type: "resume", opening }` for a reply to an existing opening activity and `{ type: "submit", data }` for an Adaptive Card action. Keep the original activity ID stable on delivery retries. The service looks up each clarification or approval under the current owner, conversation and assignment revision. A send and a draft require different approvals. `ignored`, `in_progress` and `unavailable` carry no card.
+
+A five-minute database lease covers private lookup, execution and action decisions for the same assignment. On `in_progress`, leave the existing card alone. Retry against the saved opening after a host failure. The operation claims and destination checks remain independent. For a repeated clarification, only the same activity, request and answer in the original employee’s current chat can recover the resulting revision.
+
+The host owns delivery. Recheck identity, assignment revision, permissions and the exact destination immediately before posting. Send only the card to that personal conversation. Deduplicate delivery by activity and verify the returned Teams message ID. If posting is delayed, reopen the assignment for a fresh result. Keep errors, message bodies, links and credentials out of logs.
+
+For sharing, call `await service.collaboration(session)` on each activity. Use its `session.preview` privately and `submit(data)` for the confirmation. Rebuild the shared view from a verified group session and recheck the actual roster before each delivery. Never post the private card into the group.
+
+### Finding a PDF while the library is syncing
+
+An optional `lookup(scope, request, objective)` can select a permitted literal phrase from the employee’s objective or return `null`. Omit it to disable this extra work. With read, search, sync and index authority, Diraya runs one [delegated Graph search](https://learn.microsoft.com/en-us/graph/api/driveitem-search?view=graph-rest-1.0) on the primary library for a new private opening or explicit resume. It checks at most six candidates and prioritises at most one PDF. It excludes remote items, checks the exact version as employee and service, and uses the ordinary extraction, screening, embedding, retrieval and citation checks. Search snippets never enter the answer.
+
+A concurrent scan or reconnect can invalidate this work. The lookup never advances the [delta cursor](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0). A throttled search can still leave current, authorised indexed evidence available. Search indexing can lag. This path adds download, extraction and embedding time to the request. Run it in an isolated execution environment with the same resource and budget controls as indexing.
+
+### Running the workers
+
+Start `service.runLibraries(signal, intervalMs, report)` outside request handlers. The supervisor polls current selection, runs one indexing loop per registered, selected drive and retires the old loops on a scope change. Stop it with the process shutdown signal. Record the tenant, drive and outcome. Use one supervisor per organisation and a polling interval of at least one second.
+
+The library worker follows Graph’s `Retry-After`, backs off when throttled without a delay and stops a scan on a repeated next-page link. A service metadata denial keeps the file pending for retry. Three failed attempts raise an attention flag when the last retry interval expires. The host should alert the admin to check the grant. A delegated denial always withholds the file. The worker awaits the reporting callback and stops the supervisor on rejection. Shutdown signals also cancel outstanding SharePoint requests.
+
+[Background research](#background-orchestration) requires a separate grant. For a verified private result with a plan revision, pass `{ reference: reply.reference, planRevision: reply.planRevision }` to `(await service.watches(session)).watch(...)`. Save the returned watch ID on the server. Use the verified shared report and optional work item for a group. Run `service.runAssignments(signal, intervalMs, report)` independently. It reconstructs the original access context and checks changed evidence. It cannot send mail or publish an update. Use `stop(watchId)` on the session’s watch service to withdraw the watch.
+
+See the [two-account live walkthrough](../../TEAM.md#microsoft-365-server-integration). Real Teams delivery, provider usage and tenant access still require that walkthrough.
+
 ## Connect the host
 
 Apply [schema.sql](schema.sql) and then [assignments.sql](assignments.sql) to the same PostgreSQL database before starting the host or workers. Reapply **both** files on existing installations. The record index covers existing text and requires no new embeddings. Allow time for PostgreSQL to build the index before restarting writes. Use a migration identity to install pgvector. The worker and application need only the appropriate data access. Keep database connections, service grants and model credentials on the server.
+
+This upgrade adds private turn leases, document destination drives and per-run library dependencies. Stop older workers before upgrading. Existing proof keys are matched to PDF revisions still in the index. A removed revision cannot be reconstructed. Removing a library also invalidates legacy pending document previews with no recoverable destination. Review them before changing the selection.
 
 The example below shows the interface for the Teams and identity workstream. The arguments must come from trusted application services. Never accept identity, audience, grants, provider configuration or callback implementations from an HTTP body.
 
@@ -89,6 +166,7 @@ export default async function SourcePage() {
 - Each [connector](src/sources.ts) implements `inspect(admin)` using a time-limited lookup of the live grant. Return only selectable IDs and safe display labels for fully approved units. For SharePoint use whole drive IDs. Never expose tokens or file lists. A missing connector is unavailable. Optional `begin(admin)` returns a same-origin path to the host consent route. Bind the OAuth round trip to the session and source, then reload the page. Granting consent alone does not start ingestion.
 - `save` rechecks the requested IDs against the grant and matches the last observed revision. The database records the actor, time, source and new selection. Existing library connections appear on first load. After the first managed SharePoint change, direct `brain.connect()` and `brain.disconnect()` calls are rejected for that organisation.
 - A narrower scope or disconnect first returns an impact review. The same administrator must confirm it within ten minutes. Changed scope, affected counts or permissions require a fresh review. A full disconnect remains possible if the provider is unavailable. The transaction removes affected SharePoint indexes and cursors, clears evidence references and cancels dependent questions. Original files and private assignment briefs survive. An old question stays withdrawn after reconnection.
+- The SharePoint count includes current run citations, their supporting and preferred pages, shared findings, pending document destinations and selected mail attachments. Each affected assignment counts once. Outlook removal includes pending and approved actions for the removed mailbox scope. Confirmation clears affected pending preview bodies and supersedes unsent approvals. Attempts with an uncertain outcome and verified receipts remain available for reconciliation under the normal access checks.
 - `reconcile({ tenant, source, revision })` notifies the host **after** commit. At startup, on notification and after missed notifications, load `selectedResources(db, tenant, source)` and reconcile workers with the latest selection. Abort removed workers and start one `runWorker` per approved library. An interrupted notification leaves the saved selection intact. Monitor and retry reconciliation in the host.
 - The selection limits what a connector can use. Always verify live grants, eligibility, individual reader access and the delivery audience independently. Enforce revocation in the host immediately, even if a worker is offline. Apply the organisation’s retention rules to audit records, expired reviews and backups.
 - SharePoint displays progress, extraction gaps, failed scans and the oldest successful scan across selected libraries in UTC. A scan timestamp describes discovery. Some PDFs may still be pending. [Entra directory links](#directory-links) require a separately approved scope. [Private Microsoft 365 search](#private-microsoft-365-search) and [draft approval](#outlook-draft-approval) require independent grants. [Gmail and Slack searches](#gmail-and-slack-search) use separate delegated grants. Never use this configuration to copy personal mail or chat into the shared index.
@@ -274,7 +352,7 @@ const sharedAttachment = cards.evidence(sharedReport);
 The group policy must authorise `read`, `ask` and `orchestrate`. Select a visible, unblocked item in state `open` or `working`. Only its title and any decision enter the planner’s brief. Omit the item ID to plan from the shared goal only when the group has no work items. Both planners also receive the tool list and step limit. Private history, other items and source passages stay out of the planning request.
 
 1. The server validates the proposed questions and rejects duplicate steps, cycles, forward references and oversized plans. Independent searches use the existing permission-filtered retrieval. Reviews use only freshly authorised citations from their declared inputs. A generated answer never becomes another worker’s source.
-2. Call the same method with the same authorised actor, scope, reference and policy to resume interrupted work. A five-minute database lease excludes competing attempts. Each model reservation renews it. The database stores the plan, timing, status, request count and evidence references. On replay, successful steps reopen the original pages without regenerating prose. A changed assignment or group version stops stale work. With automatic replanning disabled, reload the current state and request a new plan explicitly.
+2. Call the same method with the same authorised actor, scope, reference and policy to resume interrupted work. A five-minute database lease excludes competing attempts. Each model reservation renews it. The database stores the plan, timing, status, request count and evidence references. Ordinary replay and background checks reopen the original pages without regenerating prose. In a private interactive research reply, a search result whose source text is in a different language from the question can generate and verify a fresh answer from the same cited pages. This uses the remaining assignment allowance, normally two calls plus any authorised retries. The server stores no generated answer. If the allowance is insufficient, a labelled original excerpt requires a fresh access check. A changed assignment or group version stops stale work. With automatic replanning disabled, reload the current state and request a new plan explicitly.
 3. Inspect `report.mode` (`direct` or `delegated`), `status` (`verified`, `partial` or `blocked`), `calls` and `steps`. The step status covers the proposed questions only. See [objective completion verification](#objective-completion-verification) to check the original request. The English or Arabic attachment leaves participant reports and completion unchanged. Recheck the original chat, version, recipients and permissions before delivery. Verify the resulting message in Teams separately.
 
 See the [runner tests](test/orchestration.test.ts) and [live checkpoint](../../TEAM.md#dynamic-agent-orchestration).
@@ -822,6 +900,6 @@ The full and Arabic public tests exercise recovery within their request caps. Th
 ## Limits before rollout
 
 - The Teams host, authenticated admin route, consent broker, content screening, secrets, hosted worker deployment and production tenant are external dependencies. Graph, Gmail, Slack and each AI provider need verification in an authorised deployment. The document path currently supports cited Word reports and an optional Outlook link handoff.
-- New files can lag until the next delta and indexing pass. Stale revisions are refused. Live full-text fallback and push notifications remain open. Multiple delegated Graph checks and exact vector search require load testing. Restricted entries can crowd permitted results out of the bounded candidate lists.
+- New files can lag until the next delta and indexing pass. Stale revisions are refused. The [optional first lookup](#finding-a-pdf-while-the-library-is-syncing) covers one PDF in the primary library. Wider live search and push notifications remain open. Multiple delegated Graph checks and exact vector search require load testing. Restricted entries can crowd permitted results out of the bounded candidate lists.
 - PDF limits are 32 MiB and 300 pages. Mixed pages with both a text layer and scanned regions still need region-level OCR. Failed or locked files require operator review. A partial citation indicates that pages were omitted.
 - Exercise [checkpoints 1–3](../../TEAM.md#checkpoints) with authorised accounts. Check two identities with different access, a shared assignment and handoff, a revised PDF, withdrawal, English and Arabic questions, time to first correct citation and cost. An offline pass does not establish live readiness.

@@ -3,7 +3,7 @@ import type { EvidenceKeys } from "./collaboration.ts";
 import type { InputRecord, InputClaim } from "./clarifications.ts";
 import type { Specialist } from "./specialists.ts";
 import type { ObjectiveReceipt, ObjectiveReport } from "./completion.ts";
-import type { Database, SQL } from "./db.ts";
+import { sourceLock, type Database, type SQL } from "./db.ts";
 import type { Limits, Objective, Revision, Step } from "./planning.ts";
 import type { Request, Scope } from "./types.ts";
 
@@ -14,6 +14,8 @@ export type Decide = (
 ) => Promise<{ id: string; revision: string; version?: string }>;
 export type Turn = {
   decide?: Decide;
+  interactive?: boolean;
+  privateAccess?: { conversation: string; authorize: () => Promise<void> };
   request: Request;
   background?: {
     revision: string;
@@ -283,7 +285,23 @@ export async function claim(
  SELECT 1 FROM assignment_groups g WHERE g.tenant=a.tenant AND g.assignment=a.id
  AND g.revision=a.revision AND g.version=$4 AND g.status='active' AND $7=ANY(g.audience))))`;
   async function check() {
-    const live = await db.query(`SELECT 1 FROM assignment_runs WHERE ${current}`, params);
+    // A private run already verifies owner, revision, expiry and lease.
+    // Check the conversation and withdrawal in that same database snapshot.
+    // Watches and groups have their own additional live audience checks.
+    const chat =
+      !turn.background && !turn.group && turn.groupVersion === "0" ? turn.privateAccess : undefined;
+    if (chat) await chat.authorize();
+    else await turn.check();
+    const personal = chat
+      ? ` AND EXISTS (
+      SELECT 1 FROM assignments a JOIN assignment_revisions r
+      ON r.tenant=a.tenant AND r.assignment=a.id AND r.revision=a.revision
+      WHERE a.tenant=$1 AND a.id=$2 AND a.conversation=$9 AND NOT r.source_withdrawn)`
+      : "";
+    const live = await db.query(
+      `SELECT 1 FROM assignment_runs WHERE ${current}${personal}`,
+      chat ? [...params, chat.conversation] : params,
+    );
     if (!live.rows.length) throw new Error(stopped);
   }
   async function spend(index?: number) {
@@ -316,21 +334,28 @@ export async function claim(
     const invalidate =
       (policy.objectiveVerification ? ",objective_check=NULL" : "") +
       (policy.humanInput ? ",human_input=NULL" : "");
-    const result =
+    // Calculate from the row being updated, so parallel specialist saves
+    // cannot discard a sibling's dependencies. Serialize with admin removal.
+    const steps = index === undefined ? "$9::jsonb" : "jsonb_set(steps,ARRAY[$10::text],$9::jsonb,false)";
+    const whole = index === undefined;
+    const fence = whole
+      ? ""
+      : `AND COALESCE((steps #>> ARRAY[$10::text,'specialist','calls'])::integer,0)
+          <= COALESCE(($9::jsonb #>> '{specialist,calls}')::integer,0)`;
+    const args =
       index === undefined
-        ? await db.query(
-            `UPDATE assignment_runs SET steps=$9::jsonb,plan_changes=$10::jsonb${invalidate} WHERE ${current} RETURNING attempt`,
-            [...params, JSON.stringify(saved.steps), JSON.stringify(saved.plan_changes)],
-          )
-        : await db.query(
-            `UPDATE assignment_runs SET steps=jsonb_set(steps,ARRAY[$10::text],$9::jsonb,false)${invalidate}
-       WHERE ${current}
-       AND COALESCE((steps #>> ARRAY[$10::text,'specialist','calls'])::integer,0)
-          <= COALESCE(($9::jsonb #>> '{specialist,calls}')::integer,0)
-       RETURNING attempt`,
-            [...params, JSON.stringify(saved.steps[index]), String(index)],
-          );
-    if (!result.rows.length) throw new Error(stopped);
+        ? [JSON.stringify(saved.steps), JSON.stringify(saved.plan_changes)]
+        : [JSON.stringify(saved.steps[index]), String(index)];
+    await db.transaction(async (tx) => {
+      await sourceLock(tx, scope.tenant, true);
+      const result = await tx.query(
+        `UPDATE assignment_runs SET steps=${steps},evidence_drives=brain_run_drives(tenant,${steps})
+         ${whole ? ",plan_changes=$10::jsonb" : ""}${invalidate}
+         WHERE ${current} ${fence} RETURNING attempt`,
+        [...params, ...args],
+      );
+      if (!result.rows.length) throw new Error(stopped);
+    });
     saved.objective_check = null;
     saved.human_input = null;
   }

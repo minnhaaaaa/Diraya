@@ -213,8 +213,8 @@ export function documents(engine: DocumentEngine, memory: AssignmentMemory, opti
           );
           requireDocument(released.rows.length === 1);
           const saved = await tx.query<Row>(
-            "INSERT INTO assignment_documents(tenant,assignment,intent,actor,conversation,revision,operation,binding,state,content,digest,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9::jsonb,$10,$11) RETURNING *",
-            [...values, ref.revision, operation, binding, JSON.stringify(content), digest, expiresAt],
+            "INSERT INTO assignment_documents(tenant,assignment,intent,actor,conversation,revision,operation,binding,state,content,digest,expires_at,drive) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9::jsonb,$10,$11,$12) RETURNING *",
+            [...values, ref.revision, operation, binding, JSON.stringify(content), digest, expiresAt, drive],
           );
           return saved.rows[0];
         });

@@ -20,6 +20,14 @@ import {
   type EvidenceKeys,
 } from "./collaboration.ts";
 export type { CollaborationOptions, SharedChange, SharedRef, Roster } from "./collaboration.ts";
+export { microsoft365 } from "./microsoft365.ts";
+export type {
+  Microsoft365Options,
+  TeamsIdentity,
+  PrivateEvent,
+  PrivateReply,
+  LibraryEvent,
+} from "./microsoft365.ts";
 export { teamsRoster } from "./teams.ts";
 export { collaborationCards, submitCollaboration } from "./cards.ts";
 import { personalMessages, isMessageKey, type MicrosoftMessages, type MessageSource } from "./messages.ts";
@@ -254,13 +262,15 @@ export function companyBrain({
   const connect = () => setup("connect");
   const disconnect = () => setup("disconnect");
 
-  async function syncPage() {
+  async function syncPage(seen = new Set<string>()) {
     await guard("sync");
     const source = await current(db, scope, space);
     if (!source) throw new Error("Source disconnected");
     let delta;
     try {
+      if (source.cursor_url) seen.add(source.cursor_url);
       delta = await library.changes(source.cursor_url);
+      if (delta.more && seen.has(delta.cursor)) throw new Error("Repeated delta page");
     } catch (error) {
       if (!(error instanceof ExpiredCursor) || !source.cursor_url) {
         await db.query(
@@ -285,6 +295,7 @@ export function companyBrain({
             space,
           ]);
       });
+      seen.clear();
       return { more: true, reset: true };
     }
     await guard("sync");
@@ -299,7 +310,7 @@ export function companyBrain({
     );
   }
 
-  async function indexNext() {
+  async function indexNext(revision?: string) {
     await guard("index");
     const source = await current(db, scope, space);
     if (!source) throw new Error("Source disconnected");
@@ -309,12 +320,14 @@ export function companyBrain({
       UPDATE brain_files SET attempts=attempts+1, retry_at=now()+interval '5 minutes'
       WHERE revision=(SELECT revision FROM brain_files
         WHERE generation=$1 AND status='pending' AND retry_at<=now() AND attempts<3
+          AND ($2::uuid IS NULL OR revision=$2)
         ORDER BY retry_at,item LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING item,etag,revision`,
-      [source.generation],
+      [source.generation, revision ?? null],
     );
     const file = rows[0];
     if (!file) {
+      if (revision !== undefined) return "idle" as const;
       // Pausing extraction (e.g. a budget hold) must not exhaust pending work.
       if (!graph || (await authorize(scope, "extract")) !== true) return "idle" as const;
       return indexGraph(db, source.generation, graph, async (hit) => {
@@ -872,11 +885,13 @@ export function companyBrain({
       },
     });
   }
-  async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef) {
+  async function orchestrate(memory: AssignmentMemory, ref: AssignmentRef, interactive = false) {
     const id = ref.id;
-    return execute(await memory.orchestration(scope, ref), async () =>
-      memory.orchestration(scope, await memory.resume(id)),
-    );
+    const load = async (current: AssignmentRef) => ({
+      ...(await memory.orchestration(scope, current)),
+      interactive,
+    });
+    return execute(await load(ref), async () => load(await memory.resume(id)));
   }
   return {
     connect,
@@ -900,7 +915,7 @@ export function companyBrain({
           collaborate,
           models,
           intake,
-          orchestrate,
+          orchestrate: (memory, ref) => orchestrate(memory, ref, true),
           submitInput,
           mail,
           generate: (request) => guard("generate", request),

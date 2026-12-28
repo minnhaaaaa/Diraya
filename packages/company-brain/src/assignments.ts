@@ -25,6 +25,7 @@ type Access = "start" | "read" | "change" | "answer" | "remove" | "orchestrate";
 type Settings = {
   db: Database;
   chat: PrivateChat;
+  current?: () => Promise<void>;
   authorize: (chat: PrivateChat, action: Access, id?: string) => Promise<boolean>;
   allowText: (chat: PrivateChat, text: string) => Promise<boolean>;
 };
@@ -105,14 +106,16 @@ function insert(
 
 // Construct per authenticated personal chat. The host checks current consent,
 // eligibility, conversation membership and the organisation's retention policy.
-export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
+export function assignmentMemory({ db, chat, current, authorize, allowText }: Settings) {
   const { tenant, actor, conversation } = chat;
   for (const value of [tenant, actor, conversation]) text(value);
   const identity = Object.freeze({ tenant, actor, conversation });
   const owner = [tenant, actor, conversation];
 
-  async function guard(action: Access, id?: string) {
-    if ((await authorize(identity, action, id)) !== true) throw new Error(unavailable);
+  async function guard(actions: Access | Access[], id?: string) {
+    await current?.();
+    for (const action of typeof actions === "string" ? [actions] : actions)
+      if ((await authorize(identity, action, id)) !== true) throw new Error(unavailable);
   }
 
   async function screenText(value: string) {
@@ -199,11 +202,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     screen: screenText,
     guard: async (id) => {
       await guard("start");
-      if (id) {
-        await guard("read", id);
-        await guard("orchestrate", id);
-        await guard("answer", id);
-      }
+      if (id) await guard(["read", "orchestrate", "answer"], id);
     },
     save: async (tx, ref, activity, brief, interpretation) => {
       await insert(tx, tenant, ref, activity, { ...instruction(brief), interpretation });
@@ -386,8 +385,8 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     return { request: turn.request, question: turn.question, check, finish, release };
   }
 
-  async function confirm(id: string, revision: string, withdrawn = false) {
-    await guard("read", id);
+  async function confirm(id: string, revision: string, withdrawn = false, actions: Access[] = ["read"]) {
+    await guard(actions, id);
     const found = await db.query(
       `SELECT 1 ${latest} WHERE ${owned} ${live} AND a.revision=$5 AND r.source_withdrawn=$6`,
       [...owner, id, revision, withdrawn],
@@ -431,11 +430,8 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       assignmentRevision: revision,
       purpose,
     });
-    async function check() {
-      await guard("orchestrate", id);
-      await guard("answer", id);
-      await confirm(id, revision);
-    }
+    const actions: Access[] = ["orchestrate", "answer", "read"];
+    const check = () => confirm(id, revision, false, actions);
     await check();
     const decide: Decide = async (activity, instruction, accept) => {
       const next = await applyChange(
@@ -463,6 +459,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       subject: "",
       check,
       checkAudience: check,
+      privateAccess: { conversation, authorize: () => guard(actions, id) },
       allowed: (value: string) => allowText(identity, value),
     };
   }

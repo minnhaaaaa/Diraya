@@ -33,7 +33,7 @@ import {
   type Planner,
   type Step,
 } from "./planning.ts";
-import { readableText } from "./ranking.ts";
+import { needsTranslation, readableText } from "./ranking.ts";
 import type { Request, Scope } from "./types.ts";
 
 type Claims = Extract<Answer, { status: "answered" }>["claims"];
@@ -314,10 +314,7 @@ export function orchestrator(
     }
     const answers = new Map<Checkpoint, Claims>();
     const deferred = new Set<Checkpoint>();
-    async function check() {
-      await turn.check();
-      await run.check();
-    }
+    const check = run.check;
     async function beforeModel(index?: number) {
       await guard();
       await turn.background?.beforeModel();
@@ -347,6 +344,46 @@ export function orchestrator(
       }
       return focus;
     }
+    // Reopen the original cited pages only. The coordinator can answer a
+    // cross-language question again within the existing allowance. No prose
+    // is persisted, and a worker poll or approval cannot trigger this path.
+    async function localize(step: Checkpoint, pages: Passage[]) {
+      if (
+        !turn.interactive ||
+        turn.background ||
+        turn.group ||
+        step.tool !== "search" ||
+        approved.objectiveVerification !== "research" ||
+        brief.interpretation?.intent === "action" ||
+        run.saved.calls + 2 > approved.maxModelCalls ||
+        !pages.some((p) => needsTranslation(step.question, p.quote))
+      )
+        return;
+      const proof = step.proof!;
+      try {
+        const result = await reader.answer(request, step.question, {
+          evidence: [],
+          origins: {},
+          preferred: [...proof.preferred],
+          focus: new Map(proof.evidence.map((id, i) => [id, pages[i]!])),
+          check,
+          checkAudience: async () => {
+            await inputs(step);
+            await reopen(step);
+            await beforeModel();
+          },
+        });
+        if (result.status === "answered") {
+          for (const claim of result.claims) await screened(claim.statement);
+          answers.set(step, result.claims);
+        }
+      } catch {
+        // A failed translation may fall back to a labelled excerpt only
+        // after the ordinary final evidence and permission checks.
+        await guard();
+        await check();
+      }
+    }
     async function execute(i: number, delegate: boolean) {
       const step = steps[i]!;
       if (deferred.has(step)) return;
@@ -367,7 +404,7 @@ export function orchestrator(
           }
           if (step.status === "verified") {
             await inputs(step);
-            await reopen(step);
+            await localize(step, await reopen(step));
             return;
           }
           if (isMessage(step.tool) && run.saved.calls >= approved.maxModelCalls)
@@ -424,7 +461,10 @@ export function orchestrator(
               for (const key of evidence) if (prior.origins[key]) origins[key] = prior.origins[key];
             }
             step.proof = { evidence, origins, preferred };
-            await reopen(step);
+            // Direct search already rechecks delegated access after the verifier.
+            // Dependencies and final disclosure each reopen the saved proof.
+            if (step.tool !== "search" || result.status !== "answered" || step.dependencies.length)
+              await reopen(step);
             if (result.status === "answered") {
               step.status = "verified";
               answers.set(step, result.claims);

@@ -82,6 +82,8 @@ The [Microsoft 365 test record](TEAM.md#microsoft-365-operations-and-destination
 
 Run the [Company Brain checks](packages/company-brain/README.md#run-the-checks) with Node.js 24 and pnpm. They exercise assignment recovery, PDF extraction, PostgreSQL, pgvector, access changes and answer validation without connecting to a customer tenant.
 
+The [Microsoft 365 server integration](packages/company-brain/README.md#microsoft-365-server-integration) connects a verified Teams activity to a persistent assignment and a cited reply. It can check a permitted PDF while the first library scan runs, handle private approvals and refresh watched work. The [offline walkthrough and live test plan](TEAM.md#microsoft-365-server-integration) cover the boundary between this package and the hosted Teams app.
+
 The first deployment milestone is a hosted service with verified work identities, administrator-controlled connections and assignments that survive interruption. See the [12 release checks](plan.md#release-evidence) for how progress will be assessed.
 
 ## Licence

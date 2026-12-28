@@ -13,6 +13,11 @@ CREATE TABLE IF NOT EXISTS assignments (
   UNIQUE (tenant, owner_id, conversation, start_activity)
 );
 
+-- Hold a private Teams turn across lookup, planning, approval and receipt.
+-- Expiry permits recovery after a host exits. Never hold a SQL transaction over Graph.
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS turn_token uuid;
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS turn_until timestamptz;
+
 -- One row per accepted instruction. Only the claim and outcome of a pending
 -- question can change. Evidence keys point to the versioned company index.
 CREATE TABLE IF NOT EXISTS assignment_revisions (
@@ -176,6 +181,17 @@ CREATE TABLE IF NOT EXISTS assignment_runs (
   CHECK ((attempt IS NULL) = (lease_until IS NULL))
 );
 
+-- Preserve the affected libraries across PDF replacements. The assignment-only
+-- installation has no document index. Reapplying this migration is safe.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS evidence_drives text[];
+DO $$
+BEGIN
+  IF to_regprocedure('brain_run_drives(text,jsonb)') IS NOT NULL THEN
+    UPDATE assignment_runs SET evidence_drives=brain_run_drives(tenant,steps) WHERE evidence_drives IS NULL;
+    ALTER TABLE assignment_runs ALTER COLUMN evidence_drives SET DEFAULT '{}';
+  END IF;
+END $$;
+
 -- Existing runs remain usable under their original, single-version policy.
 -- Only compatible adaptive runs can share a request allowance and evidence.
 -- Keep an expiring proposal reservation separate from approval and dispatch.
@@ -297,6 +313,8 @@ CREATE TABLE IF NOT EXISTS assignment_documents (
   CHECK ((state='pending') = (content IS NOT NULL)),
   CHECK(state<>'verified' OR (item_id IS NOT NULL AND item_version IS NOT NULL AND checked_at IS NOT NULL))
 );
+-- Older pending previews have an opaque binding but no recoverable destination.
+ALTER TABLE assignment_documents ADD COLUMN IF NOT EXISTS drive text;
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_document_intent
   ON assignment_documents(tenant,assignment,intent) WHERE state NOT IN ('superseded','rejected');
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_document_binding

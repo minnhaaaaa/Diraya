@@ -10,7 +10,7 @@ import type { HumanInput } from "./clarifications.ts";
 import type { RunReport } from "./orchestration.ts";
 import type { ActiveSpecialist } from "./specialists.ts";
 import type { DraftPreview, DraftResult } from "./drafts.ts";
-import { readableText } from "./ranking.ts";
+import { needsTranslation, readableText } from "./ranking.ts";
 
 type Session = ReturnType<typeof collaboration>;
 type Result<K extends keyof Session> = Awaited<ReturnType<Session[K]>>;
@@ -24,14 +24,24 @@ export function collaborationCards(
 ) {
   const ar = locale === "ar";
   const local = (english: string, arabic: string) => (ar ? arabic : english);
-  const time = new Intl.DateTimeFormat(ar ? "ar-AE" : "en-GB", {
-    timeZone,
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
+  const formatter = (zone: string) =>
+    new Intl.DateTimeFormat(ar ? "ar-AE" : "en-GB", {
+      timeZone: zone,
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "short",
+    });
+  // Teams can supply Windows zone names. A bad display preference must
+  // never hide a confirmed operation. The fallback includes the UTC label.
+  let time: Intl.DateTimeFormat;
+  try {
+    time = formatter(timeZone === "Arabian Standard Time" ? "Asia/Dubai" : timeZone);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    time = formatter("UTC");
+  }
   function name(id: string) {
     const value = labels.get(id);
     if (!value?.trim()) throw new Error("Participant label unavailable");
@@ -470,6 +480,26 @@ export function collaborationCards(
       },
     };
   }
+  function verifiedLines(step: RunReport["steps"][number]) {
+    const body = [];
+    for (const claim of step.claims ?? []) body.push(messageLine(claim.statement));
+    for (const page of step.citations) {
+      if (!step.claims?.length) {
+        if (needsTranslation(step.question, page.quote))
+          body.push(line(local("Original source excerpt", "مقتطف من المصدر الأصلي"), true));
+        body.push(messageLine(page.quote));
+      }
+      body.push(source(page));
+      if (page.via) body.push(source(page.via.source));
+    }
+    return body;
+  }
+  function evidenceCard(body: ReturnType<typeof line>[]) {
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
+    };
+  }
   // This attachment has no submit action. Showing an evidence report can
   // neither spend the organisation's budget nor mark a work item done.
   function evidence(report: RunReport) {
@@ -608,17 +638,9 @@ export function collaborationCards(
       if (step.status === "insufficient_evidence" && step.help === "declined")
         body.push(line(local("No additional lookup was approved.", "لم يُعتمد بحث إضافي.")));
       if (step.status !== "verified") continue;
-      for (const claim of step.claims ?? []) body.push(messageLine(claim.statement));
-      for (const page of step.citations) {
-        if (!step.claims?.length) body.push(messageLine(page.quote));
-        body.push(source(page));
-        if (page.via) body.push(source(page.via.source));
-      }
+      body.push(...verifiedLines(step));
     }
-    return {
-      contentType: "application/vnd.microsoft.card.adaptive",
-      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
-    };
+    return evidenceCard(body);
   }
   function draft(preview: DraftPreview) {
     const { operation, content, mailbox, expiresAt } = preview;
@@ -881,7 +903,22 @@ export function collaborationCards(
       if (state.status === "approval")
         return state.action === "document" ? document(state.preview) : draft(state.preview);
       if (state.mail) return draftResult(state.mail);
-      if (state.report) return evidence(state.report);
+      if (state.report) {
+        // For one completed question, lead with the answer and its current
+        // sources. Keep the full report for gaps, replans and multi-step work.
+        const { steps, planRevision, completion } = state.report;
+        const step = steps[0];
+        if (
+          state.status === "verified" &&
+          completion?.status === "verified" &&
+          planRevision === 1 &&
+          steps.length === 1 &&
+          step?.status === "verified" &&
+          step.citations.length
+        )
+          return evidenceCard(verifiedLines(step));
+        return evidence(state.report);
+      }
       const labels = {
         verified: local("Documents verified in SharePoint", "تم التحقق من المستندات في SharePoint"),
         blocked: local(

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AssignmentRef } from "./assignments.ts";
 import type { Passage } from "./collaboration.ts";
 import type { ObjectiveReport } from "./completion.ts";
@@ -100,7 +100,14 @@ const idle = `tenant=$1 AND assignment=$2 AND revision=$3 AND group_version=$4 A
   AND human_input ? 'id' AND (attempt IS NULL OR lease_until<=clock_timestamp())`;
 const matching = `${idle} AND signature=$7 AND human_input->>'id'=$8 AND human_input->>'assignee'=$9`;
 
+export function answerReceipt(activity: string, request: string, answer: string) {
+  return createHash("sha256")
+    .update(JSON.stringify([activity, request, answer]))
+    .digest("hex");
+}
+
 export type InputClaim = {
+  receipt?: string;
   id: string;
   signature: string;
   policyRevision: string;
@@ -120,7 +127,8 @@ export async function consumeInput(
   const updated = await tx.query(
     `UPDATE assignment_runs
     SET human_input=jsonb_build_object('reason',human_input->'reason','assignee',human_input->'assignee',
-      'escalated',human_input->'escalated','planRevision',human_input->'planRevision','answeredAt',clock_timestamp())
+      'escalated',human_input->'escalated','planRevision',human_input->'planRevision','answeredAt',clock_timestamp(),
+      'receipt',$10::text)
     WHERE ${matching} RETURNING assignment`,
     [
       tenant,
@@ -132,6 +140,7 @@ export async function consumeInput(
       claim.signature,
       claim.id,
       actor,
+      claim.receipt ?? null,
     ],
   );
   if (!updated.rows.length) throw new Error(stopped);
@@ -255,6 +264,7 @@ export function inputService(
       return { status: "escalated", humanInput: present(next, disputed) };
     }
     if (!turn.decide || typeof answer !== "string") throw new Error(stopped);
+    if (!turn.group) state.claim.receipt = answerReceipt(activity, request, answer);
     const reference = await turn.decide(activity, record.focus + "\n" + answer, state.claim);
     return { status: "answered", reference };
   }

@@ -69,7 +69,7 @@ type Decision = { action: string; operation: string };
 function requireAction(ok: unknown): asserts ok {
   if (!ok) throw new Error("Assignment action unavailable");
 }
-function parseDecision(data: unknown): Decision {
+export function parseDecision(data: unknown): Decision {
   requireAction(
     data && typeof data === "object" && Object.keys(data).sort().join(",") === "action,operation",
   );
