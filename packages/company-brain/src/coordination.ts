@@ -79,7 +79,12 @@ export function helpOptions(
   const minimum = (tool: Capability) => (tool === "search" ? 3 : tool === "review" ? reviewCost : 2);
   let room = policy.maxModelCalls - spent - reviewCost - 1;
   for (const task of remaining)
-    if (task.status === "pending" && task.tool !== "unavailable" && tools.includes(task.tool))
+    if (
+      task.status === "pending" &&
+      task.tool !== "unavailable" &&
+      task.tool !== "clarify" &&
+      tools.includes(task.tool)
+    )
       room -= minimum(task.tool);
   if (room < 0) return;
   const canAdd = (tool: Capability) =>
@@ -137,7 +142,12 @@ export function linkHelp(steps: Checkpoint[], reviewer: Checkpoint, helper: Chec
   }));
   // Linking two previously distinct reviews can also make them duplicates.
   try {
-    validatedPlan(next, maxSteps);
+    validatedPlan(
+      next,
+      maxSteps,
+      undefined,
+      steps.some((s) => s.tool === "clarify"),
+    );
   } catch {
     return;
   }

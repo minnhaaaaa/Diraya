@@ -1,12 +1,19 @@
 import { createHash } from "node:crypto";
 import type { EvidenceKeys } from "./collaboration.ts";
+import type { InputRecord, InputClaim } from "./clarifications.ts";
 import type { Specialist } from "./specialists.ts";
 import type { ObjectiveReceipt, ObjectiveReport } from "./completion.ts";
 import type { Database, SQL } from "./db.ts";
 import type { Limits, Objective, Revision, Step } from "./planning.ts";
 import type { Request, Scope } from "./types.ts";
 
+export type Decide = (
+  activity: string,
+  instruction: string,
+  accept: InputClaim,
+) => Promise<{ id: string; revision: string; version?: string }>;
 export type Turn = {
+  decide?: Decide;
   request: Request;
   background?: {
     revision: string;
@@ -23,6 +30,7 @@ export type Turn = {
   allowed: (text: string) => Promise<boolean>;
 };
 type Status =
+  | "needs_input"
   | "pending"
   | "verified"
   | "unavailable"
@@ -36,6 +44,7 @@ export type Checkpoint = Step & {
   status: Status;
   help?: "requested" | "added" | "reused" | "declined" | "limit";
   proof?: EvidenceKeys;
+  needsEvidence?: true;
   specialist?: Specialist;
   running?: string;
   reused?: true;
@@ -59,8 +68,12 @@ type Saved = {
   calls: number;
   plan_changes: Change[];
   objective_check?: StoredCheck | null;
+  human_input?: InputRecord | null;
 };
 type Prior = Saved & {
+  answered?: boolean;
+  actor: string;
+  policy_revision: string;
   revision: string;
   group_version: string;
   signature: string;
@@ -75,13 +88,14 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 
 // Lock the predecessor while copying its allowance. An in-flight reservation
 // either commits first or fails its assignment version check.
-async function predecessor(tx: SQL, key: string[], continuity: string) {
+async function predecessor(tx: SQL, key: string[], continuity: string, humanInput: boolean) {
   const [tenant, id] = key;
   const {
     rows: [prior],
   } = await tx.query<Prior>(
     `
- SELECT revision,group_version,signature,continuity,basis,steps,calls,plan_changes,attempt
+ SELECT revision,group_version,signature,continuity,basis,steps,calls,plan_changes,attempt,actor,policy_revision
+ ${humanInput ? ",human_input ? 'answeredAt' AS answered" : ""}
  FROM assignment_runs
  WHERE tenant=$1 AND assignment=$2 AND subject=$5
  AND (($4::bigint=0 AND group_version=0 AND revision<$3) OR
@@ -89,6 +103,14 @@ async function predecessor(tx: SQL, key: string[], continuity: string) {
  ORDER BY revision DESC, group_version DESC, (policy_revision=$6) DESC LIMIT 1 FOR UPDATE`,
     key.slice(0, 6),
   );
+  // An answer does not transfer execution to the responder or start a fresh allowance.
+  if (
+    prior?.answered &&
+    prior.actor !== key[6] &&
+    prior.policy_revision === key[5] &&
+    (await canContinue(tx, key, prior))
+  )
+    throw new Error(stopped);
   if (!prior || prior.continuity !== continuity) return;
   if (!(await canContinue(tx, key, prior))) return;
   if (prior.attempt)
@@ -156,14 +178,14 @@ export function runIdentity(scope: Scope, turn: Turn, policy: Limits, sources: s
   const requirements = policy.objectiveVerification
     ? 1 + brief.constraints.length + Number(brief.completionCheck !== undefined)
     : 0;
-  return { key, signature, continuity, basis, requirements };
+  return { key, signature, continuity, basis, requirements, humanInput: !!policy.humanInput };
 }
 
 // Re-read the exact server checkpoint. A report supplied by the host cannot
 // attest to the plan, the actor or the cited evidence.
 export async function verifiedRun(
   sql: SQL,
-  { key, signature, requirements }: ReturnType<typeof runIdentity>,
+  { key, signature, requirements, humanInput }: ReturnType<typeof runIdentity>,
   planRevision: number,
   lock = false,
 ) {
@@ -172,7 +194,7 @@ export async function verifiedRun(
   } = await sql.query<Pick<Saved, "steps" | "objective_check">>(
     `SELECT steps${requirements ? ",objective_check" : ""} FROM assignment_runs WHERE tenant=$1 AND assignment=$2 AND revision=$3
      AND group_version=$4 AND subject=$5 AND policy_revision=$6 AND actor=$7 AND signature=$8
-     AND jsonb_array_length(plan_changes)+1=$9 AND attempt IS NULL ${lock ? "FOR SHARE" : ""}`,
+     AND jsonb_array_length(plan_changes)+1=$9 AND attempt IS NULL ${humanInput ? "AND human_input IS NULL" : ""} ${lock ? "FOR SHARE" : ""}`,
     [...key, signature, planRevision],
   );
   // Destination work can still proceed to its own approval and read-back.
@@ -210,7 +232,7 @@ export async function claim(
       if (watch.group_version !== "0" && watch.revision !== key[2]) throw new Error(stopped);
       if (!(await canContinue(tx, key, watch))) throw new Error(stopped);
     }
-    const prior = continuity ? await predecessor(tx, key, continuity) : undefined;
+    const prior = continuity ? await predecessor(tx, key, continuity, !!policy.humanInput) : undefined;
     if ((continuing || advanced) && !prior) throw new Error(stopped);
     const {
       rows: [saved],
@@ -221,7 +243,7 @@ export async function claim(
  ON CONFLICT(tenant,assignment,revision,group_version,subject,policy_revision)
  DO UPDATE SET attempt=excluded.attempt,lease_until=excluded.lease_until
  WHERE p.signature=excluded.signature AND p.actor=excluded.actor AND (p.attempt IS NULL OR p.lease_until<=clock_timestamp())
- RETURNING attempt,steps,calls,plan_changes${policy.objectiveVerification ? ",objective_check" : ""}`,
+ RETURNING attempt,steps,calls,plan_changes${policy.objectiveVerification ? ",objective_check" : ""}${policy.humanInput ? ",human_input" : ""}`,
       [...key, signature, continuity, basis, prior?.calls ?? 0, JSON.stringify(prior?.plan_changes ?? [])],
     );
     if (!saved) throw new Error(stopped);
@@ -275,7 +297,9 @@ export async function claim(
     if (worker) worker.calls++;
   }
   async function save(index?: number) {
-    const invalidate = policy.objectiveVerification ? ",objective_check=NULL" : "";
+    const invalidate =
+      (policy.objectiveVerification ? ",objective_check=NULL" : "") +
+      (policy.humanInput ? ",human_input=NULL" : "");
     const result =
       index === undefined
         ? await db.query(
@@ -292,6 +316,7 @@ export async function claim(
           );
     if (!result.rows.length) throw new Error(stopped);
     saved.objective_check = null;
+    saved.human_input = null;
   }
   async function saveObjective(receipt: ObjectiveReceipt, status: StoredCheck["status"]) {
     const record = { ...receipt, status, planRevision: saved.plan_changes.length + 1 };
@@ -302,6 +327,15 @@ export async function claim(
     );
     if (!result.rows.length) throw new Error(stopped);
     saved.objective_check = record;
+  }
+  async function saveInput(input: InputRecord) {
+    const result = await db.query(
+      `UPDATE assignment_runs SET human_input=$9::jsonb WHERE ${current}
+       AND human_input IS NULL AND jsonb_array_length(plan_changes)+1=$10 AND steps=$11::jsonb RETURNING attempt`,
+      [...params, JSON.stringify(input), input.planRevision, JSON.stringify(saved.steps)],
+    );
+    if (!result.rows.length) throw new Error(stopped);
+    saved.human_input = input;
   }
   async function release() {
     await db.query(`UPDATE assignment_runs SET attempt=NULL,lease_until=NULL WHERE ${owned}`, params);
@@ -323,6 +357,7 @@ export async function claim(
     spend,
     save,
     saveObjective,
+    saveInput,
     release,
     superseded,
     prior,

@@ -181,6 +181,11 @@ ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS plan_changes jsonb NOT NULL
 ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS objective_check jsonb
   CHECK (jsonb_typeof(objective_check) = 'object');
 
+-- A pending question is scoped to one plan and the current chat.
+-- Replies live only in the ordinary assignment revision or group decision.
+ALTER TABLE assignment_runs ADD COLUMN IF NOT EXISTS human_input jsonb
+  CHECK (jsonb_typeof(human_input) = 'object');
+
 -- An explicit subscription points at a verified run. Only the worker holding
 -- the current lease can advance it. No prompts, responses or credentials.
 CREATE TABLE IF NOT EXISTS assignment_watches (

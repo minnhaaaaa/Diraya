@@ -189,6 +189,14 @@ The runner reserves one assignment call and reopens the evidence after the respo
 
 Only research objectives can be verified by citations alone. For an approved Outlook draft, the host binds the expected logical intent in policy. The [draft service](packages/company-brain/src/drafts.ts) can confirm that outcome only after reading the exact approved draft from the authorised mailbox, checking its intent and revalidating the original research. Other destination outcomes remain open. Delivery to Teams and participant progress are separate checks.
 
+### Human clarification and escalation
+
+The [clarification service](packages/company-brain/src/clarifications.ts) opens one question against a specific assignment revision, group version, work item, plan and policy. An organisation supplies the responder and optional backup. Both must already belong to the verified chat. Only the owner can answer a private question. The planner can flag a choice but cannot select people or give them access.
+
+Independent evidence checks finish before the runner saves the wait and releases its lease. The service reopens authorised pages for pending questions, including disputed references. A change to a source, policy, membership or assignment can invalidate an old card. A handoff in the same group replaces the question token once. It leaves leadership and the permission boundary unchanged.
+
+A reply consumes the matching token in the same transaction as a normal private revision, group decision or shared goal change. The old run retains the reason, responding identity, handoff flag, plan revision and time. The reply belongs to the assignment alone. The original caller can request a new plan under the remaining allowance. Every external action still needs its own permission and destination check.
+
 ### Adaptive replanning
 
 The organisation enables [adaptive replanning](packages/company-brain/README.md#adaptive-replanning) through a revision limit. When an instruction changes mid-run, the previous version loses permission to save or disclose results. The runner reloads the authorised brief, waits for outstanding workers to settle before continuing and validates a replacement plan. A failed citation check can also trigger a revision. For that case, every original question must stay in the plan. The planner sees the affected questions and their dependencies. Source passages remain with the search, procedure and review workers.

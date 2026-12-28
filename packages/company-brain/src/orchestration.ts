@@ -1,3 +1,11 @@
+import {
+  inputService,
+  present,
+  question,
+  route,
+  type HumanInput,
+  type InputRecord,
+} from "./clarifications.ts";
 import { Budget, claim, runIdentity, stopped, type Change, type Checkpoint, type Turn } from "./runs.ts";
 import { helpOptions, linkHelp, lookup, addsEvidence, type RequestHelp } from "./coordination.ts";
 import {
@@ -30,6 +38,7 @@ export type RunReport = {
   mode: "direct" | "delegated";
   status: "verified" | "partial" | "blocked";
   completion?: ObjectiveReport;
+  humanInput?: HumanInput;
   calls: number;
   reference: { id: string; revision: string; version?: string };
   planRevision: number;
@@ -95,6 +104,7 @@ export function limits(value: Limits | null) {
     throw new Error(stopped);
   return {
     revision: value.revision,
+    humanInput: route(value.humanInput),
     tools: [...value.tools].sort(),
     parallelism: value.parallelism,
     maxSteps: value.maxSteps,
@@ -186,6 +196,14 @@ export function orchestrator(
     const source = Object.freeze({ ...scope });
     const currentPolicy = async () => limits(await policy(source, request));
     const approved = await currentPolicy();
+    const routing = approved.humanInput;
+    if (
+      routing &&
+      (!approved.maxReplans ||
+        !request.audience.includes(routing.responder) ||
+        (routing.escalateTo && !request.audience.includes(routing.escalateTo)))
+    )
+      throw new Error(stopped);
     async function screened(text: string) {
       for (const part of new Set([text, readableText(text)]))
         if (!part.trim() || !(await allow(part)) || (await turn.allowed(part)) !== true)
@@ -201,7 +219,16 @@ export function orchestrator(
       if (field !== undefined) await screened(field);
     const available = await resolve(turn, approved);
     await guard();
-    return { source, approved, available, screened, guard };
+    async function checkProcedure(keys: readonly string[]) {
+      const current = await available.procedures();
+      if (!keys.length || keys.length !== current.size || keys.some((id) => !current.has(id)))
+        throw new EvidenceChanged();
+    }
+    async function reopenStep(step: Checkpoint, check: () => Promise<void>) {
+      if (step.tool === "procedure") await checkProcedure(step.proof?.preferred ?? []);
+      return verifiedPages(reader, turn, step, check);
+    }
+    return { source, approved, available, screened, guard, reopenStep, checkProcedure };
   }
 
   const discover: Discover = async (turn) => {
@@ -231,7 +258,7 @@ export function orchestrator(
 
   async function attempt(turn: Turn, hops: number): Promise<RunReport | undefined> {
     const { request, brief } = turn;
-    const { source, approved, available, screened, guard } = await prepare(turn);
+    const { source, approved, available, screened, guard, reopenStep, checkProcedure } = await prepare(turn);
     const { parallelism, maxSteps } = approved;
     let tools = available.tools;
     const run = await claim(db, source, turn, approved, sources, hops > 0);
@@ -260,15 +287,7 @@ export function orchestrator(
       await check();
       await run.spend(index);
     }
-    async function checkProcedure(keys: readonly string[]) {
-      const current = await available.procedures();
-      if (!keys.length || keys.length !== current.size || keys.some((id) => !current.has(id)))
-        throw new EvidenceChanged();
-    }
-    async function reopen(step: Checkpoint) {
-      if (step.tool === "procedure") await checkProcedure(step.proof?.preferred ?? []);
-      return verifiedPages(reader, turn, step, check);
-    }
+    const reopen = (step: Checkpoint) => reopenStep(step, check);
     // Workers receive only live source passages. Never feed an earlier model
     // reply into a later model as evidence.
     async function inputs(step: Step) {
@@ -293,7 +312,9 @@ export function orchestrator(
       const step = steps[i]!;
       if (deferred.has(step)) return;
       if (maxReplans && step.status === "evidence_changed" && limit()) return;
-      if (step.tool === "unavailable" || !tools.includes(step.tool)) step.status = "unavailable";
+      delete step.needsEvidence;
+      if (step.tool === "clarify") step.status = "needs_input";
+      else if (step.tool === "unavailable" || !tools.includes(step.tool)) step.status = "unavailable";
       else if (step.dependencies.some((n) => steps[n - 1]!.status !== "verified")) step.status = "waiting";
       else
         try {
@@ -343,9 +364,11 @@ export function orchestrator(
           );
           await guard();
           await check();
-          if (result.status === "answered") {
+          const dispute = result.status === "conflict" && approved.humanInput;
+          if (result.status === "answered" || dispute) {
             if (!receipt.evidence.length) throw new EvidenceChanged();
-            for (const claim of result.claims) await screened(claim.statement);
+            if (result.status === "answered")
+              for (const claim of result.claims) await screened(claim.statement);
             const { evidence, origins, preferred } = receipt;
             for (const n of step.dependencies) {
               const prior = steps[n - 1]!.proof!;
@@ -353,10 +376,14 @@ export function orchestrator(
             }
             step.proof = { evidence, origins, preferred };
             await reopen(step);
-            step.status = "verified";
-            answers.set(step, result.claims);
+            if (result.status === "answered") {
+              step.status = "verified";
+              answers.set(step, result.claims);
+            } else step.status = "conflict";
           } else {
             step.status = receipt.evidenceChanged ? "evidence_changed" : result.status;
+            if (approved.humanInput && step.status === "insufficient_evidence" && receipt.needsEvidence)
+              step.needsEvidence = true;
             if (
               step.status === "insufficient_evidence" &&
               receipt.needsEvidence &&
@@ -383,7 +410,7 @@ export function orchestrator(
         !(await available.procedures()).size
       )
         step.status = "unavailable";
-      if (step.status !== "verified") {
+      if (step.status !== "verified" && step.status !== "conflict") {
         delete step.proof;
         delete step.reused;
       }
@@ -404,18 +431,26 @@ export function orchestrator(
       // ask the model to propose a tool that has just lost its authority.
       if (
         change?.reason === "evidence" &&
-        change.steps.some((s) => s.tool !== "unavailable" && !tools.includes(s.tool))
+        change.steps.some((s) => isCapability(s.tool) && !tools.includes(s.tool))
       )
         return;
       await beforeModel();
-      const raw = await plan(structuredClone(brief), [...tools], maxSteps, structuredClone(change)).catch(
-        () => {
-          throw new Error("Planning unavailable");
-        },
-      );
+      const canAsk =
+        !!approved.humanInput &&
+        (history.length + Number(!!change) < maxReplans ||
+          (change?.reason === "evidence" && change.steps.some((s) => s.tool === "clarify")));
+      const raw = await plan(
+        structuredClone(brief),
+        [...tools],
+        maxSteps,
+        structuredClone(change),
+        canAsk,
+      ).catch(() => {
+        throw new Error("Planning unavailable");
+      });
       await guard();
       await check();
-      const proposed = validatedPlan(raw, maxSteps, change);
+      const proposed = validatedPlan(raw, maxSteps, change, canAsk);
       for (const step of proposed) await screened(step.question);
       return proposed;
     }
@@ -547,7 +582,7 @@ export function orchestrator(
         const { proof: _, running: __, ...result } = step;
         await screened(step.question);
         let citations: Passage[] = [];
-        if (result.status === "verified") {
+        if (result.status === "verified" || (result.status === "conflict" && step.proof)) {
           try {
             await inputs(step);
             citations = await reopen(step);
@@ -585,7 +620,10 @@ export function orchestrator(
       return results;
     }
 
-    async function assess(results: Result[]): Promise<{ results: Result[]; completion?: ObjectiveReport }> {
+    async function assess(
+      results: Result[],
+      cachedOnly = false,
+    ): Promise<{ results: Result[]; completion?: ObjectiveReport }> {
       const target = approved.objectiveVerification;
       if (!target || !results.length || results.some((r) => r.status !== "verified")) return { results };
       const unavailable: ObjectiveReport = { status: "blocked", reason: "unavailable" };
@@ -601,7 +639,7 @@ export function orchestrator(
           : undefined;
       const reused = !!receipt;
       if (!receipt) {
-        if (!verifyObjective) return { results, completion: unavailable };
+        if (!verifyObjective || cachedOnly) return { results, completion: unavailable };
         if (run.saved.calls >= approved.maxModelCalls)
           return { results, completion: { status: "blocked", reason: "budget" } };
         await beforeModel();
@@ -654,9 +692,39 @@ export function orchestrator(
       };
     }
 
+    function waiting(record: InputRecord, results: Result[], completion?: ObjectiveReport) {
+      const conflict = results.find((s) => s.status === "conflict" && s.question === record.focus);
+      return { ...report(results, undefined, completion), humanInput: present(record, conflict?.citations) };
+    }
+    async function finish(results: Result[], completion?: ObjectiveReport) {
+      if (approved.humanInput && !results.some((s) => s.status === "evidence_changed")) {
+        const record = question(turn, approved.humanInput, history.length + 1, steps, completion);
+        if (record) {
+          if (limit()) return report(results, limit(), completion);
+          await screened(record.focus);
+          await available.checkSource();
+          await guard();
+          await run.saveInput(record);
+          return waiting(record, results, completion);
+        }
+      }
+      return report(results, undefined, completion);
+    }
     try {
       await check();
       if (!tools.length || !plan) return report([], "capabilities");
+      if (run.saved.human_input) {
+        // A poll reopens evidence without retrying unrelated work or asking the provider again.
+        const { results, completion } = await assess(await collectResults(), true);
+        if (run.saved.human_input) {
+          if (run.saved.objective_check && completion?.status !== "incomplete") throw new Error(stopped);
+          await screened(run.saved.human_input.focus);
+          await available.checkSource();
+          await guard();
+          await check();
+          return waiting(run.saved.human_input, results, completion);
+        }
+      }
       if (!steps.length) {
         const { prior } = run;
         if (prior && limit() && !(run.unchanged && prior.steps.length)) return report([], limit());
@@ -686,9 +754,8 @@ export function orchestrator(
           else heldForCapability = true;
         }
         const { results, completion } = await assess(await executePlan());
-        if (heldForCapability) return report(results, undefined, completion);
-        if (!maxReplans || !steps.some((s) => s.status === "evidence_changed"))
-          return report(results, undefined, completion);
+        if (heldForCapability || !maxReplans || !steps.some((s) => s.status === "evidence_changed"))
+          return await finish(results, completion);
         if (limit()) return report(results, limit());
       }
     } catch (error) {
@@ -706,5 +773,5 @@ export function orchestrator(
       turn = await reload();
     }
   };
-  return { execute, discover, activeSpecialists };
+  return { execute, discover, activeSpecialists, input: inputService(db, scope, sources, prepare) };
 }

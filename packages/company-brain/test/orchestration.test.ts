@@ -1484,6 +1484,431 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
     );
   });
 
+  await t.test("human clarification and escalation", async (t) => {
+    const prompt = "أيّ إصدار نعتمد لهذه المهمة؟";
+    const ask = { tool: "clarify", question: prompt, dependencies: [] };
+    const answer = (request: string, text = "Use the published version") => ({
+      action: "answer",
+      request,
+      answer: text,
+    });
+    const escalate = (request: string) => ({ action: "escalate", request });
+    const enabled = { ...limits, maxReplans: 2, revision: "decisions", humanInput: { responder: actor } };
+    const shared = { ...enabled, humanInput: { responder: "peer", escalateTo: actor } };
+    async function join() {
+      const task = await start();
+      const personal = group(actor, true);
+      return personal.confirm((await personal.preview(task, "group", roster)).token);
+    }
+    t.beforeEach(() => {
+      policy = enabled;
+      proposed = [ask, search(first), { ...review, dependencies: [1, 2] }];
+    });
+    t.afterEach(() => {
+      policy = limits;
+      delete models.verifyObjective;
+      delete models.compare;
+      role = rejected = revoked = "";
+      roster = [actor, "peer"];
+      screenHook = async () => {};
+    });
+
+    await t.test(
+      "the planner can flag one decision only when allowed and cannot name a recipient",
+      async () => {
+        const model = groundedAnswers(async (prompt, input, _, schema) => {
+          assert.match(prompt, /one clarify/);
+          assert.match(JSON.stringify(schema), /"clarify"/);
+          assert.doesNotMatch(JSON.stringify(input), /responder|escalateTo/);
+          return { steps: [ask] };
+        });
+        const raw = await model.plan(brief, ["search"], 2, undefined, true);
+        assert.deepEqual(validatedPlan(raw, 2, undefined, true), [ask]);
+        assert.throws(() => validatedPlan(raw, 2));
+        for (const plan of [
+          [ask, { ...ask, question: "Another choice?" }],
+          [{ ...ask, responder: "peer" }],
+          [search(first), { ...ask, dependencies: [1] }],
+        ]) {
+          assert.throws(() => validatedPlan(plan, 2, undefined, true));
+        }
+        const before = calls();
+        for (const routing of [
+          { responder: "peer" },
+          { responder: actor, escalateTo: "outside" },
+          { responder: actor, escalateTo: actor },
+          { responder: " " },
+        ]) {
+          policy = { ...enabled, humanInput: routing };
+          await assert.rejects(brain().orchestrate(memory(), await start()));
+        }
+        assert.equal(calls(), before);
+        policy = limits;
+        await assert.rejects(brain().orchestrate(memory(), await start()), /Invalid orchestration plan/);
+      },
+    );
+
+    await t.test(
+      "independent work finishes before a durable wait, then the owner can replan within the original budget",
+      async () => {
+        const task = await start(),
+          before = calls();
+        const report = await brain().orchestrate(memory(), task);
+        assert.deepEqual(
+          report.steps.map((s) => s.status),
+          ["needs_input", "verified", "waiting"],
+        );
+        assert.equal(report.mode, "direct");
+        assert.equal(report.status, "partial");
+        assert.equal(report.calls, 4);
+        assert.equal(report.steps[1]?.citations[0]?.title, "rank");
+        const waiting = report.humanInput!;
+        assert.equal(waiting.focus, prompt);
+        assert.equal(waiting.assignee, actor);
+        assert.equal(waiting.backup, undefined);
+        assert.equal(waiting.reason, "clarify");
+        assert.equal(waiting.planRevision, 1);
+        await db.close();
+        db = open();
+        assert.deepEqual(await brain().pendingInput(memory(), task), waiting);
+        assert.deepEqual((await brain().orchestrate(memory(), task)).humanInput, waiting);
+        await assert.rejects(brain().pendingInput(memory("peer"), task));
+        await assert.rejects(brain().submitInput(memory(), task, "pass", escalate(waiting.id)));
+        const data = answer(waiting.id, "اعتمد النسخة المنشورة");
+        const saved = await brain().submitInput(memory(), task, "answer", data);
+        assert.ok(saved.status === "answered");
+        assert.deepEqual(saved.reference, { id: task.id, revision: "2" });
+        await assert.rejects(brain().submitInput(memory(), task, "replay", data));
+        const next = await memory().resume(task.id);
+        assert.equal(next.objective, brief.objective);
+        assert.equal(next.completionCheck, brief.completionCheck);
+        assert.equal(next.purpose, brief.purpose);
+        assert.deepEqual(next.constraints, [...brief.constraints, prompt + "\n" + data.answer]);
+        assert.equal(await brain().pendingInput(memory(), next), undefined);
+        assert.equal(calls() - before, 4);
+        proposed = [search(first)];
+        const result = await brain().orchestrate(memory(), saved.reference);
+        assert.equal(result.change, "instructions");
+        assert.equal(result.planRevision, 2);
+        assert.equal(result.calls, 8);
+        assert.equal(result.status, "verified");
+        assert.equal(result.humanInput, undefined);
+        assert.deepEqual(plans.at(-1), {
+          objective: brief.objective,
+          constraints: next.constraints,
+          completionCheck: brief.completionCheck,
+        });
+        assert.doesNotMatch(JSON.stringify(generations.at(-1)), /المنشورة/);
+      },
+    );
+
+    await t.test(
+      "bad payloads, screened text, changed permissions and revoked citations cannot advance the revision",
+      async () => {
+        const task = await start();
+        const id = (await brain().orchestrate(memory(), task)).humanInput!.id;
+        const before = calls();
+        const submit = (data: unknown) => brain().submitInput(memory(), task, "answer", data);
+        for (const data of [
+          null,
+          answer("another"),
+          answer(id, " "),
+          answer(id, "\u202e"),
+          answer(id, "x".repeat(2001)),
+          answer(id, "a\0b"),
+          { ...answer(id), actor: "owner" },
+          { ...escalate(id), to: "peer" },
+          { ...answer(id), action: "approveDraft" },
+        ])
+          await assert.rejects(submit(data));
+        rejected = "disallowed";
+        await assert.rejects(submit(answer(id, "dis\u202eallowed")));
+        rejected = "";
+        role = "change";
+        await assert.rejects(submit(answer(id)));
+        role = "";
+        policy = { ...enabled, maxSteps: 4 };
+        await assert.rejects(submit(answer(id)));
+        policy = enabled;
+        revoked = "rank/owner";
+        await assert.rejects(brain().pendingInput(memory(), task));
+        await assert.rejects(submit(answer(id)));
+        assert.equal(calls(), before);
+        assert.equal((await memory().resume(task.id)).revision, task.revision);
+        revoked = "";
+        const change = await memory().change(task, "revise", {
+          kind: "revise",
+          brief: { ...brief, objective: first },
+        });
+        await assert.rejects(submit(answer(id)));
+        assert.equal(await brain().pendingInput(memory(), change), undefined);
+      },
+    );
+
+    await t.test(
+      "only the designated participant can hand off once, stale cards cannot decide and the shared item stays open",
+      async () => {
+        policy = shared;
+        const joined = await join();
+        const added = await group().change(joined, "new", { kind: "add", text: first });
+        const item = (await group().summary(joined.id)).work[0]!.id;
+        const ref = await group().change(added, "prior", {
+          kind: "decide",
+          text: "Keep both languages",
+          item,
+        });
+        const waiting = (await group().orchestrate(ref, item)).humanInput!;
+        const before = calls();
+        assert.equal(waiting.assignee, "peer");
+        assert.equal(waiting.backup, actor);
+        const peer = group("peer");
+        assert.deepEqual(await peer.pendingInput(ref, item), waiting);
+        await assert.rejects(group().submitInput(ref, "wrong", answer(waiting.id), item));
+        await assert.rejects(
+          peer.submitInput(ref, "spoof", { ...escalate(waiting.id), to: "outside" }, item),
+        );
+        await assert.rejects(peer.submitInput(ref, "wrong", answer(waiting.id)));
+        roster = [actor, "stranger"];
+        await assert.rejects(peer.pendingInput(ref, item));
+        await assert.rejects(peer.submitInput(ref, "pass", escalate(waiting.id), item));
+        roster = [actor, "peer"];
+        const result = await peer.submitInput(ref, "pass", escalate(waiting.id), item);
+        assert.ok(result.status === "escalated");
+        const next = result.humanInput;
+        assert.notEqual(next.id, waiting.id);
+        assert.equal(next.assignee, actor);
+        assert.equal(next.escalated, true);
+        assert.equal(next.backup, undefined);
+        assert.deepEqual(await group().pendingInput(ref, item), next);
+        assert.deepEqual((await group().orchestrate(ref, item)).humanInput, next);
+        await assert.rejects(peer.submitInput(ref, "stale", answer(waiting.id), item));
+        await assert.rejects(group().submitInput(ref, "stale", answer(waiting.id), item));
+        await assert.rejects(group().submitInput(ref, "again", escalate(next.id), item));
+        role = "decide";
+        await assert.rejects(group().submitInput(ref, "denied", answer(next.id), item));
+        role = "";
+        const command = answer(next.id);
+        const saved = await group().submitInput(ref, "ok", command, item);
+        assert.ok(saved.status === "answered");
+        assert.equal(Number(saved.reference.version), Number(ref.version) + 1);
+        const updated = await group().summary(joined.id);
+        assert.equal(updated.work[0]!.state, "open");
+        assert.equal(updated.work[0]!.decision, "Keep both languages\n" + prompt + "\n" + command.answer);
+        assert.equal((await memory().resume(joined.id)).revision, joined.revision);
+        assert.equal(before, calls());
+        assert.doesNotMatch(JSON.stringify(updated), /private purpose/);
+      },
+    );
+
+    await t.test(
+      "a reply from a colleague cannot reset the original caller's budget or turn an instruction into evidence",
+      async () => {
+        policy = shared;
+        const ref = await join();
+        const prior = await group().orchestrate(ref);
+        const reply = await group("peer").submitInput(ref, "answered", answer(prior.humanInput!.id));
+        assert.ok(reply.status === "answered");
+        const before = calls();
+        proposed = [search(first)];
+        await assert.rejects(group("peer").orchestrate(reply.reference));
+        assert.equal(calls(), before);
+        const resumed = await group().orchestrate(reply.reference);
+        assert.equal(resumed.calls, prior.calls + 1);
+        assert.equal(calls(), before + 1);
+        assert.equal(resumed.steps[0]?.reused, true);
+        assert.equal(resumed.steps[0]?.citations[0]?.title, "rank");
+        assert.equal(resumed.planRevision, 2);
+        assert.equal(resumed.change, "instructions");
+        assert.doesNotMatch(JSON.stringify(generations.at(-1)), /published version/);
+        const row = await db.query(
+          "SELECT human_input FROM assignment_runs WHERE assignment=$1 AND group_version=$2",
+          [ref.id, ref.version],
+        );
+        assert.match(JSON.stringify(row.rows), /answeredAt/);
+        assert.doesNotMatch(JSON.stringify(row.rows), /published version|focus/);
+      },
+    );
+
+    await t.test(
+      "a competing answer and handoff have one winner, including a shared objective without items",
+      async () => {
+        policy = shared;
+        const ref = await join();
+        const input = (await group().orchestrate(ref)).humanInput!;
+        const attempts = await Promise.allSettled([
+          group("peer").submitInput(ref, "pass", escalate(input.id)),
+          group("peer").submitInput(ref, "respond", answer(input.id)),
+        ]);
+        const won = attempts.filter((a) => a.status === "fulfilled");
+        assert.equal(won.length, 1);
+        if (won[0]!.value.status === "escalated") {
+          const pending = await group().pendingInput(ref);
+          await group().submitInput(ref, "backup", answer(pending!.id));
+        }
+        const latest = await group().summary(ref.id);
+        assert.equal(Number(latest.version), Number(ref.version) + 1);
+        assert.equal(latest.objective, brief.objective + "\n" + prompt + "\nUse the published version");
+      },
+    );
+
+    await t.test(
+      "two simultaneous private replies cannot create two revisions or overwrite the winner",
+      async () => {
+        const ref = await start();
+        const input = (await brain().orchestrate(memory(), ref)).humanInput!;
+        const results = await Promise.allSettled(
+          ["first", "second"].map((a) => brain().submitInput(memory(), ref, a, answer(input.id, a))),
+        );
+        assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+        const saved = await memory().resume(ref.id);
+        assert.equal(saved.revision, "2");
+        assert.equal(
+          saved.constraints.at(-1),
+          prompt + "\n" + (results[0]!.status === "fulfilled" ? "first" : "second"),
+        );
+      },
+    );
+
+    await t.test(
+      "a verified plan with a missing clause asks only for the gap. Provider failure and delivery never ask",
+      async () => {
+        proposed = [search(first)];
+        policy = { ...enabled, objectiveVerification: "research" };
+        const task = await start();
+        const supported = (requirement: number) => ({
+          requirement,
+          verdict: "supported",
+          gap: "",
+          evidence: [{ source: 1, quote: "rank fusion constant of 60" }],
+        });
+        const response = (verdict: string) => ({
+          checks: [
+            supported(1),
+            supported(2),
+            { requirement: 3, verdict, gap: "both source pages", evidence: [] },
+          ],
+        });
+        models.verifyObjective = async (...args) => {
+          reviews.push(args);
+          return response("missing");
+        };
+        const result = await brain().orchestrate(memory(), task);
+        assert.equal(result.completion?.status, "incomplete");
+        assert.equal(result.humanInput?.focus, "both source pages");
+        assert.equal(result.humanInput?.reason, "missing");
+        const before = calls();
+        assert.deepEqual((await brain().orchestrate(memory(), task)).humanInput, result.humanInput);
+        assert.equal(calls(), before);
+        models.verifyObjective = async () => response("destination_required");
+        const destination = await brain().orchestrate(memory(), await start());
+        assert.equal(destination.completion?.status, "destination_required");
+        assert.equal(destination.humanInput, undefined);
+        models.verifyObjective = async () => {
+          throw new Error("transport");
+        };
+        const failure = await brain().orchestrate(memory(), await start());
+        assert.equal(failure.completion?.status, "blocked");
+        assert.equal(failure.humanInput, undefined);
+      },
+    );
+
+    await t.test(
+      "conflicting citations are rechecked on every read and cannot be disclosed after revocation",
+      async () => {
+        proposed = [search("Which source applies?")];
+        models.compare = async (_, __, pairs) => pairs.map(() => "conflict");
+        const reader = companyBrain({
+          db,
+          library,
+          models,
+          conflictResolution: {},
+          authorize: async () => true,
+          allowText: async () => true,
+          orchestration: async () => policy,
+        });
+        const task = await start();
+        const result = await reader.orchestrate(memory(), task);
+        assert.equal(result.steps[0]?.status, "conflict");
+        const pending = result.humanInput!;
+        assert.equal(pending.reason, "conflict");
+        assert.ok(pending.citations!.length >= 2);
+        assert.doesNotMatch(JSON.stringify(pending), /constant of 60|Private text/);
+        assert.deepEqual(await reader.pendingInput(memory(), task), pending);
+        const rows = await db.query("SELECT steps,human_input FROM assignment_runs WHERE assignment=$1", [
+          task.id,
+        ]);
+        assert.doesNotMatch(JSON.stringify(rows.rows), /example.org|Private text|constant of 60/);
+        revoked = "rank/owner";
+        await assert.rejects(reader.pendingInput(memory(), task));
+        await assert.rejects(reader.submitInput(memory(), task, "answer", answer(pending.id)));
+      },
+    );
+
+    await t.test("a genuine evidence gap is different from a failed verification", async () => {
+      const generate = models.generate,
+        verify = models.verify;
+      try {
+        proposed = [search(first)];
+        models.generate = async (_q, _p, missing) => {
+          missing?.();
+          return [];
+        };
+        const gap = await brain().orchestrate(memory(), await start());
+        assert.equal(gap.humanInput?.reason, "missing");
+        assert.equal(gap.humanInput?.focus, first);
+        models.generate = generate;
+        models.verify = async () => [false];
+        const failure = await brain().orchestrate(memory(), await start());
+        assert.equal(failure.steps[0]?.status, "insufficient_evidence");
+        assert.equal(failure.humanInput, undefined);
+      } finally {
+        models.generate = generate;
+        models.verify = verify;
+      }
+    });
+
+    await t.test(
+      "a capability gap allows a direction only. The last allowed call cannot start a reply loop",
+      async () => {
+        proposed = [{ tool: "unavailable", question: "Send the draft", dependencies: [] }];
+        const blocked = await brain().orchestrate(memory(), await start());
+        assert.equal(blocked.humanInput?.reason, "capability");
+        assert.equal(blocked.status, "blocked");
+        policy = { ...enabled, maxModelCalls: 1 };
+        const limit = await brain().orchestrate(memory(), await start());
+        assert.equal(limit.limit, "budget");
+        assert.equal(limit.humanInput, undefined);
+      },
+    );
+
+    await t.test("English and Arabic decision cards submit only the question token and action", async () => {
+      policy = shared;
+      const report = await group().orchestrate(await join());
+      const request = report.humanInput!;
+      for (const locale of ["ar", "en"] as const) {
+        const cards = collaborationCards(
+          locale,
+          new Map([
+            ["peer", "Participant"],
+            [actor, "Team coordinator"],
+          ]),
+        );
+        const card = cards.clarification(request).content;
+        assert.equal(card.rtl, locale === "ar");
+        assert.deepEqual(
+          card.actions.map((a) => a.data),
+          [{ action: "answer", request: request.id }, escalate(request.id)],
+        );
+        assert.match(JSON.stringify(card), /associatedInputs":"none/);
+        assert.match(JSON.stringify(card), /isRequired":true/);
+        assert.doesNotMatch(JSON.stringify(card), /owner|peer|private purpose|rank fusion/);
+        assert.doesNotMatch(JSON.stringify(cards.evidence(report)), /Action.Submit/);
+        assert.match(JSON.stringify(card), /Team coordinator/);
+        assert.equal(cards.clarification({ ...request, backup: undefined }).content.actions.length, 1);
+      }
+    });
+  });
+
   const adaptive = { ...limits, revision: "adaptive", maxReplans: 2 };
   await t.test("reordering work preserves the allowance of an unchanged specialist", async () => {
     policy = { ...adaptive, maxCallsPerSpecialist: 3 };
@@ -2025,6 +2450,29 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       assert.equal(replay.steps[2]?.citations[0]?.title, "review");
       assert.equal(calls() - before, 7);
       await queue().stop(id);
+    },
+  );
+
+  await t.test(
+    "an unattended clarification stops the watch and waits for the original private chat",
+    async () => {
+      policy = { ...adaptive, humanInput: { responder: actor } };
+      const { task } = await enrolled();
+      const latest = await edit(task, "Check the revised procedure");
+      proposed = [{ tool: "clarify", question: "Which version?", dependencies: [] }, search(first)];
+      assert.equal((await queue().next()).status, "stopped");
+      const before = calls();
+      const waiting = await brain().pendingInput(memory(), latest);
+      assert.equal(waiting?.focus, "Which version?");
+      assert.equal((await queue().next()).status, "idle");
+      const saved = await brain().submitInput(memory(), latest, "reply", {
+        action: "answer",
+        request: waiting!.id,
+        answer: "The published one",
+      });
+      assert.ok(saved.status === "answered");
+      assert.equal((await queue().next()).status, "idle");
+      assert.equal(calls(), before);
     },
   );
 

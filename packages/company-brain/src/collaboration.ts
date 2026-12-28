@@ -13,6 +13,8 @@ import {
   type WorkChange,
 } from "./progress.ts";
 import type { Request } from "./types.ts";
+import { consumeInput, type InputClaim, type InputService } from "./clarifications.ts";
+import type { Decide } from "./runs.ts";
 import type { Orchestrate } from "./orchestration.ts";
 import type { Discover } from "./capabilities.ts";
 import type { ActiveSpecialists } from "./specialists.ts";
@@ -68,6 +70,7 @@ export type Reader = {
   discover?: Discover;
   activeSpecialists?: ActiveSpecialists;
   orchestrate?: Orchestrate;
+  input?: InputService;
   answer: (request: Request, question: string, receipt: AnswerReceipt) => Promise<Answer>;
   reopen: (
     request: Request,
@@ -485,7 +488,15 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     requireAccess(citation && fingerprint(citation) === proof.fingerprint);
   }
 
-  async function change(input: SharedRef, activity: string, command: SharedChange): Promise<SharedRef> {
+  function change(ref: SharedRef, activity: string, command: SharedChange) {
+    return applyChange(ref, activity, command);
+  }
+  async function applyChange(
+    input: SharedRef,
+    activity: string,
+    command: SharedChange,
+    accept?: InputClaim,
+  ): Promise<SharedRef> {
     const ref = refOf(input);
     valid(activity);
     const work = isWorkChange(command) ? workChange(command) : undefined;
@@ -518,6 +529,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     );
     const g = s.group;
     if (g.version !== ref.version || g.revision !== ref.revision) {
+      requireAccess(!accept);
       // A redelivered activity can recover the last result, never replay it.
       const prior = await db.query(
         `SELECT 1 FROM assignment_group_events WHERE tenant=$1 AND assignment=$2
@@ -541,6 +553,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
         requireAccess(canChange(work, items, available));
       }
     }
+    await accept?.recheck();
     await s.checkAudience();
     const status =
       action === "cancel"
@@ -571,6 +584,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       );
       const updated = rows[0];
       requireAccess(updated);
+      if (accept) await consumeInput(tx, tenant, actor, ref, subject ?? "", accept);
       const item = work ? await saveWork(tx, tenant, updated, work) : null;
       // Findings have their own live disclosure checks. Even their existence
       // must stay out of the activity feed when access changes.
@@ -650,8 +664,18 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       };
     }
     const { brief, context } = await readWork();
+    const decide: Decide = (activity, instruction, accept) =>
+      applyChange(
+        refOf(s.group),
+        activity,
+        item
+          ? { kind: "decide", item, text: [...brief.constraints, instruction].join("\n") }
+          : { kind: "redirect", text: objective + "\n" + instruction },
+        accept,
+      );
     return {
       request: s.request(true),
+      decide,
       brief,
       group: { destination, lead, context },
       groupVersion: s.group.version,
@@ -674,6 +698,22 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     requireAccess(reader.discover);
     return reader.discover(await orchestrationTurn(ref.id, item, refOf(ref)));
   }
+  async function pendingInput(ref: SharedRef, item?: string) {
+    requireAccess(reader.input);
+    return reader.input.pending(await orchestrationTurn(ref.id, item, refOf(ref)));
+  }
+  async function submitInput(ref: SharedRef, activity: string, data: unknown, item?: string) {
+    requireAccess(reader.input);
+    const result = await reader.input.submit(
+      await orchestrationTurn(ref.id, item, refOf(ref)),
+      activity,
+      data,
+    );
+    if (result.status === "escalated") return result;
+    const { version } = result.reference;
+    requireAccess(version);
+    return { ...result, reference: { ...result.reference, version } };
+  }
   async function activeSpecialists(ref: SharedRef, item?: string) {
     requireAccess(reader.activeSpecialists);
     return reader.activeSpecialists(await orchestrationTurn(ref.id, item, refOf(ref)));
@@ -687,6 +727,8 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     change,
     discover,
     activeSpecialists,
+    pendingInput,
+    submitInput,
     orchestrate,
     orchestrationTurn,
   };

@@ -1,6 +1,7 @@
 import type { collaboration } from "./collaboration.ts";
 import type { WorkChange } from "./progress.ts";
 import type { Citation } from "./index.ts";
+import type { HumanInput } from "./clarifications.ts";
 import type { RunReport } from "./orchestration.ts";
 import type { ActiveSpecialist } from "./specialists.ts";
 import type { DraftPreview, DraftResult } from "./drafts.ts";
@@ -334,11 +335,92 @@ export function collaborationCards(
       content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
     };
   }
+  function clarification(input: HumanInput) {
+    const heading = input.escalated
+      ? local("Decision passed to you", "أُحيل القرار إليك")
+      : local("A decision is needed", "يلزم اتخاذ قرار");
+    const body = [
+      line(heading, true),
+      line(local("For ", "إلى ") + name(input.assignee)),
+      messageLine(input.focus),
+    ];
+    if (input.backup) {
+      const backup = name(input.backup);
+      if (backup === name(input.assignee)) throw new Error("Participant labels must distinguish responders");
+      body.push(
+        line(local("If unsure, pass this question to ", "عند الحاجة، يمكنك إحالة السؤال إلى ") + backup),
+      );
+    }
+    for (const page of input.citations ?? []) {
+      body.push(source(page));
+      if (page.via) body.push(source(page.via.source));
+    }
+    const prompts = {
+      clarify: local("Your answer", "إجابتك"),
+      conflict: local(
+        "The sources disagree. Which should guide this assignment?",
+        "تختلف المصادر. أيّها نعتمد لهذه المهمة؟",
+      ),
+      capability: local(
+        "This action is unavailable. How should the work proceed?",
+        "هذا الإجراء غير متاح. كيف نتابع العمل؟",
+      ),
+      missing: local(
+        "Which permitted source or narrower scope should we use?",
+        "ما المصدر المسموح به أو النطاق الأدق الذي نعتمده؟",
+      ),
+    };
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: {
+        type: "AdaptiveCard",
+        version: "1.3",
+        lang: locale,
+        rtl: ar,
+        body: [
+          ...body,
+          line(
+            local(
+              "Your reply guides this assignment only. Leave out credentials.",
+              "تُستخدم إجابتك لهذه المهمة فقط. لا تُدرج بيانات الدخول.",
+            ),
+          ),
+          {
+            type: "Input.Text",
+            id: "answer",
+            isMultiline: true,
+            isRequired: true,
+            maxLength: input.maxLength,
+            label: prompts[input.reason],
+            errorMessage: local("Enter your answer.", "أدخل إجابتك."),
+          },
+        ],
+        actions: [
+          {
+            type: "Action.Submit",
+            title: local("Save answer", "حفظ الإجابة"),
+            data: { action: "answer", request: input.id },
+          },
+          ...(input.backup
+            ? [
+                {
+                  type: "Action.Submit",
+                  title: local("Pass to backup", "إحالة إلى البديل"),
+                  associatedInputs: "none",
+                  data: { action: "escalate", request: input.id },
+                },
+              ]
+            : []),
+        ],
+      },
+    };
+  }
   // This attachment has no submit action. Showing an evidence report can
   // neither spend the organisation's budget nor mark a work item done.
   function evidence(report: RunReport) {
     const labels = {
       pending: local("Pending", "قيد الانتظار"),
+      needs_input: local("Waiting for a decision", "بانتظار القرار"),
       verified: local("Evidence verified", "تم التحقق من الدليل"),
       unavailable: local("Capability unavailable", "الإمكانية غير متاحة"),
       conflict: local("Sources disagree. A decision is needed.", "تختلف المصادر. يلزم اتخاذ قرار."),
@@ -451,7 +533,7 @@ export function collaborationCards(
         ),
       );
     for (const [i, step] of report.steps.entries()) {
-      if (step.specialist && step.tool !== "unavailable")
+      if (step.specialist && step.tool !== "unavailable" && step.tool !== "clarify")
         body.push(line(`${i + 1}. ${responsibilities[step.tool]}`, true), messageLine(step.question));
       else body.push(messageLine(`${i + 1}. ${step.question}`, true));
       const exhausted =
@@ -565,7 +647,7 @@ export function collaborationCards(
       },
     };
   }
-  return { invitation, contribution, summary, specialists, evidence, draft, draftResult };
+  return { invitation, contribution, summary, specialists, evidence, clarification, draft, draftResult };
 }
 
 // The activity ID and session are supplied by the authenticated host.

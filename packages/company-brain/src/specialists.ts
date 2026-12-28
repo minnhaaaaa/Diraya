@@ -26,6 +26,7 @@ export function needsSpecialists(steps: readonly Step[], tools: readonly Capabil
   for (const [i, step] of steps.entries()) {
     if (
       step.tool !== "unavailable" &&
+      step.tool !== "clarify" &&
       tools.includes(step.tool) &&
       step.dependencies.every((n) => ready.has(n))
     ) {
@@ -58,7 +59,11 @@ export async function research(
   reserve: () => Promise<void>,
 ) {
   const { tool, question } = task;
-  if (tool === "unavailable" || (tool === "search" ? focus !== undefined : !focus?.size))
+  if (
+    tool === "unavailable" ||
+    tool === "clarify" ||
+    (tool === "search" ? focus !== undefined : !focus?.size)
+  )
     throw new Error(stopped);
   let open = true;
   const receipt: AnswerReceipt = {

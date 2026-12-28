@@ -324,6 +324,43 @@ For a bound draft, use the latest private `drafts.execute(operation)` or `drafts
 
 See the [orchestration tests](test/orchestration.test.ts), [draft tests](test/drafts.test.ts) and [live walkthrough](../../TEAM.md#objective-completion-verification).
 
+### Human clarification and escalation
+
+Apply [assignments.sql](assignments.sql) and advance the server policy `revision`. To opt in, set a positive `maxReplans` and return `humanInput: { responder }` in the organisation's `orchestration` callback. Use the authenticated owner for personal chat. For a shared assignment, the organisation can supply `{ responder, escalateTo }` with two distinct IDs from the current roster. Resolve the same route for every authorised participant. Omit `humanInput` to disable the feature.
+
+The planner can flag one material choice with a `clarify` step. The runner holds dependent work, finishes independent searches and checkpoints one question before releasing the lease. A source conflict, a verified gap in the original request, an explicit request for more evidence or an unsupported action can also need direction. A provider failure, rejected claim or outstanding destination check alone leaves the result blocked or awaiting confirmation. The planner is instructed to avoid credentials and approval requests. The host must still screen model questions and replies for sensitive data. A reply cannot grant approval.
+
+1. Check `report.humanInput` separately from step and objective status. The report is for the initiating host. Associate its request ID with the current chat, reference and item on the server. Resolve display names for the permitted audience. The host handles delivery and confirms the message in the connected app.
+2. Read the current question under the assigned participant's verified identity. In private chat use `brain.pendingInput(memory, ref)`. In a group use `group.pendingInput(ref, itemId)`. Omit the item only for a shared goal with no work items. Recheck the audience and reference before displaying `cards.clarification(question)`. The English and Arabic cards require Adaptive Cards 1.3.
+3. Submit the activity's untrusted value through the matching session. An answer carries `{ action: "answer", request, answer }`. A handoff carries only `{ action: "escalate", request }`. Use the authenticated activity ID and the server's stored assignment reference. Reject stale or mismatched submissions. After an uncertain response, read the latest assignment and question before acting again.
+
+```ts
+// Personal chat
+const result = await brain.submitInput(memory, ref, activityId, value);
+if (result.status === "answered") {
+  const updated = await brain.orchestrate(memory, result.reference);
+  // Check the new report and original chat before delivery.
+}
+```
+
+```ts
+// Shared chat under the current responder's identity
+const result = await group.submitInput(ref, activityId, value, itemId);
+if (result.status === "escalated") {
+  // Replace the old request mapping. Recheck access for the new assignee.
+  const next = result.humanInput;
+} else {
+  // Only the initiating employee can resume this run in their authorised session.
+  const nextReference = result.reference;
+}
+```
+
+The assigned person can pass the question to the configured backup once. The previous token expires. There is no timer, external notification or automatic expansion of the audience. The [service](src/clarifications.ts) screens both the question and reply. The reply becomes a private constraint, an appended item decision or a revision of the shared goal. It cannot grant access, change reported progress to done, establish a fact or enter the Company Brain. Shared edits must fit the existing 2,000-character limit including the previous text and question. If no space remains, revise the item or goal directly.
+
+Reopening a pending question checks current sources without new model calls. A new plan requires remaining budget and revision capacity. Recheck changed constraints and decisions. Unchanged work can reuse freshly authorised pages. A background refresh that needs a decision stops its watch. Register a new watch only after the resumed research verifies.
+
+See the [runner tests](test/orchestration.test.ts) and [two-person release check](../../TEAM.md#human-clarification-and-escalation).
+
 ### Adaptive replanning
 
 Enable this for an organisation by returning a positive integer `maxReplans` from the existing policy callback and advancing its `revision`. Omit the field or use zero to keep the single-version behaviour. Apply [assignments.sql](assignments.sql) first. The upgrade preserves existing runs. Each replacement plan counts toward `maxReplans`. Every model request, including a failed proposal, counts against the same `maxModelCalls` allowance across compatible revisions and restarts.

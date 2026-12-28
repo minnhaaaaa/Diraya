@@ -1,3 +1,5 @@
+import { consumeInput, type InputClaim } from "./clarifications.ts";
+import type { Decide } from "./runs.ts";
 import type { Database } from "./db.ts";
 import { sourceLock, evidenceDrives } from "./db.ts";
 import { readableText } from "./ranking.ts";
@@ -178,13 +180,21 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
     return id ? resume(id) : fromActivity(activity);
   }
 
-  async function change({ id, revision }: AssignmentRef, activity: string, change: AssignmentChange) {
+  function change(ref: AssignmentRef, activity: string, edit: AssignmentChange) {
+    return applyChange(ref, activity, edit);
+  }
+  async function applyChange(
+    { id, revision }: AssignmentRef,
+    activity: string,
+    change: AssignmentChange,
+    accept?: InputClaim,
+  ) {
     text(activity);
     text(revision);
     const edit = structuredClone(change);
     const state = await load(id);
     await guard("change", id);
-    if (state.activity === activity) return resume(id);
+    if (state.activity === activity && !accept) return resume(id);
     if (state.revision !== revision) throw new Error("Assignment changed");
     const input = instruction(
       edit.kind === "revise" ? edit.brief : state,
@@ -210,6 +220,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
         throw new Error("Invalid assignment input");
     }
     await screen(input);
+    await accept?.recheck();
     await guard("change", id);
     await db.transaction(async (tx) => {
       if (state.drive || input.drive) await sourceLock(tx, tenant, true);
@@ -221,6 +232,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
         [...owner, id, revision, activity],
       );
       if (head.rows[0]) {
+        if (accept) await consumeInput(tx, tenant, actor, { id, revision }, "", accept);
         await insert(tx, tenant, head.rows[0], activity, input);
         // Pausing changes the revision, but preserves a confirmed check. Never copy a worker lease.
         if (carry && input.drive) {
@@ -238,6 +250,7 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
         }
         return;
       }
+      if (accept) throw new Error(unavailable);
       const replay = await tx.query(`SELECT 1 ${latest} WHERE ${owned} ${live} AND r.activity=$5`, [
         ...owner,
         id,
@@ -389,8 +402,21 @@ export function assignmentMemory({ db, chat, authorize, allowText }: Settings) {
       await confirm(id, revision);
     }
     await check();
+    const decide: Decide = async (activity, instruction, accept) => {
+      const next = await applyChange(
+        { id, revision },
+        activity,
+        {
+          kind: "revise",
+          brief: { objective, constraints: [...constraints, instruction], completionCheck, purpose },
+        },
+        accept,
+      );
+      return { id: next.id, revision: next.revision };
+    };
     return {
       request,
+      decide,
       brief: { objective, constraints, completionCheck },
       groupVersion: "0",
       subject: "",

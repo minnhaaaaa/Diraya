@@ -48,6 +48,7 @@ import { draftService, type DraftOptions } from "./drafts.ts";
 export type * from "./drafts.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
 export type { OrchestrationPolicy, Planner, Limits as OrchestrationLimits, Capability } from "./planning.ts";
+export type { HumanInput, InputResult } from "./clarifications.ts";
 export type { RunReport } from "./orchestration.ts";
 export type { ObjectiveVerifier, ObjectiveReport } from "./completion.ts";
 export type { Specialist, ActiveSpecialist } from "./specialists.ts";
@@ -403,6 +404,14 @@ export function companyBrain({
       if (resolution.disputed.length) {
         const links = await currentLinks();
         if (!links) return withhold("evidence_changed");
+        if (saved) {
+          for (const hit of resolution.disputed) {
+            const id = key(hit),
+              origin = origins.get(id);
+            saved.evidence.push(id);
+            if (origin) saved.origins[id] = key(origin);
+          }
+        }
         return {
           status: "conflict",
           message:
@@ -454,7 +463,7 @@ export function companyBrain({
     const claims = draft.value;
     if (!Array.isArray(claims) || claims.length > 8) return withhold("invalid_claim");
     if (!claims.length) {
-      if (saved?.focus && missing) saved.needsEvidence = true;
+      if (saved && missing) saved.needsEvidence = true;
       return withhold("no_answer");
     }
 
@@ -605,6 +614,7 @@ export function companyBrain({
     execute,
     discover: inspectTurn,
     activeSpecialists: activeForTurn,
+    input,
   } = orchestrator(
     db,
     scope,
@@ -625,7 +635,14 @@ export function companyBrain({
     collaboration(
       db,
       scope.tenant,
-      { answer, reopen, orchestrate: execute, discover: inspectTurn, activeSpecialists: activeForTurn },
+      {
+        answer,
+        reopen,
+        orchestrate: execute,
+        discover: inspectTurn,
+        activeSpecialists: activeForTurn,
+        input,
+      },
       options,
     );
   const background = (options: BackgroundOptions) =>
@@ -647,6 +664,12 @@ export function companyBrain({
     draftService({ db, scope, sources, orchestration, reopen, collaborate }, memory, options);
   async function discover(memory: AssignmentMemory, ref: AssignmentRef) {
     return inspectTurn(await memory.orchestration(scope, ref));
+  }
+  async function pendingInput(memory: AssignmentMemory, ref: AssignmentRef) {
+    return input.pending(await memory.orchestration(scope, ref));
+  }
+  async function submitInput(memory: AssignmentMemory, ref: AssignmentRef, activity: string, data: unknown) {
+    return input.submit(await memory.orchestration(scope, ref), activity, data);
   }
   async function activeSpecialists(memory: AssignmentMemory, ref: AssignmentRef) {
     return activeForTurn(await memory.orchestration(scope, ref));
@@ -671,6 +694,8 @@ export function companyBrain({
     drafts,
     discover,
     activeSpecialists,
+    pendingInput,
+    submitInput,
     orchestrate,
   };
 }
