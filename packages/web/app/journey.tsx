@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, useImperativeHandle } from "react";
 
-import { makeRibbon } from "./ribbon";
+import { TitleFrame } from "./title-frame";
 import { createFlight } from "./flight";
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
 function smooth(x: number) {
@@ -12,7 +12,7 @@ function smooth(x: number) {
 export function Journey({ folio }: { folio: boolean }) {
   return (
     <div className="world" aria-hidden>
-      {folio ? (
+      {folio && (
         <>
           <div className="architecture" />
           <svg className="currents" aria-hidden>
@@ -21,20 +21,8 @@ export function Journey({ folio }: { folio: boolean }) {
             <path strokeWidth="1.35" />
           </svg>
         </>
-      ) : (
-        <>
-          <canvas className="ribbon" />
-          <svg
-            className="thread"
-            viewBox="0 0 1000 600"
-            preserveAspectRatio="none"
-          >
-            {Array.from({ length: 12 }, (_, i) => (
-              <path key={i} />
-            ))}
-          </svg>
-        </>
       )}
+      {!folio && <TitleFrame />}
       <div className="verbs">
         {["FIND", "SHARE", "VERIFY"].map((word) => (
           <svg key={word} viewBox="0 0 1000 71" preserveAspectRatio="none">
@@ -59,75 +47,41 @@ export function Journey({ folio }: { folio: boolean }) {
             }}
           />
         ))}
-      {folio ? (
-        <>
-          <div className="colleague" />
-          <div className="colleague" />
-        </>
-      ) : (
-        <>
-          <canvas className="colleague" />
-          <canvas className="colleague" />
-        </>
-      )}
-      <div className="paper">
-        {Array.from({ length: 9 }, (_, i) => (
-          <div key={i} className="leaf">
+      <div className="colleague" />
+      <div className="colleague" />
+      {folio && (
+        <div className="paper">
+          {Array.from({ length: 9 }, (_, i) => (
+            <div key={i} className="leaf">
+              <b />
+              <i />
+              <i />
+              <i />
+              <i />
+              <i />
+              <i />
+              <i />
+            </div>
+          ))}
+          <div className="envelope">
+            <div />
             <b />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
           </div>
-        ))}
-        <div className="envelope">
-          <div />
-          <b />
+          <svg viewBox="0 0 100 100" className="seal">
+            <circle cx="50" cy="50" r="50" />
+            <path
+              d="M24 50L44 70L78 32"
+              fill="none"
+              stroke="black"
+              strokeWidth="10"
+              pathLength="1"
+              strokeDasharray="1"
+            />
+          </svg>
         </div>
-        <svg viewBox="0 0 100 100" className="seal">
-          <circle cx="50" cy="50" r="50" />
-          <path
-            d="M24 50L44 70L78 32"
-            fill="none"
-            stroke="black"
-            strokeWidth="10"
-            pathLength="1"
-            strokeDasharray="1"
-          />
-        </svg>
-      </div>
+      )}
     </div>
   );
-}
-
-// The loose outer strands follow the same pointer and scroll timeline.
-function weave(
-  paths: NodeListOf<SVGPathElement>,
-  time: number,
-  tilt: number,
-  pitch: number,
-  mobile: boolean,
-  reveal: number,
-) {
-  const center = 204;
-  const focus = 500 + tilt * 190;
-  const phase = time * 0.86 + reveal * 4;
-  paths.forEach((path, i) => {
-    const t = i / (paths.length - 1);
-    const wave = Math.sin(phase + t * 3.9);
-    const edge = mobile ? 210 : 244;
-    const dip = center + wave * 19 + pitch * 58;
-    const spread = (t - 0.5) * (mobile ? 76 : 155);
-    const lift = Math.cos(phase * 0.75 + t * 3) * 63;
-    path.setAttribute(
-      "d",
-      `M-10 ${edge + spread + lift} C180 ${edge - spread * 1.8 + lift} ${focus - 165} ${dip + spread - wave * 82} ${focus} ${dip}
-   S800 ${edge + spread * 1.7 - lift} 1010 ${edge - spread + lift}`,
-    );
-  });
 }
 
 export function animate(
@@ -137,16 +91,15 @@ export function animate(
   const flight = createFlight(stage);
   const cover = stage.querySelector<HTMLElement>(".cover");
   const architecture = stage.querySelector<HTMLElement>(".architecture");
-  const canvas = stage.querySelector<HTMLCanvasElement>(".ribbon");
-  const ribbon = canvas ? makeRibbon(canvas) : null;
-  const thread = stage.querySelector<SVGSVGElement>(".thread");
-  const strands = thread?.querySelectorAll("path");
+  const cinema = stage.querySelector<HTMLElement>(".cinema");
+  const ridge = stage.querySelector<HTMLElement>(".ridge");
+  const aperture = stage.querySelector<SVGGElement>(".title-frame g");
+  const ink = stage.querySelector<SVGPathElement>(".ink");
+  const examples = stage.querySelectorAll<HTMLElement>(".evidence");
   const verbs = stage.querySelectorAll<SVGSVGElement>(".verbs svg");
+
   const prints = stage.querySelectorAll<HTMLElement>(".print");
   const colleagues = stage.querySelectorAll<HTMLElement>(".colleague");
-  const companions = Array.from(colleagues, (el) =>
-    el instanceof HTMLCanvasElement ? makeRibbon(el, true) : null,
-  );
   const paper = stage.querySelector<HTMLElement>(".paper")!;
   const leaves = stage.querySelectorAll<HTMLElement>(".leaf");
   const seal = stage.querySelector<SVGElement>(".seal")!;
@@ -168,10 +121,6 @@ export function animate(
     height = stage.offsetHeight;
 
     flight?.resize(width, height);
-    ribbon?.resize(width, height);
-    companions.forEach((loop, i) =>
-      loop?.resize(colleagues[i].offsetWidth, colleagues[i].offsetHeight),
-    );
     scroll();
   }
   function scroll() {
@@ -201,13 +150,26 @@ export function animate(
     pitch = still ? 0 : pitch + (mouseY - pitch) * follow;
     const mobile = width < 768;
     const unfold = smooth(p);
-    if (canvas && ribbon) {
-      canvas.style.opacity = String(1 - smooth((p - 0.27) / 0.64));
-      if (p < 0.92) ribbon.draw(time, tilt, pitch, unfold);
-    }
-    if (thread && strands) {
-      thread.style.opacity = String(0.42 * (1 - smooth((p - 0.18) / 0.92)));
-      if (p < 1.4) weave(strands, time, tilt, pitch, mobile, unfold);
+    if (cinema && ridge && aperture && ink) {
+      const zoom = smooth((p - 0.26) / 0.49);
+      const scale = 1 + 7 * zoom ** 2;
+      aperture.setAttribute(
+        "transform",
+        `translate(${478 + 22 * zoom} ${125 + 135 * zoom}) scale(${scale}) translate(-478 -125)`,
+      );
+      ink.style.opacity = String(1 - smooth(p / 0.27));
+      cinema.style.opacity = String(1 - smooth((p - 0.79) / 0.21));
+      ridge.style.transform = `translate(${tilt * 3}%,${pitch * 2}%) scale(${1.06 + 0.016 * Math.sin(time * 0.46) + 0.24 * unfold})`;
+      ridge.style.opacity = String(1 - 0.5 * smooth((p - 0.79) / 0.21));
+      stage.classList.toggle("title-visible", p < 0.76);
+      examples.forEach((el, i) => {
+        const delta = p - (i ? 4 : 2);
+        const focus = 1 - smooth((Math.abs(delta) - 0.15) / 0.38);
+        const inactive = focus < 0.75;
+        if (el.inert !== inactive) el.inert = inactive;
+        el.style.opacity = String(focus);
+        el.style.transform = `translate(-50%,-50%) translateY(${Math.max(-1, Math.min(1, -delta)) * height * 0.32}px) perspective(1100px) rotateY(${tilt * 6 - 12 * (1 - focus)}deg) scale(${0.85 + 0.15 * focus})`;
+      });
     }
     if (cover && architecture) {
       cover.style.transform = "translateY(" + -Math.min(1, p) * height + "px)";
@@ -234,6 +196,7 @@ export function animate(
         (0.7 + 0.3 * visibility) +
         ")";
     });
+    const arrival = smooth((p - 0.76) / 0.24);
     const gather = smooth(p - 1),
       pair = smooth(p - 2),
       finish = smooth(p - 3);
@@ -242,89 +205,80 @@ export function animate(
           [20, 23],
           [76, 21],
           [26, 78],
-          [83, 76],
+          [79, 76],
         ]
       : [
           [14, 32],
-          [78, 23],
-          [25, 79],
-          [88, 67],
+          [80, 29],
+          [20, 73],
+          [86, 65],
         ];
     prints.forEach((print, i) => {
       const [x, y] = places[i];
       const side = x < 50 ? -1 : 1;
       const depth = 1 + gather * 3.2;
       const tx =
-        (x - 50) * width * 0.01 * depth * (1.75 - 0.75 * unfold) + tilt * 36;
+        (x - 50) * width * 0.01 * depth * (1.75 - 0.75 * arrival) +
+        tilt * (mobile ? 10 : 36);
       const ty =
-        (y - 50) * height * 0.01 * depth * (2.5 - 1.5 * unfold) +
+        (y - 50) * height * 0.01 * depth * (2.5 - 1.5 * arrival) +
         Math.sin(time * 0.85 + i) * 7 +
         pitch * 18;
-      const scale = 0.45 + 0.55 * unfold + gather * 0.95;
+      const scale = 0.45 + 0.55 * arrival + gather * 0.95;
       print.style.transform = `translate(-50%,-50%) translate3d(${tx}px,${ty}px,0) rotateY(${tilt * 8 + side * gather * 35}deg) scale(${scale})`;
       print.style.opacity = String(
-        smooth((p - 0.24) / 0.53) * (1 - smooth((gather - 0.55) / 0.4)),
+        arrival * (1 - smooth((gather - 0.55) / 0.4)),
       );
     });
-    colleagues.forEach((member, i) => {
+    colleagues.forEach((portrait, i) => {
       const side = i === 0 ? -1 : 1;
       const distance = 1 - pair + finish;
       const x =
         side * width * ((mobile ? 0.23 : 0.35) + distance * 0.58) + tilt * 14;
       const y = (mobile ? -height * 0.23 : 0) + Math.sin(time * 0.8 + i) * 6;
-      if (distance < 1)
-        companions[i]?.draw(time + i * 3, tilt * side, pitch, 0);
-      member.style.opacity = String(1 - distance);
-      member.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) rotate(${side * distance * 12}deg) scale(${1 - distance * 0.28})`;
+      portrait.style.opacity = String(1 - distance);
+      portrait.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) rotate(${side * distance * 12}deg) scale(${1 - distance * 0.28})`;
     });
-    const travel = flight?.draw(p, time, tilt, pitch);
-    const fan = travel?.fan ?? 1 - pair;
-    const foldIntoEnvelope = travel?.finish ?? finish;
-    if (!travel) {
-      const appear = smooth((p - 1.08) / 0.78);
-      const x = (mobile ? 0 : width * 0.237) * (1 - pair * 2 + finish * 2);
-      const y =
-        (mobile ? -height * 0.23 : 0) +
-        (1 - appear) * height * 0.6 +
-        Math.sin(time) * 6;
-      const scale =
-        appear *
-        (1 - pair + finish + 0.28 * Math.sin(Math.PI * (pair - finish)));
-      paper.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) scale(${scale}) rotateY(${tilt * 15 + fan * 12}deg)`;
+    if (flight) {
+      const {
+        fan,
+        finish: foldIntoEnvelope,
+        bank,
+      } = flight.draw(p, time, tilt, pitch);
+      leaves.forEach((leaf, i) => {
+        const turn =
+          (i - 4) * (fan * 9 + foldIntoEnvelope * 0.36) +
+          bank * 5 * Math.sin(i * 0.65 + time * 2) +
+          fan * 5 * Math.sin(time * 1.3 + i * 0.45);
+        leaf.style.transform =
+          "rotate(" +
+          turn +
+          "deg) translateY(" +
+          ((8 - i) * -1.2 + foldIntoEnvelope * 7) +
+          "%) rotateX(" +
+          foldIntoEnvelope * 12 +
+          "deg)";
+      });
+      envelope.style.transform =
+        "translateY(" + (1 - foldIntoEnvelope) * 95 + "%)";
+      envelope.style.opacity = String(foldIntoEnvelope);
+      seal.style.transform = "scale(" + smooth((p - 3.55) * 3) + ")";
+      seal.querySelector("path")!.style.strokeDashoffset = String(
+        1 - smooth((p - 3.77) * 5),
+      );
     }
-    leaves.forEach((leaf, i) => {
-      const turn =
-        (i - 4) * (fan * 9 + foldIntoEnvelope * 0.36) +
-        (travel?.bank ?? 0) * 5 * Math.sin(i * 0.65 + time * 2) +
-        fan * (travel ? 5 : 3) * Math.sin(time * 1.3 + i * 0.45);
-      leaf.style.transform =
-        "rotate(" +
-        turn +
-        "deg) translateY(" +
-        ((8 - i) * -1.2 + foldIntoEnvelope * 7) +
-        "%) rotateX(" +
-        foldIntoEnvelope * 12 +
-        "deg)";
-    });
-    envelope.style.transform =
-      "translateY(" + (1 - foldIntoEnvelope) * 95 + "%)";
-    envelope.style.opacity = String(foldIntoEnvelope);
-    seal.style.transform = "scale(" + smooth((p - 3.55) * 3) + ")";
-    seal.querySelector("path")!.style.strokeDashoffset = String(
-      1 - smooth((p - 3.77) * 5),
-    );
     const distance = p < 1 ? 0 : p - Math.round(p);
     const fade = smooth((Math.abs(distance) - 0.21) / 0.19);
     copy.style.opacity = String(
-      (1 - fade) * (cover ? smooth((p - 0.48) * 2) : 1),
+      (1 - fade) * (cover ? smooth((p - 0.48) * 2) : smooth((p - 0.76) / 0.18)),
     );
     copy.style.transform =
       "translate(-50%,-50%) translateY(" + -distance * height * 0.24 + "px)";
     copy.style.top =
       p <= 1.5
-        ? flight
+        ? cover
           ? (mobile ? 74 : 79) - (mobile ? 24 : 19) * unfold + "%"
-          : 69 - 19 * unfold + "%"
+          : 40 + 10 * unfold + "%"
         : mobile
           ? "68%"
           : flight && scene === 2

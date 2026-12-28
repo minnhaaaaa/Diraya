@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@fontsource-variable/bodoni-moda": "^6.0.0",
+    "@fontsource-variable/inter": "^6.0.1",
     "@fontsource-variable/manrope": "^6.0.0",
     "@fontsource-variable/plus-jakarta-sans": "^6.0.0",
     "@fontsource/anton": "^6.0.1",

@@ -8,7 +8,6 @@ import {
   ArrowUpRight,
   ArrowUp,
   Plus,
-  List,
   X,
 } from "@phosphor-icons/react";
 
@@ -68,6 +67,7 @@ const links = [
   ["FAQ", "#faq"],
 ];
 
+import { Evidence } from "./evidence";
 import { Cover } from "./cover";
 import { Journey, animate, Sound } from "./journey";
 // The first stroke of public/diraya.svg, in the original logo coordinates.
@@ -231,7 +231,9 @@ export default function Experience({
         from +
           (folio
             ? first * first * (3 - 2 * first) + Math.max(0, time - 6) / 7.5
-            : time / 7.5),
+            : Math.min(0.75, time / 7.5) +
+              Math.min(0.25, Math.max(0, time - 7) / 7.5) +
+              Math.max(0, time - 12) / 7.5),
       );
 
       window.scrollTo({
@@ -297,8 +299,22 @@ export default function Experience({
               {text}
             </a>
           ))}
-          {folio && (
-            <>
+          {!folio && (
+            <a
+              className="small-enterprise"
+              href="#enterprise"
+              onClick={() => {
+                close();
+                (
+                  document.getElementById("enterprise") as HTMLDetailsElement
+                ).open = true;
+              }}
+            >
+              Enterprise
+            </a>
+          )}
+          <>
+            {folio && (
               <a
                 href="#enterprise"
                 onClick={() => {
@@ -310,24 +326,26 @@ export default function Experience({
               >
                 Enterprise
               </a>
-              <button
-                className="replay"
-                onClick={() => {
-                  window.scrollTo({ top: 0, behavior: "instant" });
-                  setMenu(false);
-                  setTake((n) => n + 1);
-                  setPhase("opening");
-                  replayAudio.current?.();
-                  menuButton.current?.focus({ preventScroll: true });
-                }}
-              >
-                Replay with sound
-              </button>
+            )}
+            <button
+              className="replay"
+              onClick={() => {
+                window.scrollTo({ top: 0, behavior: "instant" });
+                setMenu(false);
+                setTake((n) => n + 1);
+                setPhase("opening");
+                replayAudio.current?.();
+                menuButton.current?.focus({ preventScroll: true });
+              }}
+            >
+              Replay with sound
+            </button>
+            {folio && (
               <a href="/">
                 Draft 1 <ArrowUpRight />
               </a>
-            </>
-          )}
+            )}
+          </>
         </nav>
         <div className="flex items-center gap-4 lg:gap-8">
           <Sound replay={replayAudio} />
@@ -348,7 +366,7 @@ export default function Experience({
             className={
               folio
                 ? "index-toggle"
-                : "grid place-items-center size-11 md:hidden"
+                : "menu-toggle grid place-items-center size-11"
             }
             aria-label="Menu"
             aria-expanded={menu}
@@ -357,7 +375,23 @@ export default function Experience({
               setMenu(!menu);
             }}
           >
-            {folio ? menu ? "[ Close ]" : "[ Menu ]" : menu ? <X /> : <List />}
+            {folio ? (
+              menu ? (
+                "[ Close ]"
+              ) : (
+                "[ Menu ]"
+              )
+            ) : menu ? (
+              <X />
+            ) : (
+              <svg viewBox="0 0 28 16" width="28" aria-hidden>
+                <path
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  d="M0 3H28M0 13H28"
+                />
+              </svg>
+            )}
           </button>
         </div>
       </header>
@@ -366,6 +400,13 @@ export default function Experience({
           <div id="story" />
           <div className="stage" ref={stage} data-scene={scene}>
             <Journey folio={folio} />
+            {!folio && (
+              <Evidence
+                question={questions[1][0]}
+                answer={questions[1][1]}
+                pause={close}
+              />
+            )}
             {folio && (
               <Cover
                 key={take}
@@ -389,7 +430,13 @@ export default function Experience({
                     <br />
                     <span>{second}</span>
                   </h1>
-                  <p>{description}</p>
+                  <p>
+                    {!folio && scene === 1
+                      ? "Ask a question in Teams. Diraya checks the documents you can open and points to the passage behind the answer."
+                      : !folio && scene === 3
+                        ? "After you approve a reply, Diraya checks the saved Outlook draft against your wording. You decide when to send it."
+                        : description}
+                  </p>
                 </div>
               </div>
             </div>

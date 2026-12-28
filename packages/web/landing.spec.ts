@@ -51,12 +51,13 @@ test("touch layout, manual chapters, keyboard, enterprise and FAQ", async ({
   await expect(page.locator(".colleague").first()).toHaveCSS("opacity", "1");
   await expect(page.locator(".colleague").first()).toHaveCSS(
     "background-image",
-    "none",
+    /colleagues.webp/,
   );
-  await expect(page.locator(".print").first()).toHaveCSS("opacity", "0");
+  await expect(page.locator(".cinema")).toHaveCSS("opacity", "0");
   await page.getByLabel("Previous chapter").click();
   await expect(page.locator("h1")).toContainText("source.");
-  await page.getByText("Enterprise", { exact: true }).click();
+  await page.getByLabel("Menu").click();
+  await page.getByRole("link", { name: "Enterprise", exact: true }).click();
   await expect(page.locator("details[open]")).toContainText("subscription");
   await page.locator("summary").first().click();
   await expect(page.locator("details[open]")).toContainText("in development");
@@ -96,9 +97,11 @@ test("scroll reverses the camera and mixes the corresponding score", async ({
       })
       .toBe(true);
   }
-  const row = page.locator(".thread path").first();
-  const before = await row.getAttribute("d");
-  await expect.poll(() => row.getAttribute("d")).not.toEqual(before);
+  const row = page.locator(".ridge");
+  const cameraPosition = () =>
+    row.evaluate((el) => getComputedStyle(el).transform);
+  const before = await cameraPosition();
+  await expect.poll(cameraPosition).not.toEqual(before);
 });
 
 test("the first wheel gesture takes over from autoplay", async ({ page }) => {
@@ -126,9 +129,12 @@ test("folio opening, menu, story and first draft link", async ({ page }) => {
   await page.getByLabel("Menu").click();
   await page.getByText("Draft 1").click();
   await expect(page).toHaveURL("/");
-  await expect(page.locator(".thread")).toBeVisible();
-  await expect(page.locator(".ribbon")).toBeVisible();
-  await expect(page.locator(".print")).toHaveCount(4);
+  await expect(page.locator(".title-frame")).toBeVisible();
+  await expect(page.locator(".orbit,.paper,.seal")).toHaveCount(0);
+  await expect(page.locator(".ink")).toHaveCSS("opacity", "1");
+  await page.getByRole("button", { name: "Scroll to explore" }).click();
+  await expect(page.locator(".ink")).toHaveCSS("opacity", "0");
+  await expect(page.locator(".copy")).toHaveCSS("opacity", "1");
 });
 
 test("replay explicitly starts the intro from the final chapter even with reduced motion", async ({
@@ -181,4 +187,89 @@ test("fresh Draft 2 shows the intro before the moving fan and continuous ink", a
   await expect(paper).toHaveAttribute("data-checkpoint", "flight", {
     timeout: 8000,
   });
+});
+
+test("gallery source and verification examples work at phone and desktop widths", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const [width, height] of [
+    [320, 600],
+    [390, 844],
+    [768, 1024],
+    [1280, 800],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/");
+    await page.getByLabel("Menu").click();
+    await page.locator("nav").getByText("How it works").click();
+    const source = page.locator(".source-example");
+    await expect(source).toBeInViewport({ ratio: 0.99 });
+    await expect(source).toHaveCSS("opacity", "1");
+    await source.getByRole("button").press("Enter");
+    await expect(source.getByRole("button")).toBeFocused();
+    await expect(source).toContainText("in either language");
+    const fits = async (selector: string) =>
+      page.evaluate((sel) => {
+        const box = document.querySelector(sel)!.getBoundingClientRect();
+        const text = document.querySelector(".copy")!.getBoundingClientRect();
+        return (
+          box.top >=
+            document.querySelector("header")!.getBoundingClientRect().bottom &&
+          (box.bottom <= text.top || box.left >= text.right)
+        );
+      }, selector);
+    expect(await fits(".source-example")).toBe(true);
+    await page.getByLabel("Next chapter").click();
+    await expect(page.locator("h1")).toContainText("a colleague.");
+    await page.getByLabel("Next chapter").click();
+    await expect(page.locator("h1")).toContainText("result.");
+    const draft = page.locator(".draft-example");
+    await expect(draft).toHaveCSS("opacity", "1");
+    await draft.getByRole("button").press("Space");
+    await expect(draft.getByRole("button")).toBeFocused();
+    await expect(draft.getByRole("status")).toHaveText(/words match/);
+    await expect(draft).toContainText("Read back from draft");
+    expect(await fits(".draft-example")).toBe(true);
+    await draft.getByText("Return to draft").click();
+    await expect(draft).toContainText("Re: Language support");
+  }
+});
+
+test("title opens through the I and rewinds on scroll", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".opening")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const seek = async (p: number) =>
+    page.evaluate(
+      (position) =>
+        window.scrollTo({ top: innerHeight * position, behavior: "instant" }),
+      p,
+    );
+  const ink = page.locator(".ink");
+  await expect(ink).toHaveCSS("opacity", "1");
+  await seek(0.3);
+  await expect(ink).toHaveCSS("opacity", "0");
+  await expect(page.locator(".copy")).toHaveCSS("opacity", "0");
+  await seek(1);
+  await expect(page.locator(".copy")).toHaveCSS("opacity", "1");
+  await expect(page.locator(".print")).toHaveCount(4);
+  await expect(page.locator(".print").first()).toHaveCSS("opacity", "1");
+  await expect(page.locator(".ridge")).toHaveCSS(
+    "background-image",
+    /hajar.webp/,
+  );
+  await expect(page.locator(".title-frame g")).toHaveAttribute(
+    "transform",
+    /scale\(8\)/,
+  );
+  await seek(0);
+  await expect(ink).toHaveCSS("opacity", "1");
+  await page.getByLabel("Menu").click();
+  await page.getByText("Replay with sound").click();
+  await expect(page.locator(".opening")).toBeVisible();
+  await expect(page.getByLabel("Sound", { exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 });

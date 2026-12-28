@@ -11,6 +11,9 @@ importers:
       '@fontsource-variable/bodoni-moda':
         specifier: ^6.0.0
         version: 6.0.0
+      '@fontsource-variable/inter':
+        specifier: ^6.0.1
+        version: 6.0.1
       '@fontsource-variable/manrope':
         specifier: ^6.0.0
         version: 6.0.0
@@ -69,6 +72,9 @@ packages:
 
   '@fontsource-variable/bodoni-moda@6.0.0':
     resolution: {integrity: sha512-GZzd3eTezwHWBPZ5xxlEkTIi/hZF3cyViyf0L3xvhLcBWg6PzLu30gtuUPUMMOIR2hxuMIB0BMUBcNyn5ZeMMw==}
+
+  '@fontsource-variable/inter@6.0.1':
+    resolution: {integrity: sha512-VFakf7imBMTVCdtuReS2pq/Bg7oD+aN6iEl50LgA9Xtw8+IiI94JDRfTNhzbtSrOB5a30GddSB0xLOxqvaa8Hw==}
 
   '@fontsource-variable/manrope@6.0.0':
     resolution: {integrity: sha512-O4giCPekPifcPoOHtKctNVySRelMBhV90JWQr5hWvU/nwRndJ2vl18owMAxeGh4mn2FY2L4+nEyBKLt2wxm9nQ==}
@@ -849,6 +855,8 @@ snapshots:
     optional: true
 
   '@fontsource-variable/bodoni-moda@6.0.0': {}
+
+  '@fontsource-variable/inter@6.0.1': {}
 
   '@fontsource-variable/manrope@6.0.0': {}
 
