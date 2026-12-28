@@ -24,17 +24,44 @@ Use a dedicated test project with an approved budget. Review the project's billi
 
 Both commands use [the same public implementation facts](test/provider-cases.ts) in two in-memory PDFs, isolated PostgreSQL with pgvector and the selected live API. They never read a customer drive or local PDF. Four questions cover English and Arabic answers from both English and Arabic text. Two questions lack evidence. Inspect the retrieved rank, answer wording, exact source, page and version. The tagged Arabic text tests extraction only. Scanned pages, live access checks, realistic questions and Teams rendering still require [joint acceptance](../../TEAM.md#checkpoints).
 
+## Production configuration
+
+Use the [production setup](src/production.ts) on the server. The organisation supplies its approved operating limits and the authenticated host supplies current access decisions. Keep connection strings, tokens and provider keys out of profiles, client bundles and logs.
+
+### Prepare PostgreSQL and PDF processing
+
+1. Stop older workers and review the [upgrade notes](#connect-the-host). Give the migration job `DIRAYA_MIGRATION_DATABASE_URL` for the target database. Run `pnpm db:migrate` from this package. It takes a transaction lock, applies [schema.sql](schema.sql) and [assignments.sql](assignments.sql) in order and checks the result before committing. The job needs permission to install pgvector or an existing installation. Keep this credential out of the application and workers.
+2. Give the service `DIRAYA_DATABASE_URL` for the same database and schema with a runtime role. Provide schema usage, execution of the SQL functions and the [required table permissions](src/production-db.ts). The runtime checks read and insert privileges across the service tables and update and delete privileges where used. It never creates tables or installs extensions.
+3. Use a `postgresql://` or `postgres://` URL with user, password, host and database. Percent-encode credentials. TLS certificate and host verification are always on. Omit URL parameters or use only `?sslmode=verify-full`. Set `DIRAYA_DATABASE_CA` to the trusted PEM certificate bundle if a private CA is needed. `DIRAYA_DATABASE_POOL_SIZE` is the maximum number of connections per runtime pool and defaults to 10. Size all replicas together.
+4. Supply one approved profile as JSON in `DIRAYA_ORGANISATION`. Run `pnpm production:check` in the execution image with the runtime identity. It checks the profile, database, pgvector, table grants, Poppler and the Arabic and English Tesseract language packs. It performs no migration or external API call. Repeat for each organisation. The check cannot establish actual Microsoft consent, provider availability or OCR accuracy.
+
+### Configure one organisation
+
+The host can also pass a trusted object matching [`ProductionProfile`](src/production.ts) from its configuration store. Resolve the tenant independently before loading it. Unknown fields, duplicate drives, unregistered links and invalid limits fail at startup.
+
+| Profile field | Value supplied by the organisation or operator |
+|---|---|
+| `tenant` | The verified organisation ID. The host must resolve the same ID. |
+| `libraries`, `primary`, `linked` | An array of `{ drive, host }` entries with Graph drive IDs and lowercase SharePoint hostnames, the primary drive ID and optional related drive IDs. Registration permits an admin to select a granted library. It gives no employee access. |
+| `operations` | Explicit subset of `read`, `generate`, `sync`, `index`, `extract` and `compare`. The first PDF question needs read and generation. Indexing needs sync and index. Enable extraction for the knowledge graph and comparison for linked evidence only with approval. |
+| `limits` | Required `revision`, `tools`, `maxSteps`, `parallelism` and `maxModelCalls`. Choose tools from the [supported capabilities](src/planning.ts). Optional fields are `maxCallsPerSpecialist`, `maxReplans`, `allowIntake` and `allowSpecialistHelp`. Omitted switches and replanning are off. New questions need intake and an applicable search tool. |
+| `workers` | Optional `librariesMs` and `assignmentsMs` polling intervals from 1,000 to 2,147,483,647 milliseconds. Omitting an interval disables that loop. Assignment refresh also needs a background permission callback and an explicit watch. |
+
+The service uses only tools allowed by both the profile and the live assignment and applies the lower limit for each budget. The live host provides responders, objective checks, write intents and destinations separately. Keep the deployment profile consistent across the host and workers. Advance the profile revision and rebuild those instances when settings change. Use the live permission callbacks for immediate revocation.
+
 ## Microsoft 365 server integration
 
-Use [`microsoft365`](src/microsoft365.ts) in the authenticated Node.js host and its workers. Apply [schema.sql](schema.sql) followed by [assignments.sql](assignments.sql) in the same PostgreSQL database. Construct one instance per verified organisation. Keep its callbacks, credentials, session handles and returned routing data on the server.
+Open one checked PostgreSQL pool per process. Construct a [configured service](src/production.ts) for each verified organisation at startup and reuse it across requests. The service checks the model callbacks and embedding space against registered sources. A changed embedding space requires reindexing. Keep the lower-level [Microsoft 365 adapter](src/microsoft365.ts) behind the same server boundary.
 
 ```ts
-import { microsoft365, postgres } from "./packages/company-brain/src/index.ts";
+import {
+  openProductionDatabase, productionMicrosoft365, readProductionProfile,
+} from "./packages/company-brain/src/index.ts";
 
-const service = microsoft365({
+const storage = await openProductionDatabase();
+const service = await productionMicrosoft365(storage.db, readProductionProfile(), {
   tenant,
   brain: {
-    db: postgres(pool),
     models: organisationModels,
     authorize: checkOperation,
     allowText: checkContent,
@@ -42,8 +69,6 @@ const service = microsoft365({
     microsoftMessages: { delegated: currentMessageGrant },
   },
   sharePoint: {
-    primary: libraryId,
-    hosts: registeredLibraryHosts,
     grant: currentLibraryGrant,
     lookup: approvedSearchPhrase,
   },
@@ -59,7 +84,7 @@ const service = microsoft365({
 });
 ```
 
-The names on the right are host dependencies. The complete [offline integration test](test/microsoft365.test.ts) exercises these interfaces. For the first tenant check, provide the following.
+The names on the right are host dependencies. The [configuration checks](test/production.test.ts) and [integration tests](test/microsoft365.test.ts) exercise these interfaces. Close the pool if setup fails. On normal shutdown, drain all work before calling `await storage.close()`. For the first tenant check, provide the following.
 
 - **Identity.** Resolve the tenant before choosing a service. Verify the signed Teams activity, employee, eligibility, personal or group conversation, activity ID, language and optional time zone. Supply `current()` to recheck that exact session. Bind the event and its text or card submission to the same verified activity. Derive purpose and absolute retention expiry in `opening`. Verify admin sessions separately. The card renderer accepts IANA zones and maps `Arabian Standard Time` to `Asia/Dubai`. It labels times in UTC if the supplied zone is unknown.
 - **Policy and models.** Supply the organisation’s [provider](#connect-the-host), intake interpreter, planner, embeddings, answer and objective verifiers. For a research question the current policy must permit intake and search and enable [research objective verification](#objective-completion-verification). Enforce content, cost and operation limits server-side. Configure [message grants](#private-microsoft-365-search), [collaboration](#multiplayer-collaboration) and [destinations](#assignment-execution) only for approved operations.
@@ -91,11 +116,21 @@ A concurrent scan or reconnect can invalidate this work. The lookup never advanc
 
 ### Running the workers
 
-Start `service.runLibraries(signal, intervalMs, report)` outside request handlers. The supervisor polls current selection, runs one indexing loop per registered, selected drive and retires the old loops on a scope change. Stop it with the process shutdown signal. Record the tenant, drive and outcome. Use one supervisor per organisation and a polling interval of at least one second.
+In the dedicated worker process, start only the loops enabled in the profile. Use an abort signal tied to process shutdown. A second start on the same service is rejected. A supervisor failure stops its sibling and drains both before returning the error.
+
+```ts
+try {
+  await service.runWorkers(shutdownSignal, reportWorkerEvent);
+} finally {
+  await storage.close();
+}
+```
+
+This example assumes a dedicated pool for this worker. When sharing a pool, close it after all services have drained. The [event](src/production.ts) carries a tenant plus a library ID and outcome or an assignment status. Keep operational events server-side. Run one library supervisor per organisation outside request handlers. The supervisor polls current selection, runs one indexing loop per registered, selected drive and retires the old loops on a scope change. Stop it with the process shutdown signal. Record the tenant, drive and outcome.
 
 The library worker follows Graph’s `Retry-After`, backs off when throttled without a delay and stops a scan on a repeated next-page link. A service metadata denial keeps the file pending for retry. Three failed attempts raise an attention flag when the last retry interval expires. The host should alert the admin to check the grant. A delegated denial always withholds the file. The worker awaits the reporting callback and stops the supervisor on rejection. Shutdown signals also cancel outstanding SharePoint requests.
 
-[Background research](#background-orchestration) requires a separate grant. For a verified private result with a plan revision, pass `{ reference: reply.reference, planRevision: reply.planRevision }` to `(await service.watches(session)).watch(...)`. Save the returned watch ID on the server. Use the verified shared report and optional work item for a group. Run `service.runAssignments(signal, intervalMs, report)` independently. It reconstructs the original access context and checks changed evidence. It cannot send mail or publish an update. Use `stop(watchId)` on the session’s watch service to withdraw the watch.
+[Background research](#background-orchestration) requires a separate grant. For a verified private result with a plan revision, pass `{ reference: reply.reference, planRevision: reply.planRevision }` to `(await service.watches(session)).watch(...)`. Save the returned watch ID on the server. Use the verified shared report and optional work item for a group. Set `workers.assignmentsMs` to enable the independent assignment loop. It reconstructs the original access context and checks changed evidence. It cannot send mail or publish an update. Use `stop(watchId)` on the session’s watch service to withdraw the watch.
 
 See the [two-account live walkthrough](../../TEAM.md#microsoft-365-server-integration). Real Teams delivery, provider usage and tenant access still require that walkthrough.
 

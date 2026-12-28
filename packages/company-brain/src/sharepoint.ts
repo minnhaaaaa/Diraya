@@ -53,6 +53,12 @@ async function readPDF(response: Response, limit = MAX_BYTES) {
   return Buffer.concat(chunks);
 }
 
+export function validateLibrary(drive: string, host: string) {
+  checkPathPart(drive);
+  if (typeof host !== "string" || !/^[a-z0-9-]+\.sharepoint\.com$/.test(host))
+    throw new Error("Invalid SharePoint host");
+}
+
 export function sharePoint(
   scope: Scope,
   host: string,
@@ -60,8 +66,7 @@ export function sharePoint(
   request: typeof fetch = fetch,
   shutdown?: AbortSignal,
 ): Library & { searchPDFs(reader: string, phrase: string): Promise<FileRef[]> } {
-  checkPathPart(scope.drive);
-  if (!/^[a-z0-9-]+\.sharepoint\.com$/.test(host)) throw new Error("Invalid SharePoint host");
+  validateLibrary(scope.drive, host);
   const drive = root + "/drives/" + scope.drive;
   const delta = drive + "/root/delta";
   function deadline(ms: number) {

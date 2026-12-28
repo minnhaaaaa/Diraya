@@ -11,7 +11,7 @@ type Event =
   | "sync_error"
   | Exclude<Awaited<ReturnType<Brain["indexNext"]>>, "idle">;
 
-function validateInterval(ms: number) {
+export function validateInterval(ms: number) {
   if (!Number.isSafeInteger(ms) || ms < 1000 || ms > 2_147_483_647)
     throw new Error("Invalid polling interval");
 }

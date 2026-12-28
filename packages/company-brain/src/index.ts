@@ -20,6 +20,9 @@ import {
   type EvidenceKeys,
 } from "./collaboration.ts";
 export type { CollaborationOptions, SharedChange, SharedRef, Roster } from "./collaboration.ts";
+export { openProductionDatabase } from "./production-db.ts";
+export { productionMicrosoft365, readProductionProfile } from "./production.ts";
+export type { ProductionProfile, ProductionHost, WorkerEvent } from "./production.ts";
 export { microsoft365 } from "./microsoft365.ts";
 export type {
   Microsoft365Options,

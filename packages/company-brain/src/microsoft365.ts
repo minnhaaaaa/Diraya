@@ -12,7 +12,7 @@ import { selection, sourceManagement, type SourceCommand } from "./sources.ts";
 import { teamsRoster } from "./teams.ts";
 import type { Request, Scope } from "./types.ts";
 import type { BackgroundOptions } from "./background.ts";
-import { runBackgroundWorker, runWorker } from "./worker.ts";
+import { runBackgroundWorker, runWorker, validateInterval } from "./worker.ts";
 import { setTimeout as wait } from "node:timers/promises";
 
 type BrainSettings = Parameters<typeof companyBrain>[0];
@@ -604,7 +604,7 @@ export function microsoft365<Session, AdminSession = Session>(
   ) {
     const failed = new AbortController();
     const signal = AbortSignal.any([shutdown, failed.signal]);
-    requireAccess(Number.isSafeInteger(intervalMs) && intervalMs >= 1000 && intervalMs <= 2147483647);
+    validateInterval(intervalMs);
     const running = new Map<string, { stop: AbortController; done: Promise<void> }>();
     let revision: string | undefined;
     const stop = async () => {
