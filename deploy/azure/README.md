@@ -25,9 +25,33 @@ The [test](smoke.sh) uses a new internal Docker network, disposable TLS credenti
 - **Azure operator** — Confirm the subscription, resource group, region, network route and authority to create the Azure Bot with that app ID and tenant. Verify the directory IDs explicitly when Azure and the trial have different owners. The subscription's Contributor role alone does not establish Microsoft 365 permissions. Avoid creating a duplicate registration in the wrong directory.
 - **Both** — Confirm the approved Graph grants and one library. The current host checks the administrator's delegated access and the service's ability to read the [library root](https://learn.microsoft.com/graph/api/driveitem-get). The worker uses application access to follow [drive changes](https://learn.microsoft.com/graph/api/driveitem-delta). Review the breadth of that grant with the tenant administrator. Employee retrieval requires each reader's delegated permission. Enabling a library never grants an employee access.
 
+## Keep the pilot within free allowances
+
+Check **Subscriptions → your subscription → View all free services** before creating a registry. On eligible new accounts the [12-month Azure offer](https://azure.microsoft.com/en-gb/pricing/free-services/) includes one **Standard** registry. Choose `REGISTRY_SKU=Standard` only after checking the subscription. Basic has a different billing meter. The template requires an explicit choice and leaves log storage off. Other services such as Key Vault, network traffic and the AI provider have separate allowances or charges.
+
+With both replicas up, the current sizes total 1 vCPU and 2 GiB. Dividing the [monthly Container Apps grant](https://learn.microsoft.com/azure/container-apps/billing) by those sizes gives roughly 50 hours of simultaneous operation at full allocation. This is a planning estimate shared across the subscription. Other apps, overlapping revisions and startup time consume part of it. The grant is not a shutdown timer. Keep the trial spending limit enabled and check the actual meters and expiry in the portal. Running this setup around the clock can exceed the allowance.
+
+For short tests, wait for in-flight work to finish, then use **Stop** on both Container Apps. Verify each reports **Stopped**. The bot will be offline and sync will pause. The registry, vault and database remain provisioned. At the next agreed test window, start both, confirm readiness and sign in again. For a CLI session with the verified subscription and resource names below, these [stop](https://learn.microsoft.com/rest/api/resource-manager/containerapps/container-apps/stop?view=rest-resource-manager-containerapps-2025-07-01) and [start](https://learn.microsoft.com/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-07-01) operations are asynchronous.
+
+```sh
+diraya_pilot_power() {
+  local action="${1:?choose start or stop}" app id
+  case "$action" in start|stop) ;; *) return 2 ;; esac
+  for app in "${NAME:?set NAME}" "$NAME-worker"; do
+    id=$(az containerapp show -g "${GROUP:?set GROUP}" -n "$app" --query id -o tsv) || return 1
+    az rest --method post --url "https://management.azure.com$id/$action?api-version=2025-07-01" --output none || return 1
+  done
+}
+# Run diraya_pilot_power stop after testing, or diraya_pilot_power start to resume.
+# Check each app after the transition.
+for app in "$NAME" "$NAME-worker"; do
+  az containerapp show -g "$GROUP" -n "$app" --query '[name,properties.runningStatus]' -o tsv
+done
+```
+
 ## Prepare hosting
 
-Use existing infrastructure or review [foundation.bicep](foundation.bicep) for a new dedicated application resource group. It defines a Consumption environment, Basic Container Registry with admin credentials disabled, a Key Vault using Azure RBAC, and a user-assigned managed identity. It creates no role assignments and leaves PostgreSQL unchanged. Use an existing network-integrated environment if a private route or controlled egress is required. Review [Container Apps networking](https://learn.microsoft.com/azure/container-apps/networking) and provide a restricted, tested database route. A developer workstation's firewall rule does not cover a hosted process. Do not open the database to all IPs or all Azure services.
+Use existing infrastructure or review [foundation.bicep](foundation.bicep) for a new dedicated application resource group. It defines a Consumption environment, a Container Registry with the selected tier and admin credentials disabled, a Key Vault using Azure RBAC, and a user-assigned managed identity. It creates no role assignments and leaves PostgreSQL unchanged. Use an existing network-integrated environment if a private route or controlled egress is required. Review [Container Apps networking](https://learn.microsoft.com/azure/container-apps/networking) and provide a restricted, tested database route. A developer workstation's firewall rule does not cover a hosted process. Do not open the database to all IPs or all Azure services.
 
 1. Confirm the required providers for Container Apps, registry, vault, identity and Azure Bot in the chosen subscription. Set the Azure CLI context explicitly. Verify the resource group and subscription before any write. In the following commands, uppercase shell variables refer to your chosen non-secret settings. Registry and vault names must be available. Reuse the same settings for both templates.
 2. Preview the foundation only if new infrastructure is needed. Run all shell examples in Bash.
@@ -35,7 +59,7 @@ Use existing infrastructure or review [foundation.bicep](foundation.bicep) for a
 ```sh
 az account show --query '{subscription:name,directory:tenantId}'
 foundation=(location="$REGION" environmentName="$ENVIRONMENT" registryName="$REGISTRY" vaultName="$VAULT" identityName="$IDENTITY")
-az deployment group what-if --resource-group "$GROUP" --template-file deploy/azure/foundation.bicep --parameters "${foundation[@]}"
+az deployment group what-if --resource-group "$GROUP" --template-file deploy/azure/foundation.bicep --parameters "${foundation[@]}" registrySku="${REGISTRY_SKU:?verify Basic or Standard}"
 ```
 
 3. After approval, provision the reviewed resources using [Azure's deployment procedure](https://learn.microsoft.com/azure/azure-resource-manager/bicep/deploy-cli). The application template expects those resources in the same group. Grant the runtime identity [image pull access](https://learn.microsoft.com/azure/container-apps/managed-identity-image-pull) on the registry and [secret read access](https://learn.microsoft.com/azure/container-apps/manage-secrets) on the dedicated runtime vault. Keep the migration login and any unrelated secrets outside this vault. Give the build operator permission to publish both images separately.

@@ -6,6 +6,9 @@ param identityName string
 @minLength(5)
 @maxLength(50)
 param registryName string
+@description('Select the tier verified for this subscription. The 12-month registry benefit applies to Standard.')
+@allowed(['Basic', 'Standard'])
+param registrySku string
 @minLength(3)
 @maxLength(24)
 param vaultName string
@@ -14,6 +17,7 @@ resource hosting 'Microsoft.App/managedEnvironments@2025-01-01' = {
   name: environmentName
   location: location
   properties: {
+    appLogsConfiguration: { destination: 'none' }
     workloadProfiles: [
       { name: 'Consumption', workloadProfileType: 'Consumption' }
     ]
@@ -23,7 +27,7 @@ resource hosting 'Microsoft.App/managedEnvironments@2025-01-01' = {
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   name: registryName
   location: location
-  sku: { name: 'Basic' }
+  sku: { name: registrySku }
   properties: {
     adminUserEnabled: false
   }
