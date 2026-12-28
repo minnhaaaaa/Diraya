@@ -261,7 +261,7 @@ See the [discovery tests](test/capabilities.test.ts), [draft tests](test/drafts.
 
 The [runner](src/orchestration.ts) uses the validated plan to decide when to create [temporary specialists](src/specialists.ts). One reachable question stays direct. A disabled operation and reviews waiting on it do not count towards forming a team. When multiple questions can run, each ready task gets one specialist for its own objective. `parallelism` limits concurrent work. A verified step that can be reopened needs no new worker.
 
-Each specialist gets one operation. Search uses the current audience’s authorised libraries. A procedure check gets only the matched governing passages. A reviewer gets only the verified pages from its declared dependencies. Empty review or procedure evidence blocks the task. Workers cannot plan additional work, change permissions, approve drafts or send messages. They use the organisation’s configured provider through the existing reader. Creating a specialist adds no model request.
+Each specialist gets one operation. Search uses the current audience’s authorised libraries. A procedure check gets only the matched governing passages. A reviewer gets only the verified pages from its declared dependencies. Empty review or procedure evidence blocks the task. A reviewer may request help if enabled. Only the coordinator can amend the plan. Workers cannot change permissions, approve drafts or send messages. They use the organisation’s configured provider through the existing reader. Creating a specialist adds no model request.
 
 Set the optional positive integer `maxCallsPerSpecialist` in the organisation’s `orchestration` policy and advance its `revision` when changing limits. Without a separate cap, each specialist can use at most the assignment allowance remaining when it starts. The total `maxModelCalls` always applies, including the planner. Each model reservation charges the applicable counters in one PostgreSQL update. A failed call still consumes that reservation. Retries and reordering an unchanged interrupted task preserve the ID and spent calls. A replacement task gets a fresh ID within the same remaining plan budget.
 
@@ -282,6 +282,19 @@ The server returns the current plan revision, step number, objective, operation,
 The final report pairs `step.specialist` (ID, calls and cap) with the step’s question, tool, dependencies, times, status and permitted citations. A successful step requires fresh verifiable evidence. An interruption, missing permission, exhausted budget or unavailable input stops work. Completed and expired workers disappear from active results. The existing assignment checkpoint holds the receipt. No database migration is needed.
 
 See the [orchestration tests](test/orchestration.test.ts) and [live walkthrough](../../TEAM.md#dynamic-specialist-creation).
+
+### Autonomous specialist coordination
+
+To enable this for an organisation, set `allowSpecialistHelp: true` in the existing orchestration policy, allow `review` and at least one lookup, set a positive `maxReplans` and advance `revision`. This is off by default. It applies to private and shared runs and separately authorised background refreshes. No schema upgrade is needed beyond the existing [assignment tables](assignments.sql).
+
+A reviewer can request help once when a named record is missing from its inputs or the answer provider explicitly reports missing evidence. A refusal, malformed answer, unsupported claim or conflict cannot start a lookup. The Gemini, OpenAI and Claude adapters support `requestHelp`. Custom adapters can implement [the same method](src/coordination.ts) and call the optional third argument to `generate` only for a genuine evidence gap when returning no claims. When conflict checks are enabled, the provider also needs `compare`.
+
+1. The coordinator waits for running jobs to settle. It checks audience, policy, sources, step capacity, remaining revisions and model allowances. Each proposal costs one assignment call. The reviewer keeps its original ID and remaining budget.
+2. The provider receives the screened assignment brief, the review and prerequisite questions, and eligible lookup names. It can suggest one question for `search` or `procedure`, or decline. The service rejects extra fields, writes, nested reviews and duplicate dependencies.
+3. A matching operation and normalised question can reuse an existing lookup. Concurrent requests can share one helper. The service validates the whole graph and records one revision per batch of accepted changes. Each helper works under the original audience and source permissions. The reviewer reopens the original sources and skips another model call if the helper returns only pages it has already seen.
+4. Check `report.change === "help"` for the latest revision and `step.help` for `added`, `reused`, `declined` or `limit`. A lost proposal consumes its reserved call. The runner does not repeat it on replay. An interrupted helper can resume from its checkpoint. A verified review confirms the cited evidence only.
+
+See the [coordination tests](test/orchestration.test.ts), [procedure authority checks](test/capabilities.test.ts) and [two-person walkthrough](../../TEAM.md#autonomous-specialist-coordination).
 
 ### Adaptive replanning
 

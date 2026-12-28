@@ -282,6 +282,67 @@ test("runtime capability discovery over indexed, permission-checked evidence", a
   );
 
   await t.test(
+    "a missing reference may use a governing procedure only while its authority is current",
+    async (t) => {
+      policy = { ...rules, revision: "coordinate", allowSpecialistHelp: true, maxReplans: 1 };
+      requested = [search, { ...review, question: check }];
+      t.after(() => {
+        policy = rules;
+        requested = [procedure];
+        authority = "authoritative";
+      });
+      const proposals: string[][] = [];
+      let withdraw = false;
+      const provider: Models = {
+        ...models,
+        requestHelp: async (_, __, ___, available) => {
+          proposals.push([...available]);
+          if (withdraw) authority = "reference";
+          return { tool: "procedure", question: check };
+        },
+        generate: async (q, pages) =>
+          models.generate(q, q === check ? pages.filter((p) => p.text === doc) : pages),
+      };
+      const withoutComparison = await build(true, provider).orchestrate(memory(), await start());
+      assert.equal(withoutComparison.planRevision, 1);
+      assert.equal(proposals.length, 0);
+      let comparisons = 0;
+      provider.compare = async (_, __, pairs) => {
+        comparisons++;
+        return pairs.map(() => "compatible");
+      };
+      const broker = build(true, provider);
+      policy = { ...policy, maxModelCalls: 9 };
+      const limited = await broker.orchestrate(memory(), await start());
+      assert.equal(limited.steps[1]?.help, "limit");
+      assert.equal(proposals.length, 0);
+      policy = { ...policy, maxModelCalls: 20 };
+      const before = calls();
+      const report = await broker.orchestrate(memory(), await start());
+      assert.equal(report.status, "verified");
+      assert.equal(comparisons, 1);
+      assert.equal(report.calls, calls() - before + proposals.length + comparisons);
+      assert.deepEqual(
+        report.steps.map((s) => [s.tool, s.dependencies, s.citations[0]?.title]),
+        [
+          ["search", [], "Ranking"],
+          ["procedure", [], "Authorised guide"],
+          ["review", [1, 2], "Authorised guide"],
+        ],
+      );
+      withdraw = true;
+      const held = await broker.orchestrate(memory(), await start());
+      assert.deepEqual(proposals, [
+        ["search", "procedure"],
+        ["search", "procedure"],
+      ]);
+      assert.equal(held.planRevision, 1);
+      assert.equal(held.steps[1]?.help, "declined");
+      assert.doesNotMatch(JSON.stringify(held), /Authorised guide|Each claim/);
+    },
+  );
+
+  await t.test(
     "a private procedure cannot cross a group boundary, even through a forged planner choice",
     async () => {
       const task = await start(),

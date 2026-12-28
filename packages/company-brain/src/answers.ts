@@ -3,6 +3,7 @@ import { answerLanguage, readableText } from "./ranking.ts";
 import { graphModel, type GraphModel } from "./graph.ts";
 import { compareEvidence, type Comparison } from "./conflicts.ts";
 import { planner, type Planner } from "./planning.ts";
+import { helpPlanner, type RequestHelp } from "./coordination.ts";
 
 // Only transient transport failures can be retried. A refusal or negative verdict is final.
 export class GenerationUnavailable extends Error {}
@@ -36,17 +37,25 @@ export type Structured = (
   verdicts?: unknown;
   relationships?: unknown;
   steps?: unknown;
+  tool?: unknown;
+  question?: unknown;
 } | null>;
 
 export function groundedAnswers(
   structured: Structured,
   { fixedLengthArrays = true } = {},
-): Pick<Models, "generate" | "verify"> & { graph: GraphModel; compare: Comparison; plan: Planner } {
+): Pick<Models, "generate" | "verify"> & {
+  graph: GraphModel;
+  compare: Comparison;
+  plan: Planner;
+  requestHelp: RequestHelp;
+} {
   return {
     plan: planner(structured),
+    requestHelp: helpPlanner(structured),
     compare: compareEvidence(structured),
     graph: graphModel(structured),
-    async generate(question, passages) {
+    async generate(question, passages, onMissingEvidence) {
       if (!passages.length) return [];
       const language = answerLanguage(question);
       const prompt =
@@ -65,6 +74,8 @@ export function groundedAnswers(
         },
       );
       if (typeof source?.evidence !== "string" || typeof source.answer !== "string") return [];
+      if (source.evidence === "" && source.answer === "" && Object.keys(source).length === 2)
+        onMissingEvidence?.();
       const phrase = locator(source.evidence);
       if (!/[\p{L}\p{N}]/u.test(phrase) || !source.answer.trim()) return [];
       const matches = passages.filter((p) => locator(p.text).includes(phrase));

@@ -1,4 +1,5 @@
-import { Budget, claim, runIdentity, stopped, type Checkpoint, type Turn } from "./runs.ts";
+import { Budget, claim, runIdentity, stopped, type Change, type Checkpoint, type Turn } from "./runs.ts";
+import { helpOptions, linkHelp, lookup, addsEvidence, type RequestHelp } from "./coordination.ts";
 import type { capabilityDiscovery, Discover } from "./capabilities.ts";
 import { activeWorkers, assign, needsSpecialists, research, type ActiveSpecialists } from "./specialists.ts";
 import type { Passage, Reader } from "./collaboration.ts";
@@ -24,7 +25,7 @@ export type RunReport = {
   calls: number;
   reference: { id: string; revision: string; version?: string };
   planRevision: number;
-  change?: Revision["reason"];
+  change?: Change["reason"];
   limit?: "budget" | "replans" | "capabilities";
   steps: Result[];
 };
@@ -64,6 +65,7 @@ export function limits(value: Limits | null) {
     !Array.isArray(value.tools) ||
     value.tools.some((t) => !isCapability(t)) ||
     new Set(value.tools).size !== value.tools.length ||
+    (value.allowSpecialistHelp !== undefined && typeof value.allowSpecialistHelp !== "boolean") ||
     (value.maxCallsPerSpecialist !== undefined &&
       (!Number.isSafeInteger(value.maxCallsPerSpecialist) || value.maxCallsPerSpecialist < 1)) ||
     (value.maxReplans !== undefined && (!Number.isSafeInteger(value.maxReplans) || value.maxReplans < 0)) ||
@@ -78,6 +80,7 @@ export function limits(value: Limits | null) {
     maxModelCalls: value.maxModelCalls,
     maxReplans: value.maxReplans,
     maxCallsPerSpecialist: value.maxCallsPerSpecialist,
+    allowSpecialistHelp: value.allowSpecialistHelp,
   };
 }
 
@@ -141,7 +144,7 @@ export function orchestrator(
   db: Database,
   scope: Scope,
   reader: Reader,
-  plan: Planner | undefined,
+  { plan, requestHelp, compare }: { plan?: Planner; requestHelp?: RequestHelp; compare: boolean },
   policy: OrchestrationPolicy | undefined,
   allow: (text: string) => Promise<boolean>,
   authorize: (action: "read" | "generate", request: Request) => Promise<void>,
@@ -215,7 +218,7 @@ export function orchestrator(
       if (run.saved.calls >= approved.maxModelCalls) return "budget" as const;
       if (history.length >= maxReplans) return "replans" as const;
     }
-    const answers = new Map<number, Claims>();
+    const answers = new Map<Checkpoint, Claims>();
     const deferred = new Set<Checkpoint>();
     async function check() {
       await turn.check();
@@ -269,6 +272,10 @@ export function orchestrator(
           await guard();
           await check();
           await screened(step.question);
+          if (step.help === "requested" && step.status === "insufficient_evidence") {
+            await inputs(step);
+            return;
+          }
           if (step.status === "verified") {
             await inputs(step);
             await reopen(step);
@@ -281,6 +288,11 @@ export function orchestrator(
                 ? await available.procedures()
                 : undefined;
           if (focus && !focus.size) throw new EvidenceChanged();
+          if ((step.help === "added" || step.help === "reused") && !addsEvidence(steps, step)) {
+            step.status = "insufficient_evidence";
+            await run.save(i);
+            return;
+          }
           if (delegate || step.specialist) assign(step, approved, approved.maxModelCalls - run.saved.calls);
           step.status = "pending";
           step.startedAt = new Date().toISOString();
@@ -314,8 +326,20 @@ export function orchestrator(
             step.proof = { evidence, origins, preferred };
             await reopen(step);
             step.status = "verified";
-            answers.set(i, result.claims);
-          } else step.status = receipt.evidenceChanged ? "evidence_changed" : result.status;
+            answers.set(step, result.claims);
+          } else {
+            step.status = receipt.evidenceChanged ? "evidence_changed" : result.status;
+            if (
+              step.status === "insufficient_evidence" &&
+              receipt.needsEvidence &&
+              step.tool === "review" &&
+              step.specialist &&
+              !step.help &&
+              approved.allowSpecialistHelp &&
+              requestHelp
+            )
+              step.help = "requested";
+          }
         } catch (error) {
           // Authority loss stops the run. Transient provider failures stop only
           // one branch and consume their reservation even on a lost response.
@@ -386,20 +410,104 @@ export function orchestrator(
       await run.save();
     }
 
+    // Only the coordinator may extend a plan. Wait until every sibling has
+    // checkpointed before changing the indices used for call reservations.
+    async function coordinate(requests: Checkpoint[], remaining: Set<Checkpoint>) {
+      if (!requests.length) return;
+      await guard();
+      await check();
+      // Persist the one-shot decision before contacting the provider. Losing
+      // a reply cannot cause repeated requests on a later lease.
+      for (const step of requests) step.help = "declined";
+      await run.save();
+      let changed = false;
+      for (const step of requests) {
+        if (
+          !requestHelp ||
+          !approved.allowSpecialistHelp ||
+          step.tool !== "review" ||
+          step.status !== "insufficient_evidence" ||
+          !tools.includes("review")
+        )
+          continue;
+        const capacity = helpOptions(steps, step, remaining, tools, approved, run.saved.calls, compare);
+        if (limit() || !capacity) {
+          step.help = "limit";
+          continue;
+        }
+        try {
+          const { options } = capacity;
+          if (options.includes("procedure") && !(await available.procedures()).size)
+            options.splice(options.indexOf("procedure"), 1);
+          if (!options.length) continue;
+          const prerequisites = step.dependencies.map((n) => steps[n - 1]!.question);
+          for (const field of [
+            brief.objective,
+            ...brief.constraints,
+            brief.completionCheck,
+            step.question,
+            ...prerequisites,
+          ])
+            if (field !== undefined) await screened(field);
+          await inputs(step);
+          await beforeModel();
+          const raw = await requestHelp(structuredClone(brief), step.question, prerequisites, [...options]);
+          await guard();
+          await check();
+          const suggestion = lookup(raw, options);
+          if (!suggestion) continue;
+          await screened(suggestion.question);
+          await inputs(step);
+          if (suggestion.tool === "procedure" && !(await available.procedures()).size) continue;
+          const match = capacity.find(suggestion);
+          if (match?.status === "verified") await reopen(match);
+          if (!match && !capacity.canAdd(suggestion.tool)) {
+            step.help = "limit";
+            continue;
+          }
+          const helper = linkHelp(steps, step, match ?? { ...suggestion, status: "pending" }, maxSteps);
+          if (!helper) continue;
+          if (helper.status === "pending") remaining.add(helper);
+          remaining.add(step);
+          changed = true;
+        } catch (error) {
+          await guard();
+          await check();
+          if (error instanceof EvidenceChanged) step.status = "evidence_changed";
+          if (error instanceof Budget) step.help = "limit";
+        }
+      }
+      await guard();
+      await check();
+      if (changed)
+        history.push({
+          reason: "help",
+          at: new Date().toISOString(),
+          calls: run.saved.calls,
+          retained: steps.filter((s) => s.status === "verified").length,
+          steps: steps.length,
+        });
+      await run.save();
+    }
+
     async function executePlan() {
       // Only ready work can start. Settle active workers before releasing
       // the lease, even when a concurrent correction stops the plan.
       const delegate = needsSpecialists(steps, tools);
-      const remaining = new Set(steps.map((_, i) => i));
+      const remaining = new Set(steps);
       while (remaining.size) {
         const ready = [...remaining]
-          .filter((i) => steps[i]!.dependencies.every((n) => !remaining.has(n - 1)))
+          .filter((s) => s.dependencies.every((n) => !remaining.has(steps[n - 1]!)))
           .slice(0, parallelism);
         if (!ready.length) throw new Error(stopped);
-        const settled = await Promise.allSettled(ready.map((i) => execute(i, delegate)));
+        const settled = await Promise.allSettled(ready.map((s) => execute(steps.indexOf(s), delegate)));
         const failed = settled.find((v) => v.status === "rejected");
         if (failed) throw failed.reason;
-        for (const i of ready) remaining.delete(i);
+        for (const step of ready) remaining.delete(step);
+        await coordinate(
+          ready.filter((s) => s.help === "requested"),
+          remaining,
+        );
       }
       await guard();
       const results: Result[] = [];
@@ -425,7 +533,7 @@ export function orchestrator(
             await run.save(index);
           }
         }
-        const claims = answers.get(index);
+        const claims = answers.get(step);
         // A renamed file must never disclose a stale title or link.
         const current = claims?.every((c) =>
           citations.some(

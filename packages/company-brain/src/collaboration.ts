@@ -61,6 +61,7 @@ export type AnswerReceipt = EvidenceKeys & {
   checkAudience?: () => Promise<void>;
   focus?: Map<string, Passage>;
   evidenceChanged?: boolean;
+  needsEvidence?: boolean;
 };
 export type Passage = Citation & { quote: string };
 export type Reader = {

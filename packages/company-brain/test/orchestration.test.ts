@@ -19,6 +19,7 @@ import {
   type Library,
 } from "../src/index.ts";
 import { validatedPlan } from "../src/planning.ts";
+import { groundedAnswers } from "../src/answers.ts";
 import { pdf } from "./pdf.ts";
 
 const first = "What constant is used in RRF-60?";
@@ -60,16 +61,52 @@ test("only bounded, acyclic read plans without duplicated work are accepted", ()
     assert.throws(() => validatedPlan(raw, 3), /Invalid orchestration plan/);
 });
 
-test("three planner adapters send only the brief and enabled capabilities", async () => {
+test("only an explicit evidence gap can request help, never refusal, malformed output or an ambiguous quote", async () => {
+  const passages = [
+    { id: 1, text: "same" },
+    { id: 2, text: "same" },
+  ];
+  let gaps = 0;
+  for (const response of [
+    null,
+    {},
+    { answer: "", evidence: 42 },
+    { answer: "", evidence: "", tool: "search" },
+    { answer: "an answer", evidence: "same" },
+  ]) {
+    const model = groundedAnswers(async () => response);
+    assert.deepEqual(await model.generate(first, passages, () => gaps++), []);
+  }
+  assert.equal(gaps, 0);
+  const missing = groundedAnswers(async () => ({ answer: "", evidence: "" }));
+  assert.deepEqual(await missing.generate(first, passages, () => gaps++), []);
+  assert.equal(gaps, 1);
+});
+
+test("three planner adapters isolate planning and requests for one permitted lookup", async () => {
   const key = async () => "test-only";
+  const objective = { objective: first, constraints: [] };
+  const help = { tool: "search", question: first };
   const request: typeof fetch = async (_, init) => {
     const b = JSON.parse(String(init?.body));
     const input = JSON.parse(b.input ?? b.messages?.[0].content ?? b.contents[0].parts[0].text);
-    assert.deepEqual(input, { objective: first, tools: ["search"], constraints: [], maxSteps: 2 });
     const shape =
       b.text?.format.schema ?? b.output_config?.format.schema ?? b.generationConfig.responseJsonSchema;
-    assert.deepEqual(shape.properties.steps.items.properties.tool.enum, ["search", "unavailable"]);
-    const text = JSON.stringify({ steps: [search(first)] });
+    if (shape.properties.steps) {
+      assert.deepEqual(input, { ...objective, tools: ["search"], maxSteps: 2 });
+      assert.deepEqual(shape.properties.steps.items.properties.tool.enum, ["search", "unavailable"]);
+    } else {
+      assert.deepEqual(input, {
+        brief: objective,
+        question: follow,
+        prerequisites: [second],
+        tools: ["search"],
+      });
+      assert.deepEqual(shape.properties.tool.enum, ["search", "unavailable"]);
+      assert.deepEqual(shape.required, ["tool", "question"]);
+      assert.equal(shape.additionalProperties, false);
+    }
+    const text = JSON.stringify(shape.properties.steps ? { steps: [search(first)] } : help);
     if (b.messages) return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text }] });
     if (b.contents)
       return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text }] } }] });
@@ -83,8 +120,10 @@ test("three planner adapters send only the brief and enabled capabilities", asyn
     gemini(key, "gemini-test", request),
     openAI(key, "test", request),
     claudeAnswers(key, "claude-test", request),
-  ])
-    assert.deepEqual(await m.plan!({ objective: first, constraints: [] }, ["search"], 2), [search(first)]);
+  ]) {
+    assert.deepEqual(await m.plan!(objective, ["search"], 2), [search(first)]);
+    assert.deepEqual(await m.requestHelp!(objective, follow, [second], ["search"]), help);
+  }
 });
 
 test("dynamic evidence workers on persistent assignment storage, pgvector and Poppler", async (t) => {
@@ -151,11 +190,12 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       }
       return texts.map(() => [1, 0]);
     },
-    generate: async (q, pages) => {
+    generate: async (q, pages, onMissingEvidence) => {
       generations.push({ q, pages: pages.map((p) => p.text) });
       await generateHook(q);
       const qa = q.includes("QA-10");
       const p = pages.find((p) => p.text.includes(qa ? "QA-10" : "RRF-60"));
+      if (!p) onMissingEvidence?.();
       return p
         ? [
             {
@@ -213,7 +253,8 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
   const group = (who = actor, personal = false) => brain().collaborate(groupOptions(who, personal));
   let number = 0;
   const start = async () => memory().start("activity-" + number++, brief, null);
-  const calls = () => plans.length + embeds + generations.length + checks;
+  const requests: Parameters<NonNullable<Models["requestHelp"]>>[] = [];
+  const calls = () => plans.length + embeds + generations.length + checks + requests.length;
   await brain().connect();
   await brain().syncPage();
   for (const _ of Object.keys(docs)) assert.equal(await brain().indexNext(), "indexed");
@@ -660,6 +701,8 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
         policy = { ...limits, maxCallsPerSpecialist };
         await assert.rejects(brain().orchestrate(memory(), task));
       }
+      policy = { ...limits, allowSpecialistHelp: "true" as unknown as boolean };
+      await assert.rejects(brain().orchestrate(memory(), task));
       assert.equal(calls(), before);
       policy = limits;
       proposed = [{ ...search(first), specialist: { id: "chosen", maxModelCalls: 1000 } }, search(second)];
@@ -779,6 +822,337 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
     generateHook = async () => {};
     policy = limits;
     assert.equal(count, 0);
+  });
+
+  await t.test("autonomous specialist coordination", async (t) => {
+    const policyWithHelp = { ...limits, revision: "help", allowSpecialistHelp: true, maxReplans: 1 };
+    const incomplete = { ...review, dependencies: [1] };
+    const missing = [search(second), incomplete];
+    const suggestion = { tool: "search", question: first };
+    const help: NonNullable<Models["requestHelp"]> = async (...args) => {
+      requests.push(args);
+      return suggestion;
+    };
+    const initialVerify = models.verify;
+    t.beforeEach(() => {
+      policy = policyWithHelp;
+      proposed = missing;
+      models.requestHelp = help;
+    });
+    t.afterEach(() => {
+      models.verify = initialVerify;
+      delete models.requestHelp;
+      policy = limits;
+      generateHook = async () => {};
+      rejected = revoked = "";
+      roster = [actor, "peer"];
+    });
+
+    await t.test(
+      "the same reviewer resumes with fresh pages and the next review follows the new indices",
+      async () => {
+        const downstream = "Does this establish a constant?";
+        proposed = [...missing, { ...review, question: downstream, dependencies: [2] }];
+        policy = { ...policyWithHelp, maxModelCalls: 13, maxCallsPerSpecialist: 3 };
+        const task = await start();
+        const before = calls(),
+          prior = generations.length;
+        const active: string[] = [];
+        generateHook = async (q) => {
+          if (q === follow) active.push((await brain().activeSpecialists(memory(), task))[0]!.id);
+        };
+        const report = await brain().orchestrate(memory(), task);
+        assert.equal(report.status, "verified");
+        assert.equal(report.change, "help");
+        assert.equal(report.planRevision, 2);
+        assert.equal(report.calls, 13);
+        assert.equal(calls() - before, 13);
+        assert.deepEqual(requests.at(-1), [
+          {
+            objective: brief.objective,
+            constraints: brief.constraints,
+            completionCheck: brief.completionCheck,
+          },
+          follow,
+          [second],
+          ["search"],
+        ]);
+        assert.deepEqual(
+          report.steps.map((s) => [s.question, s.dependencies, s.help, s.specialist?.calls]),
+          [
+            [second, [], undefined, 3],
+            [first, [], undefined, 3],
+            [follow, [1, 2], "added", 3],
+            [downstream, [3], undefined, 2],
+          ],
+        );
+        assert.deepEqual(active, [report.steps[2]!.specialist!.id, report.steps[2]!.specialist!.id]);
+        assert.deepEqual(
+          generations
+            .slice(prior)
+            .filter((g) => g.q === follow)
+            .map((g) => g.pages.length),
+          [1, 2],
+        );
+        assert.deepEqual(generations.at(-1)?.pages, [docs.rank]);
+        assert.equal(report.steps[2]!.claims?.[0]?.citation.title, "rank");
+        assert.deepEqual(await brain().activeSpecialists(memory(), task), []);
+        for (const language of ["en", "ar"] as const) {
+          const card = collaborationCards(language, new Map()).evidence(report);
+          assert.match(
+            JSON.stringify(card),
+            language === "ar" ? /طُلبت أدلة إضافية/ : /Additional evidence requested/,
+          );
+          assert.equal(card.content.rtl, language === "ar");
+          assert.ok(!JSON.stringify(card).includes(active[0]!));
+        }
+        const stored = await db.query("SELECT * FROM assignment_runs WHERE assignment=$1", [task.id]);
+        assert.doesNotMatch(
+          JSON.stringify(stored.rows),
+          /private purpose|example.org|The constant is 60|rank fusion constant/,
+        );
+      },
+    );
+
+    await t.test(
+      "two simultaneous requests share one lookup and one revision at the step ceiling",
+      async () => {
+        proposed = [...missing, { ...incomplete, question: "What is the fusion constant?" }];
+        policy = { ...policyWithHelp, maxSteps: 4, maxModelCalls: 15 };
+        const before = calls(),
+          queries = embeds,
+          count = requests.length;
+        const report = await brain().orchestrate(memory(), await start());
+        assert.equal(report.status, "verified");
+        assert.equal(calls() - before, 15);
+        assert.equal(requests.length - count, 2);
+        assert.equal(embeds - queries, 2);
+        assert.equal(report.planRevision, 2);
+        assert.deepEqual(
+          report.steps.slice(2).map((s) => [s.help, s.dependencies]),
+          [
+            ["added", [1, 2]],
+            ["reused", [1, 2]],
+          ],
+        );
+      },
+    );
+
+    await t.test(
+      "an existing independent answer moves before the reviewer without a new lookup or a swapped claim",
+      async () => {
+        proposed = [...missing, search(first)];
+        policy = { ...policyWithHelp, maxSteps: 3, maxModelCalls: 11 };
+        models.requestHelp = async (...args) => {
+          requests.push(args);
+          return { ...suggestion, question: "  " + first.toUpperCase() + "  " };
+        };
+        const before = calls(),
+          queries = embeds;
+        const report = await brain().orchestrate(memory(), await start());
+        assert.equal(report.status, "verified");
+        assert.equal(embeds - queries, 2);
+        assert.equal(calls() - before, 11);
+        assert.equal(report.steps[2]?.help, "reused");
+        assert.deepEqual(
+          report.steps.map((s) => [s.question, s.claims?.[0]?.citation.title]),
+          [
+            [second, "review"],
+            [first, "rank"],
+            [follow, "rank"],
+          ],
+        );
+      },
+    );
+
+    await t.test(
+      "a helper interrupted in generation resumes after restart without another request or a new worker",
+      async () => {
+        const task = await start();
+        const before = calls(),
+          count = requests.length;
+        generateHook = async (q) => {
+          if (q === first) throw new Error("interrupted");
+        };
+        const initial = await brain().orchestrate(memory(), task);
+        assert.deepEqual(
+          initial.steps.map((s) => s.status),
+          ["verified", "interrupted", "waiting"],
+        );
+        assert.equal(initial.calls, 8);
+        generateHook = async () => {};
+        await db.close();
+        db = open();
+        const resumed = await brain().orchestrate(memory(), task);
+        assert.equal(resumed.status, "verified");
+        assert.equal(resumed.planRevision, 2);
+        assert.deepEqual(
+          resumed.steps.map((s) => s.specialist?.id),
+          initial.steps.map((s) => s.specialist?.id),
+        );
+        assert.equal(resumed.steps[1]?.specialist?.calls, 5);
+        assert.equal(calls() - before, 13);
+        assert.equal(requests.length - count, 1);
+        await brain().orchestrate(memory(), task);
+        assert.equal(calls() - before, 13);
+      },
+    );
+
+    await t.test(
+      "disabled help, missing providers and exhausted limits cannot spend on a proposal",
+      async () => {
+        const count = requests.length;
+        for (const overrides of [
+          { allowSpecialistHelp: false },
+          { maxReplans: 0 },
+          { maxSteps: 2 },
+          { maxModelCalls: 10 },
+          { maxCallsPerSpecialist: 2 },
+        ]) {
+          policy = { ...policyWithHelp, ...overrides };
+          const report = await brain().orchestrate(memory(), await start());
+          assert.equal(report.planRevision, 1);
+          assert.equal(report.steps.length, 2);
+          assert.ok(report.calls <= 5);
+          if ("maxReplans" in overrides || "maxSteps" in overrides || "maxModelCalls" in overrides)
+            assert.equal(report.steps[1]?.help, "limit");
+        }
+        policy = policyWithHelp;
+        delete models.requestHelp;
+        const unchanged = await brain().orchestrate(memory(), await start());
+        assert.equal(unchanged.steps[1]?.help, undefined);
+        assert.equal(requests.length, count);
+      },
+    );
+
+    await t.test("invalid, repeated and disallowed requests leave independent evidence intact", async () => {
+      rejected = "restricted request";
+      for (const value of [
+        { tool: "send", question: first },
+        { tool: "procedure", question: first },
+        { tool: "review", question: follow },
+        { ...suggestion, dependencies: [2] },
+        { ...suggestion, actor: "peer" },
+        { ...suggestion, question: second },
+        { ...suggestion, question: rejected },
+        { ...suggestion, question: "\u202e" },
+        null,
+      ]) {
+        models.requestHelp = async (...args) => {
+          requests.push(args);
+          return value;
+        };
+        const task = await start();
+        const result = await brain().orchestrate(memory(), task);
+        assert.equal(result.planRevision, 1);
+        assert.equal(result.calls, 6);
+        assert.deepEqual(
+          result.steps.map((s) => s.status),
+          ["verified", "insufficient_evidence"],
+        );
+        assert.equal(result.steps[1]?.help, "declined");
+        const stored = await db.query("SELECT steps FROM assignment_runs WHERE assignment=$1", [task.id]);
+        assert.doesNotMatch(JSON.stringify(stored.rows), /restricted request|peer|send/);
+      }
+    });
+
+    await t.test("unsupported claims do not invite another specialist", async () => {
+      const count = requests.length;
+      proposed = [search(first), incomplete];
+      let checked = 0;
+      models.verify = async () => [++checked === 1];
+      const report = await brain().orchestrate(memory(), await start());
+      assert.equal(report.steps[1]?.status, "insufficient_evidence");
+      assert.equal(report.steps[1]?.help, undefined);
+      assert.equal(requests.length, count);
+    });
+
+    await t.test("a different lookup returning the same page cannot trigger recursive help", async () => {
+      models.requestHelp = async (...args) => {
+        requests.push(args);
+        return { tool: "search", question: "How is QA-10 checked?" };
+      };
+      policy = { ...policyWithHelp, maxReplans: 4 };
+      const task = await start(),
+        count = requests.length;
+      const result = await brain().orchestrate(memory(), task);
+      assert.equal(result.steps[2]?.status, "insufficient_evidence");
+      assert.equal(result.steps[2]?.specialist?.calls, 1);
+      assert.equal(result.calls, 9);
+      assert.equal(result.planRevision, 2);
+      await brain().orchestrate(memory(), task);
+      assert.equal(requests.length - count, 1);
+    });
+
+    await t.test(
+      "a lost proposal consumes its reservation once and never leaks provider details",
+      async () => {
+        const task = await start(),
+          count = requests.length;
+        models.requestHelp = async (...args) => {
+          requests.push(args);
+          throw new Error("private failure");
+        };
+        const held = await brain().orchestrate(memory(), task);
+        assert.equal(held.calls, 6);
+        assert.equal(held.steps[1]?.help, "declined");
+        assert.doesNotMatch(JSON.stringify(held), /private failure/);
+        const replay = await brain().orchestrate(memory(), task);
+        assert.equal(replay.planRevision, 1);
+        assert.equal(requests.length - count, 1);
+      },
+    );
+
+    await t.test(
+      "a shared Arabic review requests a missing reference without exposing private material",
+      async () => {
+        const task = await start();
+        const personal = group(actor, true);
+        const joined = await personal.confirm((await personal.preview(task, "group", roster)).token);
+        const added = await group().change(joined, "arabic", { kind: "add", text: second });
+        const item = (await group().summary(task.id)).work[0]!.id;
+        proposed = [search(first), { ...incomplete, question: second }];
+        models.requestHelp = async (...args) => {
+          requests.push(args);
+          return { tool: "search", question: second };
+        };
+        const before = calls();
+        const result = await group().orchestrate(added, item);
+        assert.equal(result.status, "verified");
+        assert.equal(calls() - before, 10);
+        assert.deepEqual(requests.at(-1), [
+          { objective: second, constraints: [] },
+          second,
+          [first],
+          ["search"],
+        ]);
+        assert.equal(result.steps[2]?.claims?.[0]?.statement, "تتم مراجعة كل ادعاء وفق مصدره.");
+        assert.equal(result.steps[2]?.claims?.[0]?.citation.title, "review");
+        assert.doesNotMatch(JSON.stringify(result), /private purpose|hidden/);
+      },
+    );
+
+    await t.test("a roster change while requesting help stops the shared run before delegation", async () => {
+      const task = await start();
+      const personal = group(actor, true);
+      const joined = await personal.confirm((await personal.preview(task, "group", roster)).token);
+      const added = await group().change(joined, "coordinate", { kind: "add", text: "Check the constant" });
+      const item = (await group().summary(task.id)).work[0]!.id;
+      const queries = embeds,
+        count = requests.length;
+      models.requestHelp = async (...args) => {
+        requests.push(args);
+        roster = [actor, "other"];
+        return suggestion;
+      };
+      await assert.rejects(group().orchestrate(added, item));
+      assert.equal(requests.length - count, 1);
+      assert.equal(embeds - queries, 1);
+      assert.doesNotMatch(
+        JSON.stringify(requests.at(-1)),
+        /private|owner|peer|example.org|rank fusion constant/,
+      );
+    });
   });
 
   const adaptive = { ...limits, revision: "adaptive", maxReplans: 2 };
@@ -1294,6 +1668,34 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
       );
       assert.equal(calls() - before, 6);
       assert.deepEqual(await brain().activeSpecialists(memory(), latest), []);
+    },
+  );
+
+  await t.test(
+    "an opted-in background correction coordinates a lookup without a second refresh",
+    async (t) => {
+      policy = { ...adaptive, allowSpecialistHelp: true };
+      models.requestHelp = async (...args) => {
+        requests.push(args);
+        return { tool: "search", question: second };
+      };
+      t.after(() => {
+        delete models.requestHelp;
+        policy = adaptive;
+      });
+      const { task, id } = await enrolled();
+      const latest = await edit(task, "Check the review procedure too");
+      proposed = [search(first), { ...review, question: second, dependencies: [1] }];
+      const before = calls();
+      assert.equal((await queue().next()).status, "refreshed");
+      assert.equal((await queue().next()).status, "idle");
+      const replay = await brain().orchestrate(memory(), latest);
+      assert.equal(replay.planRevision, 3);
+      assert.equal(replay.change, "help");
+      assert.equal(replay.steps[0]?.reused, true);
+      assert.equal(replay.steps[2]?.citations[0]?.title, "review");
+      assert.equal(calls() - before, 7);
+      await queue().stop(id);
     },
   );
 

@@ -377,7 +377,9 @@ export function collaborationCards(
       const reason =
         report.change === "evidence"
           ? local("Evidence changed", "تغيّرت الأدلة")
-          : local("Instructions changed", "تغيّرت التعليمات");
+          : report.change === "help"
+            ? local("Additional evidence requested", "طُلبت أدلة إضافية")
+            : local("Instructions changed", "تغيّرت التعليمات");
       body.push(
         line(local(`Plan ${report.planRevision} · ${reason}`, `الخطة ${report.planRevision} · ${reason}`)),
       );
@@ -419,6 +421,13 @@ export function collaborationCards(
             : labels[step.status],
         ),
       );
+      if (step.help === "reused") body.push(line(local("Used an existing lookup.", "استُخدم بحث سابق.")));
+      if (step.status === "insufficient_evidence" && step.help === "limit")
+        body.push(
+          line(local("The current limits prevent another lookup.", "لا تسمح الحدود الحالية ببحث إضافي.")),
+        );
+      if (step.status === "insufficient_evidence" && step.help === "declined")
+        body.push(line(local("No additional lookup was approved.", "لم يُعتمد بحث إضافي.")));
       if (step.status !== "verified") continue;
       for (const claim of step.claims ?? []) body.push(messageLine(claim.statement));
       for (const page of step.citations) {

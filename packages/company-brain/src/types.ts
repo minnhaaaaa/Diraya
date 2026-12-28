@@ -30,6 +30,7 @@ export type Evidence = { id: number; text: string };
 export type Claim = { statement: string; evidence: number; quote: string };
 export interface Models {
   plan?: import("./planning.ts").Planner;
+  requestHelp?: import("./coordination.ts").RequestHelp;
   compare?: import("./conflicts.ts").Comparison;
   // Optional structured extraction uses this organisation's answer provider.
   graph?: import("./graph.ts").GraphModel;
@@ -37,6 +38,7 @@ export interface Models {
   space: string;
   dimensions: number;
   embed(texts: string[], kind: "query" | "passage"): Promise<number[][]>;
-  generate(question: string, evidence: Evidence[]): Promise<Claim[]>;
+  // Report an explicit evidence gap separately from refusals or invalid output.
+  generate(question: string, evidence: Evidence[], onMissingEvidence?: () => void): Promise<Claim[]>;
   verify(question: string, claims: Pick<Claim, "statement" | "quote">[]): Promise<boolean[]>;
 }

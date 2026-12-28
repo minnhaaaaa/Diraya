@@ -21,6 +21,7 @@ export type Limits = Readonly<{
   maxModelCalls: number;
   maxCallsPerSpecialist?: number;
   maxReplans?: number;
+  allowSpecialistHelp?: boolean;
 }>;
 export type OrchestrationPolicy = (scope: Readonly<Scope>, request: Request) => Promise<Limits | null>;
 export type Objective = Readonly<{
@@ -82,6 +83,10 @@ export function planner(structured: Structured): Planner {
   };
 }
 
+export function questionKey(question: string) {
+  return readableText(question).trim().toLowerCase().replace(/\s+/gu, " ");
+}
+
 export function validatedPlan(raw: unknown, maxSteps: number, change?: Revision): Step[] {
   const invalid = "Invalid orchestration plan";
   if (!Array.isArray(raw) || !raw.length || raw.length > maxSteps) throw new Error(invalid);
@@ -101,7 +106,7 @@ export function validatedPlan(raw: unknown, maxSteps: number, change?: Revision)
     )
       throw new Error(invalid);
     // Backward edges alone rule out cycles and self-delegation.
-    const normalized = readableText(question).trim().toLowerCase().replace(/\s+/gu, " ");
+    const normalized = questionKey(question);
     const key = JSON.stringify([tool, normalized, [...dependencies].sort((a, b) => a - b)]);
     if (!normalized || seen.has(key)) throw new Error(invalid);
     seen.add(key);

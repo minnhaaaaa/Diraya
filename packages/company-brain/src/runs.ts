@@ -33,6 +33,7 @@ type Status =
   | "evidence_changed";
 export type Checkpoint = Step & {
   status: Status;
+  help?: "requested" | "added" | "reused" | "declined" | "limit";
   proof?: EvidenceKeys;
   specialist?: Specialist;
   running?: string;
@@ -40,7 +41,13 @@ export type Checkpoint = Step & {
   startedAt?: string;
   endedAt?: string;
 };
-type Change = { reason: Revision["reason"]; at: string; calls: number; retained: number; steps: number };
+export type Change = {
+  reason: Revision["reason"] | "help";
+  at: string;
+  calls: number;
+  retained: number;
+  steps: number;
+};
 type Saved = { attempt: string; steps: Checkpoint[]; calls: number; plan_changes: Change[] };
 type Prior = Saved & {
   revision: string;

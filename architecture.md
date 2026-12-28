@@ -175,6 +175,12 @@ The assignment owner can separately check eligibility to propose an Outlook draf
 
 PostgreSQL binds a run to the organisation, assignment revision, group version, selected item, initiating actor and policy. A lease excludes simultaneous retries. Each step saves its own result so recovery can reopen confirmed evidence independently.
 
+### Autonomous specialist coordination
+
+An organisation can enable [reviewer requests](packages/company-brain/README.md#autonomous-specialist-coordination) for evidence missing from verified inputs. Only the coordinator can change the plan. It waits for active workers to finish saving results, checks the original permissions and budgets, then asks the configured provider to suggest a single lookup. The provider sees the screened brief, review question, prerequisite questions and eligible operations. Documents and generated replies stay out of this exchange.
+
+The [coordinator](packages/company-brain/src/coordination.ts) can reuse a permitted lookup or add a search or governing procedure check without dependencies. It validates the new graph, keeps each worker’s identity and spend, and saves the revised dependencies and history together. The existing revision check protects downstream approvals. The reviewer can resume only with fresh pages and additional evidence. Helpers cannot delegate or write. A denied request leaves independent results available.
+
 ### Adaptive replanning
 
 The organisation enables [adaptive replanning](packages/company-brain/README.md#adaptive-replanning) through a revision limit. When an instruction changes mid-run, the previous version loses permission to save or disclose results. The runner reloads the authorised brief, waits for outstanding workers to settle before continuing and validates a replacement plan. A failed citation check can also trigger a revision. For that case, every original question must stay in the plan. The planner sees the affected questions and their dependencies. Source passages remain with the search, procedure and review workers.

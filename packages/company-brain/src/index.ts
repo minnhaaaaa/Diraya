@@ -373,8 +373,10 @@ export function companyBrain({
       if (active) direct.push(p);
     }
     if (!direct.length) return withhold("no_permitted_evidence");
-    if (recordIds.some((id) => !direct.some((p) => p.recordIds.includes(id))))
+    if (recordIds.some((id) => !direct.some((p) => p.recordIds.includes(id)))) {
+      if (saved?.focus) saved.needsEvidence = true;
       return withhold("no_permitted_evidence");
+    }
     // An explicit ID in the question needs no document to act as a bridge.
     const { hits, origins } =
       !queryVector || recordIds.length || !direct[0]!.recordIds.length
@@ -435,18 +437,25 @@ export function companyBrain({
       return { value: await operation() };
     }
 
+    let missing = false;
     const draft = await runModel(
       () =>
         models.generate(
           question,
           passages.map((p, i) => ({ id: i + 1, text: p.passage })),
+          () => {
+            missing = true;
+          },
         ),
       retryGeneration === true ? GenerationUnavailable : undefined,
     );
     if (draft.blocked) return withhold(draft.blocked);
     const claims = draft.value;
     if (!Array.isArray(claims) || claims.length > 8) return withhold("invalid_claim");
-    if (!claims.length) return withhold("no_answer");
+    if (!claims.length) {
+      if (saved?.focus && missing) saved.needsEvidence = true;
+      return withhold("no_answer");
+    }
 
     // A membership or source change while the model is running invalidates the full response.
     await check("read");
@@ -599,7 +608,11 @@ export function companyBrain({
     db,
     scope,
     { answer, reopen },
-    models.plan,
+    {
+      plan: models.plan,
+      requestHelp: !compare || models.compare ? models.requestHelp : undefined,
+      compare,
+    },
     orchestration,
     (text) => permittedText(text, "question"),
     guard,
