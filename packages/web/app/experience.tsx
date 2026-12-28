@@ -11,32 +11,33 @@ import {
   X,
 } from "@phosphor-icons/react";
 
+import { Tender, tenderSteps } from "./tender";
 import { Project } from "./project";
 
 const galleryChapters = [
   [
     "Overview",
-    "Diraya is your",
-    "company’s AI agent.",
-    "It finds answers in company documents and email, then works with you and your colleagues in the same chat.",
+    "What is",
+    "Diraya?",
+    "Diraya is your team’s AI agent. Ask one question in your work chat. It searches the emails, chats and files you can access, shows its sources and helps you act.",
+  ],
+  [
+    "ADNOC / Hypothetical tender",
+    "150 pages.",
+    "Due tomorrow.",
+    "Imagine you’re bidding to maintain five ADNOC facilities. You worked on a similar bid last month. Do you spend the evening digging through emails and team chats to find it?",
   ],
   [
     "Company Brain",
-    "Where you",
-    "already work.",
-    "Ask in Microsoft Teams. Diraya checks your inbox against the latest company policy. Once your admin connects it, you have nothing extra to install.",
+    "Which version",
+    "did we send?",
+    "Ask Diraya in your work chat. It finds a draft in the team thread, then follows the submission email to the final Ruwais proposal. You can open both sources.",
   ],
   [
-    "Multiplayer AI",
-    "One chat.",
-    "One agent.",
-    "Invite a colleague to work with the same AI agent in one chat. Each of you chooses what to share from your own inbox.",
-  ],
-  [
-    "Company Brain",
-    "Three sources.",
-    "One decision.",
-    "Can the fibre reels get from Jebel Ali to Mussafah in time? Diraya checks both emails against the site policy and shows you the evidence.",
+    "Company Brain / Comparing bids",
+    "What’s",
+    "changed?",
+    "The old proposal gave your team 30 days to start work. Page 38 of the new tender says 21. Diraya flags the difference before anyone copies the old plan.",
   ],
 ];
 
@@ -85,6 +86,10 @@ const questions = [
     "You and your colleague can ask the same agent questions, add context and correct the draft in one shared chat. Private messages stay private, and Diraya checks document access for everyone in the conversation.",
   ],
   [
+    "How does the Company Brain stay current?",
+    "Diraya follows changes to authorised PDFs in connected libraries. It links people, projects and decisions, checks the current revision and cites the page. If sources disagree, it flags the conflict for review. Private conversations never become shared company knowledge.",
+  ],
+  [
     "How will enterprise pricing work?",
     "The plan is one platform subscription per organisation. Your organisation chooses Claude, OpenAI, Grok or Gemini and pays that provider directly for API use.",
   ],
@@ -98,14 +103,14 @@ const links = [
 
 const galleryLinks = [
   ...links.slice(0, 2),
+  ["Multiplayer AI", "#tender"],
   ["Time savings", "#savings"],
-  ["Delivery example", "#handoff"],
+  ["Company Brain", "#handoff"],
   ["Urgent calls", "#calls"],
   ["Videos", "#videos"],
   links[2],
 ];
 
-import { TeamsDemo } from "./teams-demo";
 import { Cover } from "./cover";
 import { Journey, animate, Sound } from "./journey";
 // The first stroke of public/diraya.svg, in the original logo coordinates.
@@ -261,7 +266,7 @@ export default function Experience({
     }
     document.addEventListener("visibilitychange", visibility);
     function play(now: number) {
-      // Hold each chat long enough to read, then follow the same scroll path as manual navigation.
+      // Hold each chapter long enough to read, then follow the same scroll path as manual navigation.
       const time = Math.max(0, (now - start - 2200) / 1000);
       const first = Math.min(1, Math.max(0, (time - 1.8) / 4.2));
       let position = Math.min(
@@ -271,7 +276,7 @@ export default function Experience({
 
       if (!folio && time >= 6) {
         position = 1;
-        for (const start of [12, 22, 32, 42]) {
+        for (const start of [13, 23, 33, 43, 51, 60, 70, 81, 91]) {
           const t = Math.max(0, Math.min(1, (time - start) / 1.6));
           position += t * t * (3 - 2 * t);
         }
@@ -280,7 +285,7 @@ export default function Experience({
         top: position * stage.current!.offsetHeight,
         behavior: "instant",
       });
-      if (position >= (folio ? 4 : 5)) setPhase("manual");
+      if (position >= (folio ? 4 : 5 + tenderSteps)) setPhase("manual");
       else tourFrame.current = requestAnimationFrame(play);
     }
     tourFrame.current = requestAnimationFrame(play);
@@ -445,16 +450,7 @@ export default function Experience({
           <div className="stage" ref={stage} data-scene={scene}>
             <Journey folio={folio} />
             {!folio && <canvas className="sand" aria-hidden="true" />}
-            {!folio && (
-              <TeamsDemo
-                scene={scene}
-                pause={close}
-                invite={() => {
-                  close();
-                  jump(2);
-                }}
-              />
-            )}
+            {!folio && <canvas className="weave" aria-hidden />}
             {folio && (
               <Cover
                 key={take}
@@ -470,11 +466,6 @@ export default function Experience({
                 <div className="reveal">
                   {scene > 0 && (
                     <div className="kicker">
-                      {!folio && (
-                        <span aria-hidden="true" className="chapter-number">
-                          0{scene + 1}
-                        </span>
-                      )}
                       {folio && "Product preview / "}
                       {label}
                     </div>
@@ -490,8 +481,8 @@ export default function Experience({
             </div>
             {scene === 3 && phase === "manual" && (
               <div className="director">
-                <a className="pill primary" href={folio ? "#faq" : "#savings"}>
-                  {folio ? "Explore FAQ" : "See time saved"} <ArrowDown />
+                <a className="pill primary" href={folio ? "#faq" : "#tender"}>
+                  {folio ? "Explore FAQ" : "Build the proposal"} <ArrowDown />
                 </a>
               </div>
             )}
@@ -509,16 +500,16 @@ export default function Experience({
                 {scene === 3
                   ? folio
                     ? "FAQ"
-                    : "Time savings"
+                    : "Continue"
                   : "Scroll to explore"}
               </button>
               <div className="flex items-center gap-3">
                 <span className="counter flex items-center gap-3 mr-3">
-                  0{scene + 1}
+                  {folio && <>0{scene + 1}</>}
                   <span className="line">
                     <i style={{ transform: "scaleX(var(--travel))" }} />
                   </span>
-                  04
+                  {folio && "04"}
                 </span>
                 <button
                   className="circle"
@@ -536,7 +527,7 @@ export default function Experience({
                   onClick={() => {
                     close();
                     if (!folio && scene === 3)
-                      document.getElementById("savings")?.scrollIntoView();
+                      document.getElementById("tender")?.scrollIntoView();
                     else jump((scene + 1) % 4);
                   }}
                 >
@@ -546,6 +537,7 @@ export default function Experience({
             </div>
           </div>
         </section>
+        {!folio && <Tender stop={close} />}
         {!folio && <Project />}
         <section id="faq" className="grid md:grid-cols-[2fr_3fr] gap-12">
           <h2>
@@ -556,7 +548,7 @@ export default function Experience({
               <details
                 key={q}
                 name="questions"
-                id={i === 4 ? "enterprise" : undefined}
+                id={i === questions.length - 1 ? "enterprise" : undefined}
               >
                 <summary className="flex justify-between items-center gap-6">
                   {q}

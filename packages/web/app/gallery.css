@@ -32,24 +32,6 @@
   z-index: 1;
   opacity: 0.66;
 }
-.gallery .chapter-number {
-  display: block;
-  color: var(--blue);
-  font:
-    200 min(9vw, 14svh)/1 "Manrope Variable",
-    sans-serif;
-  letter-spacing: -0.09em;
-  margin: 0 0 0.18em -0.05em;
-}
-@media (max-width: 767px), (max-height: 660px) {
-  .gallery .chapter-number {
-    color: var(--paper);
-    display: inline;
-    margin: 0 1em 0 0;
-    font-size: 1.35em;
-    letter-spacing: 0;
-  }
-}
 .gallery .curtain {
   background: var(--ground);
 }
@@ -278,6 +260,10 @@
   margin-bottom: 19px;
 }
 .gallery .verbs svg {
+  left: 4%;
+  width: 90%;
+  top: 50%;
+  translate: 0 -50%;
   font:
     800 90px "Manrope Variable",
     sans-serif;

@@ -1,274 +1,189 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  Bell,
-  CalendarBlank,
-  ChatCircleDots,
-  Cursor,
-  FileText,
-  EnvelopeSimple,
-  PaperPlaneRight,
-  Phone,
-  UserPlus,
+  Play,
+  Pause,
   ArrowCounterClockwise,
+  CornersOut,
+  X,
 } from "@phosphor-icons/react";
 
-const question =
-  "Can the fibre shipment from Dubai enter our Abu Dhabi site today?";
-const sources = [
-  [
-    "Site policy",
-    "Site access · p. 8",
-    "Deliveries close at 5 pm unless the site manager approves late entry in writing.",
-  ],
-  [
-    "Your email",
-    "Supplier → You",
-    "The truck left Jebel Ali with the fibre reels. ETA at the Mussafah site is 5:20 pm.",
-  ],
-  [
-    "Noor’s email",
-    "Site manager → Noor",
-    "Late entry approved for today’s fibre shipment until 5:30 pm.",
-  ],
-];
+import chapters from "../walkthrough/story.json";
 
-function Agent() {
-  return (
-    <span className="agent-face">
-      <img src="/diraya.svg" width="24" height="24" alt="" />
-    </span>
-  );
-}
+type Props = { scene: number; advance: () => void };
 
-function Thread({
-  scene,
-  pause,
-  invite,
-}: {
-  scene: number;
-  pause: () => void;
-  invite: () => void;
-}) {
-  const [step, setStep] = useState(0);
-  const [typed, setTyped] = useState(0);
-  const [selected, setSelected] = useState<number | null>(null);
-  const source = selected ?? (step >= 2 ? Math.min(step - 2, 2) : -1);
+function Clip({ scene, advance }: Props) {
+  const video = useRef<HTMLVideoElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const chapter = chapters[scene - 1];
+  const path = "/diraya-chat-" + scene;
   useEffect(() => {
-    const motion = matchMedia("(prefers-reduced-motion: reduce)");
-    const timers: number[] = [];
-    function start() {
-      timers.forEach(clearTimeout);
-      if (motion.matches) {
-        setStep(4);
-        setTyped(question.length);
-        return;
-      }
-      if (scene === 1) {
-        for (let i = 1; i <= question.length; i++)
-          timers.push(window.setTimeout(() => setTyped(i), 650 + i * 33));
-      }
-      const times =
-        scene === 1
-          ? [3000, 3650, 4450]
-          : scene === 2
-            ? [1800, 2900, 4150, 5500]
-            : [700, 1550, 4050, 6550];
-      times.forEach((ms, i) =>
-        timers.push(
-          window.setTimeout(() => setStep((prev) => Math.max(prev, i + 1)), ms),
-        ),
-      );
+    const player = video.current!;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    if (!reduced.matches) void player.play().catch(() => {});
+    function stop() {
+      player.pause();
     }
-    start();
-    motion.addEventListener("change", start);
+    reduced.addEventListener("change", stop);
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) stop();
+    });
+    observer.observe(player);
     return () => {
-      timers.forEach(clearTimeout);
-      motion.removeEventListener("change", start);
+      observer.disconnect();
+      reduced.removeEventListener("change", stop);
+      stop();
     };
-  }, [scene]);
-  const [repeat, setRepeat] = useState(false);
-  const joined = scene === 3 || (scene === 2 && step > 0 && !repeat);
-  const choosing = scene === 2 && !joined;
-
+  }, []);
+  function toggle() {
+    const player = video.current!;
+    if (player.paused) void player.play().catch(() => setFailed(true));
+    else player.pause();
+  }
   return (
-    <div className="thread">
-      <div className="thread-head">
-        <Agent />
-        <b>Diraya</b>
-        {!joined ? (
+    <>
+      <div className="film-caption">
+        <span>Prototype · Hypothetical ADNOC tender</span>
+      </div>
+      <video
+        ref={video}
+        aria-label={chapter.title + " · prototype recording"}
+        muted
+        playsInline
+        preload="metadata"
+        poster={path + ".webp"}
+        onPlay={() => {
+          setPlaying(true);
+          setEnded(false);
+        }}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setEnded(true);
+          advance();
+        }}
+        onTimeUpdate={(e) =>
+          setProgress(
+            e.currentTarget.currentTime / e.currentTarget.duration || 0,
+          )
+        }
+        onError={() => setFailed(true)}
+        onClick={toggle}
+      >
+        <source src={path + ".mp4"} type='video/mp4; codecs="avc1.64001f"' />
+        <source src={path + ".webm"} type="video/webm" />
+      </video>
+      <div className="film-tools">
+        {!failed && (
           <button
-            className="invite-person"
-            onClick={() => {
-              pause();
-              if (scene === 1) invite();
-              else {
-                setRepeat(false);
-                setStep(4);
-              }
-            }}
+            aria-label={
+              playing ? "Pause clip" : ended ? "Replay clip" : "Play clip"
+            }
+            onClick={toggle}
           >
-            <UserPlus /> Invite colleague
-            {choosing && !repeat && (
-              <Cursor className="demo-pointer" aria-hidden weight="fill" />
+            {playing ? (
+              <Pause weight="fill" />
+            ) : ended ? (
+              <ArrowCounterClockwise />
+            ) : (
+              <Play weight="fill" />
             )}
           </button>
-        ) : (
-          <span className="members">You · Noor · Diraya</span>
         )}
-      </div>
-      <div className="messages" aria-live="polite">
-        {scene === 1 && (
-          <>
-            {step > 0 && <div className="mine">{question}</div>}
-            {step === 2 && (
-              <div className="thinking">
-                Checking your email and site policy…
-              </div>
-            )}
-            {step >= 3 && (
-              <div className="reply">
-                <b>Diraya</b>
-                <p>
-                  The truck is due at Mussafah at 5:20 pm. That’s 20 minutes
-                  after closing. Has the site manager approved late entry?
-                </p>
-                <div className="citation">
-                  Supplier email · Site access policy, p. 8
-                </div>
-              </div>
-            )}
-          </>
-        )}
-        {scene === 2 && (
-          <>
-            {!joined ? (
-              <div className="reply">
-                <b>Diraya</b>
-                <p>
-                  Noor coordinates site access in Abu Dhabi. Invite her to check
-                  the exception together.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="joined">Noor joined · Fibre delivery</div>
-                {step >= 2 && (
-                  <div className="mine">
-                    I’ve shared the supplier’s ETA. Can we get in at 5:20?
-                  </div>
-                )}
-                {step >= 3 && (
-                  <div className="reply">
-                    <b>Noor · Site operations</b>
-                    <p>
-                      Yes. I’ve shared the site manager’s approval until 5:30.
-                    </p>
-                  </div>
-                )}
-                {step >= 4 && (
-                  <div className="citation">
-                    Only the two approved email excerpts were shared.
-                  </div>
-                )}
-              </>
-            )}
-          </>
-        )}
-        {scene === 3 && (
-          <>
-            <div className="reply">
-              <b>Diraya</b>
-              {step === 0 ? (
-                <p>Checking the delivery window…</p>
-              ) : (
-                <p>
-                  Yes. The site manager approved entry until <b>5:30 pm</b>. At
-                  5:20, your driver has <b>10 minutes to spare.</b>
-                </p>
-              )}
-            </div>
-            {step >= 2 && (
-              <div className="source-row">
-                {sources.map(([name], i) => (
-                  <button
-                    key={name}
-                    aria-pressed={source === i}
-                    onClick={() => {
-                      pause();
-                      setSelected(i);
-                    }}
-                  >
-                    {i === 0 ? <FileText /> : <EnvelopeSimple />}
-                    {name}
-                  </button>
-                ))}
-              </div>
-            )}
-            {source >= 0 && (
-              <div key={source} className="excerpt">
-                <b>{sources[source][1]}</b>
-                <p>{sources[source][2]}</p>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-      {scene === 2 && joined ? (
+        <div className="film-track" aria-hidden>
+          <i style={{ transform: "scaleX(" + progress + ")" }} />
+        </div>
         <button
-          className="repeat-invite"
           onClick={() => {
-            pause();
-            setRepeat(true);
-            setStep(0);
+            video.current?.pause();
+            dialog.current?.showModal();
           }}
         >
-          <ArrowCounterClockwise /> Try the invitation
+          Transcript
         </button>
-      ) : scene === 3 ? (
-        <div className="demo-note">
-          {source < 0
-            ? "Select a source to read the excerpt"
-            : "Shared with you and Noor"}
-        </div>
-      ) : (
-        <div className="composer" aria-hidden>
-          {step === 0 && scene === 1 ? (
-            <span className="typing">{question.slice(0, typed)}</span>
-          ) : (
-            "Type a message"
-          )}
-          <PaperPlaneRight />
-        </div>
-      )}
-    </div>
+        <button
+          aria-label="Expand video"
+          onClick={() => {
+            const player = video.current!;
+            if (player.requestFullscreen)
+              void player
+                .requestFullscreen()
+                .catch(() => dialog.current?.showModal());
+            else if ("webkitEnterFullscreen" in player)
+              (
+                player as HTMLVideoElement & {
+                  webkitEnterFullscreen: () => void;
+                }
+              ).webkitEnterFullscreen();
+            else dialog.current?.showModal();
+          }}
+        >
+          <CornersOut />
+        </button>
+      </div>
+      <dialog ref={dialog} aria-label={chapter.title}>
+        <form method="dialog">
+          <b>{chapter.title}</b>
+          <button aria-label="Close transcript">
+            <X />
+          </button>
+        </form>
+        {chapter.lines.map(([name, line]) => (
+          <p key={line}>
+            <strong>{name}</strong>
+            {line}
+          </p>
+        ))}
+      </dialog>
+    </>
   );
 }
 
-export function TeamsDemo({
-  scene,
-  pause,
-  invite,
-}: {
-  scene: number;
-  pause: () => void;
-  invite: () => void;
-}) {
+export function TeamsDemo() {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [scene, setScene] = useState(0);
   return (
-    <section className="teams-demo" aria-label="Microsoft Teams simulation">
-      <div className="teams-bar">
-        <ChatCircleDots weight="fill" /> Microsoft Teams <span>Simulation</span>
-      </div>
-      <div className="teams-body">
-        <div className="teams-rail" aria-hidden>
-          <Bell />
-          <ChatCircleDots weight="fill" />
-          <CalendarBlank />
-          <Phone />
+    <>
+      <button
+        onClick={() => {
+          setScene(1);
+          ref.current?.showModal();
+        }}
+      >
+        Watch demo ↗
+      </button>
+      <dialog
+        className="teams-demo"
+        ref={ref}
+        onClose={() => setScene(0)}
+        aria-label="ADNOC tender prototype walkthrough"
+      >
+        <div className="film-tools">
+          {chapters.map(({ title }, i) => (
+            <button
+              key={title}
+              aria-pressed={scene === i + 1}
+              onClick={() => setScene(i + 1)}
+            >
+              {title}
+            </button>
+          ))}
+          <button aria-label="Close demo" onClick={() => ref.current?.close()}>
+            <X />
+          </button>
         </div>
         {scene > 0 && (
-          <Thread key={scene} scene={scene} pause={pause} invite={invite} />
+          <Clip
+            key={scene}
+            scene={scene}
+            advance={() => {
+              if (scene < 3) setScene(scene + 1);
+            }}
+          />
         )}
-      </div>
-    </section>
+      </dialog>
+    </>
   );
 }

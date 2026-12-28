@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, useImperativeHandle } from "react";
 
+import { weave } from "./weave";
 import { drawSand } from "./sand";
 import { TitleFrame } from "./title-frame";
 import { createFlight } from "./flight";
@@ -25,18 +26,20 @@ export function Journey({ folio }: { folio: boolean }) {
       )}
       {!folio && <TitleFrame />}
       <div className="verbs">
-        {["FIND", "SHARE", "VERIFY"].map((word) => (
-          <svg key={word} viewBox="0 0 1000 71" preserveAspectRatio="none">
-            <text
-              x="0"
-              y="70"
-              textLength="1000"
-              lengthAdjust="spacingAndGlyphs"
-            >
-              {word}
-            </text>
-          </svg>
-        ))}
+        {(folio ? ["FIND", "SHARE", "VERIFY"] : ["ASK", "FIND", "CHECK"]).map(
+          (word) => (
+            <svg key={word} viewBox="0 0 1000 71" preserveAspectRatio="none">
+              <text
+                x="0"
+                y="70"
+                textLength="1000"
+                lengthAdjust="spacingAndGlyphs"
+              >
+                {word}
+              </text>
+            </svg>
+          ),
+        )}
       </div>
       {!folio &&
         [0, 2, 4, 5].map((i) => (
@@ -100,7 +103,8 @@ export function animate(
   const aperture = stage.querySelector<SVGGElement>(".title-frame g");
   const ink = stage.querySelector<SVGPathElement>(".ink");
   const sand = stage.querySelector<HTMLCanvasElement>(".sand");
-  const chat = stage.querySelector<HTMLElement>(".teams-demo");
+  const art = stage.querySelector<HTMLCanvasElement>(".weave");
+  const paint = art && weave(art);
   const verbs = stage.querySelectorAll<SVGSVGElement>(".verbs svg");
 
   const prints = stage.querySelectorAll<HTMLElement>(".print");
@@ -156,6 +160,10 @@ export function animate(
     pitch = still ? 0 : pitch + (mouseY - pitch) * follow;
     const mobile = width < 768;
     const unfold = smooth(p);
+    // Gallery scenes finish fading at .34. Reserve .35–.65 for type alone.
+    // Use scroll position so rewinding follows exactly the same sequence.
+    const distance = p < 1 ? 0 : p - Math.round(p);
+    const sceneOpacity = 1 - smooth((Math.abs(distance) - 0.19) / 0.15);
     if (cinema && aperture && ink) {
       const zoom = smooth((p - 0.26) / 0.28);
       const scale = 1 + 7 * zoom ** 2;
@@ -171,11 +179,11 @@ export function animate(
       ink.style.opacity = String(1 - smooth(p / 0.27));
       cinema.style.opacity = String(1 - smooth((p - 0.79) / 0.21));
       stage.classList.toggle("title-visible", p < 0.76);
-      if (chat) {
-        const focus = smooth((p - 1.53) / 0.39);
-        chat.inert = focus < 0.75;
-        chat.style.opacity = String(focus);
-        chat.style.transform = `translate(-50%,-50%) translateY(${(1 - focus) * height * 0.18}px) scale(${0.88 + 0.12 * focus})`;
+      if (art && paint) {
+        const focus = p > 1.5 ? sceneOpacity : 0;
+        if (focus > 0) paint(smooth(p - 2), smooth(p - 3), time, tilt, pitch);
+        art.style.opacity = String(focus);
+        art.style.transform = `translate(-50%,-50%) translateY(${(1 - focus) * height * 0.18}px) scale(${0.88 + 0.12 * focus})`;
       }
     }
     if (cover && architecture) {
@@ -194,7 +202,8 @@ export function animate(
     }
     verbs.forEach((verb, i) => {
       const delta = p - i - 1.5;
-      const visibility = 1 - smooth((Math.abs(delta) - 0.025) / 0.19);
+      const visibility =
+        1 - smooth((Math.abs(delta) - 0.025) / (art ? 0.125 : 0.19));
       verb.style.opacity = String(visibility);
       verb.style.transform =
         "translateX(" +
@@ -233,9 +242,7 @@ export function animate(
         pitch * 18;
       const scale = 0.45 + 0.55 * arrival + gather * 0.95;
       print.style.transform = `translate(-50%,-50%) translate3d(${tx}px,${ty}px,0) rotateY(${tilt * 8 + side * gather * 35}deg) scale(${scale})`;
-      print.style.opacity = String(
-        arrival * (1 - smooth((gather - 0.55) / 0.4)),
-      );
+      print.style.opacity = String(arrival * (p < 1.5 ? sceneOpacity : 0));
     });
     colleagues.forEach((portrait, i) => {
       const side = i === 0 ? -1 : 1;
@@ -274,10 +281,10 @@ export function animate(
         1 - smooth((p - 3.77) * 5),
       );
     }
-    const distance = p < 1 ? 0 : p - Math.round(p);
     const fade = smooth((Math.abs(distance) - 0.21) / 0.19);
     copy.style.opacity = String(
-      (1 - fade) * (cover ? smooth((p - 0.48) * 2) : smooth((p - 0.76) / 0.18)),
+      (art ? sceneOpacity : 1 - fade) *
+        (cover ? smooth((p - 0.48) * 2) : smooth((p - 0.76) / 0.18)),
     );
     copy.style.transform =
       "translate(-50%,-50%) translateY(" + -distance * height * 0.24 + "px)";
@@ -287,14 +294,14 @@ export function animate(
           ? (mobile ? 74 : 79) - (mobile ? 24 : 19) * unfold + "%"
           : 40 + 10 * unfold + "%"
         : mobile
-          ? chat
-            ? "74%"
+          ? art
+            ? "70%"
             : "68%"
           : flight && scene === 2
             ? "60%"
             : "49%";
     copy.style.left =
-      !mobile && (scene === 1 || scene === 3 || (chat && scene === 2))
+      !mobile && (scene === 1 || scene === 3 || (art && scene === 2))
         ? "26%"
         : "50%";
     stage.style.setProperty("--travel", String(0.03 + (0.97 * p) / 4));

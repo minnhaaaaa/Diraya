@@ -45,13 +45,14 @@ test("touch layout, manual chapters, keyboard, enterprise and FAQ", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel("Menu").click();
   await page.locator("nav").getByText("How it works").click();
-  await expect(page.locator("h1")).toContainText("already work.");
+  await expect(page.locator("h1")).toContainText("Due tomorrow.");
   await page.getByLabel("Next chapter").press("Enter");
-  await expect(page.locator("h1")).toContainText("One agent.");
-  await expect(page.locator(".teams-demo")).toContainText("Noor joined");
+  await expect(page.locator("h1")).toContainText("did we send?");
+  await expect(page.locator(".stage video")).toHaveCount(0);
+  await expect(page.locator(".weave")).toHaveCSS("opacity", "1");
   await expect(page.locator(".cinema")).toHaveCSS("opacity", "0");
   await page.getByLabel("Previous chapter").click();
-  await expect(page.locator("h1")).toContainText("already work.");
+  await expect(page.locator("h1")).toContainText("Due tomorrow.");
   await page.getByLabel("Menu").click();
   await page.getByRole("link", { name: "Enterprise", exact: true }).click();
   await expect(page.locator("#faq details[open]")).toContainText(
@@ -192,7 +193,7 @@ test("fresh Draft 2 shows the intro before the moving fan and continuous ink", a
   });
 });
 
-test("shared chat and source previews work at phone and desktop widths", async ({
+test("recorded walkthrough controls, transcripts and mobile layout", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -203,45 +204,43 @@ test("shared chat and source previews work at phone and desktop widths", async (
     [1280, 800],
   ]) {
     await page.setViewportSize({ width, height });
-    await page.goto("/");
-    await page.getByLabel("Menu").click();
-    await page.locator("nav").getByText("How it works").click();
-    await expect(page.locator(".copy")).toContainText(
-      "nothing extra to install",
-    );
+    await page.goto("/#story");
     const chat = page.locator(".teams-demo");
-    await expect(chat).toBeInViewport({ ratio: 0.99 });
-    await expect(chat).toContainText("Mussafah");
-    await expect(chat).toContainText("Dubai");
-    const invite = chat.getByRole("button", { name: "Invite colleague" });
-    await invite.press("Enter");
-    await expect(page.locator("h1")).toContainText("One agent.");
-    await expect(chat).toContainText("Noor joined");
-    await chat.getByRole("button", { name: "Try the invitation" }).click();
-    await invite.click();
-    await expect(chat).toContainText("approved email excerpts");
-    await page.getByLabel("Next chapter").click();
-    await expect(page.locator("h1")).toContainText("One decision.");
-    await expect(chat).toContainText("10 minutes to spare");
-    for (const [name, text] of [
-      ["Site policy", "in writing"],
-      ["Your email", "Jebel Ali"],
-      ["Noor’s email", "Late entry approved"],
-    ]) {
-      await chat.getByRole("button", { name }).click();
-      await expect(chat.locator(".excerpt")).toContainText(text);
+    await expect(page.locator(".copy")).toContainText("150 pages.");
+    await expect(page.locator(".copy")).toContainText("ADNOC");
+    await expect(page.locator(".copy")).toContainText("Due tomorrow.");
+    await expect(page.locator(".stage video")).toHaveCount(0);
+    await expect(page.locator(".weave")).toBeInViewport({ ratio: 0.99 });
+    await page.getByText("Watch demo").click();
+    for (const [i, text] of [
+      "Ruwais",
+      "24 of our engineers",
+      "written approval",
+    ].entries()) {
+      if (i)
+        await chat
+          .getByRole("button", {
+            name: i === 1 ? "Work together" : "Update the bid",
+          })
+          .click();
+      const video = chat.locator("video");
+      await expect(video.locator("source").first()).toHaveAttribute(
+        "src",
+        "/diraya-chat-" + (i + 1) + ".mp4",
+      );
+      await expect(video).toHaveJSProperty("paused", true);
+      await expect(chat).toBeInViewport({ ratio: 0.99 });
+      await chat.getByLabel("Play clip").click();
+      await expect
+        .poll(() => video.evaluate((v) => (v as HTMLVideoElement).currentTime))
+        .toBeGreaterThan(0);
+      await chat.getByRole("button", { name: "Transcript" }).click();
+      await expect(chat.getByRole("dialog")).toContainText(text);
+      await expect(video).toHaveJSProperty("paused", true);
+      await page.keyboard.press("Escape");
     }
-    expect(
-      await chat.evaluate((el) => {
-        const box = el.getBoundingClientRect(),
-          text = document.querySelector(".copy")!.getBoundingClientRect();
-        const messages = el.querySelector(".messages")!;
-        return (
-          (box.bottom <= text.top || box.left >= text.right) &&
-          messages.scrollHeight <= messages.clientHeight + 1
-        );
-      }),
-    ).toBe(true);
+    await chat.getByLabel("Close demo").click();
+    await expect(page.locator("video")).toHaveCount(0);
   }
 });
 
@@ -332,26 +331,25 @@ test("blue title on black has a textured sand layer even with a previous palette
   );
 });
 
-test("estimated savings, delivery example and future guides", async ({
-  page,
-}) => {
+test("estimated savings, survey and future guides", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   for (const width of [320, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/");
-    await expect(page.locator("h1")).toContainText("company’s AI agent.");
+    await expect(page.locator("h1")).toContainText("Diraya?");
     await page.getByLabel("Menu").click();
     await page.locator("nav").getByText("Time savings").click();
     const savings = page.locator("#savings");
     await expect(savings.locator("h2")).toBeInViewport();
     await expect(savings.locator("h2")).toHaveText("16 hours.");
-    await expect(savings).toContainText("Estimated monthly time savings");
+    await expect(savings).toContainText(
+      "How much time could six people save each month?",
+    );
     await expect(savings).toContainText("six colleagues");
+    await expect(savings.locator(".lookup b")).toHaveText(["12 min", "4 min"]);
     await expect(savings).toContainText("AED 96,000");
     await expect(savings).toContainText("800 hours");
-    await expect(page.locator("body")).not.toContainText(
-      /telecom|100% (return|ROI)/i,
-    );
+    await expect(page.locator("body")).not.toContainText(/100% (return|ROI)/i);
     await savings.locator("summary").click();
     await expect(
       savings.locator("details").getByText(/assumed AED 120/),
@@ -359,10 +357,13 @@ test("estimated savings, delivery example and future guides", async ({
     await expect(savings.locator("input, output, button")).toHaveCount(0);
     await expect(page.locator('#results, [href="#results"]')).toHaveCount(0);
     await page.getByLabel("Menu").click();
-    await page.getByRole("link", { name: "Delivery example" }).click();
+    await page.getByRole("link", { name: "Company Brain" }).click();
     await expect(page.locator("#handoff h2")).toBeInViewport();
     await expect(page.locator("#handoff article")).toHaveCount(3);
-    await expect(page.locator("#handoff")).toContainText("Example scenario");
+    await expect(page.locator("#handoff")).toContainText("62%");
+    await expect(page.locator("#handoff")).toContainText("$14,000");
+    await expect(page.locator("#handoff")).toContainText("95%+");
+    await expect(page.locator("#handoff")).toContainText("YCInsight");
     await expect(page.locator("#calls")).toContainText("Opt-in");
     await expect(page.locator("#videos figure")).toHaveCount(2);
     expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width);
@@ -415,29 +416,106 @@ test("sand stays in frame while handoff pages stack and leaves before the videos
   }
 });
 
-test("the Teams walkthrough types, invites Noor and reaches the time estimate automatically", async ({
+test("the story weaves the sources together before savings without chat footage", async ({
   page,
 }) => {
-  test.setTimeout(85000);
+  test.setTimeout(125000);
   await page.goto("/");
-  await expect(page.locator(".copy h1")).toContainText("company’s AI agent.");
-  const chat = page.locator(".teams-demo");
-  await expect(chat.locator(".typing")).toContainText("fibre", {
-    timeout: 30000,
-  });
-  await expect(chat.getByText(/20 minutes after closing/)).toBeVisible({
-    timeout: 9000,
-  });
-  await expect(chat.locator(".demo-pointer")).toBeVisible({ timeout: 13000 });
-  await expect(chat.getByText(/Noor joined/)).toBeVisible();
-  await expect(chat.getByText(/approved email excerpts/)).toBeVisible({
-    timeout: 8000,
-  });
-  await expect(chat.getByText("10 minutes to spare.")).toBeVisible({
-    timeout: 14000,
-  });
-  await expect(chat.locator(".excerpt")).toContainText("Late entry approved", {
-    timeout: 11000,
-  });
-  await expect(page.locator("#savings h2")).toBeInViewport({ timeout: 13000 });
+  for (const text of ["150 pages.", "Ruwais proposal", "Page 38"]) {
+    await expect(page.locator(".copy")).toContainText(text, { timeout: 30000 });
+    await expect(page.locator(".weave")).toHaveCSS("opacity", "1");
+    await expect(page.locator("video")).toHaveCount(0);
+  }
+  for (const text of [
+    "we reuse?",
+    "to weigh in?",
+    "One agent.",
+    "Two engineers",
+    "About 24 hours.",
+  ]) {
+    await expect(page.locator(".tender-copy h2")).toContainText(text, {
+      timeout: 16000,
+    });
+    await expect(page.locator(".bid-paper")).toBeInViewport({ timeout: 14000 });
+  }
+  await expect(page.locator("#savings h2")).toBeInViewport({ timeout: 14000 });
+});
+
+test("gallery transitions keep words clear of art and copy in both directions", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".chapter-number")).toHaveCount(0);
+  await expect(page.locator(".counter")).toHaveText("");
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 850 });
+    for (const step of [1, 2, 3, 2, 1]) {
+      await page.evaluate(
+        (n) =>
+          window.scrollTo({
+            top: innerHeight * (n + 0.5),
+            behavior: "instant",
+          }),
+        step,
+      );
+      await expect(page.locator(".verbs svg").nth(step - 1)).toHaveCSS(
+        "opacity",
+        "1",
+      );
+      for (const selector of [".weave", ".copy", ".print"])
+        await expect(page.locator(selector).first()).toHaveCSS("opacity", "0");
+    }
+  }
+});
+
+test("one staffing change reaches all three teams and the time estimate adds up", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const [width, height] of [
+    [320, 600],
+    [390, 844],
+    [768, 1024],
+    [1440, 900],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/#tender");
+    const tender = page.locator("#tender");
+    await expect(tender.getByText("Check the requirements")).toBeInViewport();
+    await tender.getByText("Check the requirements").click();
+    await expect(tender).toContainText("47 requirements");
+    await tender.getByText("Invite the team").click();
+    await expect(tender).toContainText("same chat");
+    await expect(tender).toContainText("24 staff engineers");
+    await tender.getByText("Change the staffing plan").click();
+    await expect(tender.locator(".bid-person strong")).toHaveText([
+      "22 staff + 2 contractors",
+      "Reprice two contractors",
+      "Check written approval",
+    ]);
+    await expect(tender.locator(".bid-paper")).toBeInViewport({ ratio: 0.99 });
+    expect(
+      await tender.evaluate((el) => {
+        const paper = el.querySelector(".bid-paper")!.getBoundingClientRect(),
+          copy = el.querySelector(".tender-copy")!.getBoundingClientRect(),
+          nav = el.querySelector(".tender-nav")!.getBoundingClientRect();
+        return (
+          (paper.bottom <= copy.top || paper.left >= copy.right) &&
+          copy.bottom <= nav.top
+        );
+      }),
+    ).toBeTruthy();
+    await tender.getByLabel("Previous tender scene").click();
+    await expect(tender).toContainText("Staff costs included");
+    await tender.getByText("Change the staffing plan").click();
+    await tender.getByText("See time saved").click();
+    await tender.getByText("How did we estimate this?").click();
+    await expect(tender.getByRole("dialog")).toContainText(
+      "24 hours and 15 minutes",
+    );
+    await tender.getByLabel("Close estimate").click();
+    await tender.getByText("See monthly impact").click();
+    await expect(page.locator("#savings h2")).toBeInViewport();
+  }
 });

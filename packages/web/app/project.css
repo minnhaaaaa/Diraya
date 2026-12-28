@@ -94,7 +94,7 @@
   margin-bottom: 0;
 }
 .handoff h3 {
-  font-size: clamp(32px, 3.8vw, 76px);
+  font-size: clamp(48px, 6vw, 118px);
   font-weight: 550;
   line-height: 1.06;
   letter-spacing: -0.055em;
@@ -265,5 +265,61 @@
 @media (max-width: 767px) {
   .roi details {
     scroll-margin-top: 42svh;
+  }
+}
+.handoff .study {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 12px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.lookup {
+  margin-top: 2rem;
+}
+.lookup small {
+  margin-bottom: 1rem;
+}
+.lookup div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 0.55rem 1rem;
+  font-size: clamp(14px, 1.1vw, 19px);
+}
+.lookup b {
+  font-variant-numeric: tabular-nums;
+}
+.lookup div::after {
+  content: "";
+  grid-column: 1 / -1;
+  height: 6px;
+  background: var(--paper);
+}
+.lookup div + div {
+  margin-top: 1.2rem;
+}
+.lookup div + div::after {
+  background: var(--blue);
+  width: calc(100% / 3);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .lookup div::after {
+      transform-origin: left;
+      animation: compare-time linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 20%;
+    }
+  }
+}
+@keyframes compare-time {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
   }
 }

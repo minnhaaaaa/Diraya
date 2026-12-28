@@ -327,3 +327,79 @@ the 50.3-second autoplay test, manual invitation and all three sources.
 The savings assertion matched the hourly rate twice. Scoped it to the
 expanded calculation and the focused retest passed at both widths.
 No live Microsoft services, model requests or tenant acceptance checks.
+
+### 2026-12-28 · Animated Company Brain story
+
+Preview checks 01, 04, 05, 06 and 09. The Dubai café case is illustrative.
+The story scrolls from documents to collaboration to a draft. Only the
+optional demo loads clips. The footage comes from the local prototype in
+walkthrough, with no tenant access or customer data. Replace the three
+diraya-chat clips, posters and transcripts together when approved footage
+is available. The YCInsight cost and accuracy numbers come from supplied
+article text. No independent benchmark or measured Diraya savings.
+
+The production build and type check passed. Chromium passed 13/13 in
+landing.spec.ts, including 52 seconds of automatic playback and demo
+controls at 320, 390, 768 and 1280 pixels. Inspected the story at 320 and
+1280 pixels. Rebuilt after copy edits and moving invariant fold calculations
+outside the point loop. No live integration or provider tests.
+
+### 2026-12-28 · Etisalat example
+
+Preview checks 01, 04, 05, 06 and 09. The hypothetical Etisalat story
+replaces the café case. The 40 stores, AED 250 fee, dates and contract
+are fictional. The AED 10,000 is a disputed bill, not measured savings.
+Re-recorded three local clips and inspected their final frames. No tenant
+or live provider access. Type check and production build passed. Port 3211
+was busy, so Chromium ran on 3296. Four focused tests passed in
+landing.spec.ts covering mobile chapters, transcripts and playback,
+savings and automatic progression to savings. Checked the new questions
+at 320 and 1280 CSS pixels.
+
+### 2026-12-28 · What fixed it last month?
+
+Preview checks 01, 04, 05, 06 and 09. The [spoken pitch](walkthrough/pitch.md)
+and three re-recorded prototype clips replace the billing story. The
+Etisalat top-up incident is fictional. A colleague checks today’s payments
+before the team drafts a reply. The 12-minute and 4-minute lookup times
+are assumptions for the same task. No user study or live services involved.
+
+Type check and production build passed. Inspected all three final video
+frames and the story at 320 and 1280 pixels. Four focused Chromium checks
+passed in landing.spec.ts for manual navigation, demo playback and
+transcripts, time estimates and the sand sequence. The initial test command
+stopped before reporting autoplay.
+The isolated autoplay retest passed in 51.2 seconds on the preview server.
+
+### 2026-12-28 · From last month’s warning to today’s reply
+
+Preview checks 01, 04, 06 and 09. Kept the fictional Etisalat opening.
+The Company Brain surfaces the double payment risk and checks a new
+Operations email and the support guide. No invitation or live connections.
+The [script](walkthrough/story.json) supplies both the transcript and
+the three locally staged clips. Reviewed all three final frames.
+
+Type check and production build passed. Manual navigation, playback and
+transcript checks passed. The gallery transition test checked all three
+titles forward and backward at 390 and 1440 CSS pixels. After inspecting
+mobile screenshots, inset and centred the words to protect their edges.
+The first test command stopped before autoplay reported a result.
+On the rebuilt preview, the transition and autoplay retests both passed. Verified the three mobile title frames visually.
+
+### 2026-12-28 · ADNOC tender and multiplayer
+
+Preview checks 01, 04, 05 and 09. The [tender sequence](app/tender.tsx)
+and [pitch](walkthrough/pitch.md) illustrate a shared assignment. The
+fictional example makes no claim about ADNOC policy or a customer
+deployment. No live invitations, connected services or model requests.
+One change to a 24-person staffing plan results in two distinct checks
+for Finance and Legal. The seven task estimates total 33 h and 8 h 45 min
+across the team, including 3 h of review in both cases. The rounded
+difference of 24 h is a scenario assumption. No measured benchmark.
+
+Type checking and production build passed. Inspected the five scroll stops
+at 320, 390, 768 and 1280 pixels wide and increased mobile document text.
+Checked the update order in motion at 1440 pixels. The first focused run
+passed 4/5. The autoplay test started its five-second viewport wait while
+Etisalat was still playing. Extended the wait to cover the transition.
+Full Chromium retest passed all 15 landing.spec.ts tests, including the automated journey through both examples to daily savings.

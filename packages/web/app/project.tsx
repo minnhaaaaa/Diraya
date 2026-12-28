@@ -1,26 +1,37 @@
+import { TeamsDemo } from "./teams-demo";
 import { useRef, useEffect } from "react";
 import { animateGrains } from "./grains";
 
 function Savings() {
   return (
     <section id="savings" className="project-section">
-      <small>Estimated monthly time savings</small>
+      <small>How much time could six people save each month?</small>
       <h2>
         16 hours<span>.</span>
       </h2>
       <p>
-        If a daily check takes 4 minutes with Diraya instead of 12 manually, six
-        colleagues could save 16 hours over 20 working days.
+        If six colleagues each save 8 minutes a day finding past bid documents,
+        that’s 16 hours over 20 working days. This monthly estimate counts
+        search time alone and overlaps with the tender estimate.
       </p>
+      <div className="lookup">
+        <small>One bid document · Example times</small>
+        <div>
+          Search emails, chats and reports <b>12 min</b>
+        </div>
+        <div>
+          Ask Diraya and check the sources <b>4 min</b>
+        </div>
+      </div>
       <div className="roi">
-        <small>Across your organisation</small>
-        <h3>800 hours. AED 96,000 in staff time.</h3>
+        <small>What if 300 people saved 8 minutes a day?</small>
+        <h3>800 hours a month. AED 96,000 in staff time.</h3>
         <p>
           For 300 people, that’s 40 hours of work each day, worth AED 4,800 at
           an assumed AED 120 an hour.
         </p>
         <details>
-          <summary>How the estimate works</summary>
+          <summary>How did we work this out?</summary>
           <p>
             300 people × 8 minutes × 20 working days ÷ 60 = 800 hours. At an
             assumed AED 120 per hour, that time is worth AED 96,000.
@@ -48,33 +59,43 @@ export function Project() {
         <div>
           <Savings />
           <section className="project-section" id="handoff">
-            <small>Abu Dhabi / Example scenario</small>
+            <small>Company Brain</small>
             <h2>
-              What happens next<span>?</span>
+              What does it cost when answers are hard to find<span>?</span>
             </h2>
             <div className="handoff">
               <article>
-                <small>Company Brain / Shared chat</small>
-                <h3>“Where’s that exception in writing?”</h3>
+                <small>Microsoft Work Trend Index · 2023</small>
+                <h3>62%</h3>
                 <p>
-                  Ask in the same chat. Diraya points both of you to the site
-                  access policy and the exception Noor shared.
+                  of people surveyed said they spend too much time looking for
+                  information. Microsoft surveyed 31,000 people in 31 countries.
+                </p>
+                <a
+                  className="study"
+                  href="https://www.microsoft.com/en-us/worklab/work-trend-index/will-ai-fix-work"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Read the survey ↗
+                </a>
+              </article>
+              <article>
+                <small>YCInsight · Annual cost per employee</small>
+                <h3>$14,000</h3>
+                <p>
+                  YCInsight estimates that companies lose this much per employee
+                  each year when information is hard to find or use. Actual
+                  savings with Diraya have yet to be measured.
                 </p>
               </article>
               <article>
-                <small>Dispatch / Your colleague</small>
-                <h3>“Use the loading bay at Gate 2.”</h3>
+                <small>YCInsight · Enterprise Q&amp;A</small>
+                <h3>95%+</h3>
                 <p>
-                  Noor adds the gate number to the same assignment. You can both
-                  review the updated instructions before they go out.
-                </p>
-              </article>
-              <article>
-                <small>Diraya / Email draft</small>
-                <h3>“Please reach Gate 2 by 5:30.”</h3>
-                <p>
-                  Diraya uses both the policy and your colleague’s update. You
-                  review the reply and decide when to send it.
+                  YCInsight reports this accuracy in tests where AI answered
+                  company questions using linked records. Diraya has yet to be
+                  tested at this scale.
                 </p>
               </article>
             </div>
@@ -82,16 +103,16 @@ export function Project() {
           <section className="project-section" id="calls">
             <small>Planned / Opt-in phone alerts</small>
             <h2>
-              At 5:10, your phone rings<span>.</span>
+              What if I miss an urgent email<span>?</span>
             </h2>
             <blockquote>
-              “The supplier just emailed. The driver won’t arrive until 6.”
+              “Omar, the client just emailed written approval for both
+              contractors. The bid is due in an hour. Can you review it now?”
             </blockquote>
             <p>
-              Even when you’re away from your desk, Diraya could call when an
-              urgent email puts your deadline at risk. With admin approval, you
-              choose what warrants a call, verify your number and pause alerts
-              whenever you like.
+              We plan to let Diraya call you. If your admin turns this on, you
+              choose which emails are urgent enough for a call. You can pause
+              calls at any time.
             </p>
           </section>
         </div>
@@ -99,15 +120,19 @@ export function Project() {
       <section className="project-section" id="videos">
         <small>Video guides</small>
         <h2>
-          Diraya in action<span>.</span>
+          How does it work<span>?</span>
         </h2>
         <div className="project-grid">
-          {["Setup", "Product demo"].map((name, i) => (
-            <figure key={name}>
-              <small>0{i + 1} / Video planned</small>
-              <figcaption>{name}</figcaption>
-            </figure>
-          ))}
+          <figure>
+            <small>01 / Video planned</small>
+            <figcaption>Setup</figcaption>
+          </figure>
+          <figure>
+            <small>02 / Prototype recording</small>
+            <figcaption>
+              <TeamsDemo />
+            </figcaption>
+          </figure>
         </div>
       </section>
     </div>
