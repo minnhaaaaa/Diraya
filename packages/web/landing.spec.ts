@@ -51,7 +51,7 @@ test("touch layout, manual chapters, keyboard, enterprise and FAQ", async ({
   await expect(page.locator(".colleague").first()).toHaveCSS("opacity", "1");
   await expect(page.locator(".colleague").first()).toHaveCSS(
     "background-image",
-    /colleagues.webp/,
+    "none",
   );
   await expect(page.locator(".print").first()).toHaveCSS("opacity", "0");
   await page.getByLabel("Previous chapter").click();
@@ -96,15 +96,15 @@ test("scroll reverses the camera and mixes the corresponding score", async ({
       })
       .toBe(true);
   }
-  const row = page.locator(".poster svg").first();
-  const before = await row.getAttribute("style");
-  await expect.poll(() => row.getAttribute("style")).not.toEqual(before);
+  const row = page.locator(".thread path").first();
+  const before = await row.getAttribute("d");
+  await expect.poll(() => row.getAttribute("d")).not.toEqual(before);
 });
 
 test("the first wheel gesture takes over from autoplay", async ({ page }) => {
   await page.goto("/");
   const offset = () => page.evaluate(() => window.scrollY);
-  await expect.poll(offset, { timeout: 11000 }).toBeGreaterThan(10);
+  await expect.poll(offset, { timeout: 14000 }).toBeGreaterThan(10);
   const start = await offset();
   await page.mouse.wheel(0, 260);
   await expect.poll(offset, { timeout: 1400 }).toBeGreaterThan(start + 220);
@@ -126,7 +126,9 @@ test("folio opening, menu, story and first draft link", async ({ page }) => {
   await page.getByLabel("Menu").click();
   await page.getByText("Draft 1").click();
   await expect(page).toHaveURL("/");
-  await expect(page.locator(".poster")).toBeVisible();
+  await expect(page.locator(".thread")).toBeVisible();
+  await expect(page.locator(".ribbon")).toBeVisible();
+  await expect(page.locator(".print")).toHaveCount(4);
 });
 
 test("replay explicitly starts the intro from the final chapter even with reduced motion", async ({

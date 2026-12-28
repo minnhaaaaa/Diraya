@@ -105,7 +105,7 @@ export default function Experience({
   edition: "gallery" | "folio";
 }) {
   const folio = edition === "folio";
-  const [paused, setPaused] = useState(folio);
+  const [paused, setPaused] = useState(true);
   const [scene, setScene] = useState(0);
   const [menu, setMenu] = useState(false);
   const [past, setPast] = useState(false);
@@ -119,7 +119,7 @@ export default function Experience({
   useEffect(() => {
     const area = stage.current!;
 
-    if (folio && !location.hash && !take)
+    if (!location.hash && !take)
       window.scrollTo({ top: 0, behavior: "instant" });
     let active = -1,
       previous = false;
@@ -138,11 +138,7 @@ export default function Experience({
       setPhase("manual");
     }
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-    if (
-      !take &&
-      (location.hash || (!folio && (reduced.matches || window.scrollY > 0)))
-    )
-      cancel();
+    if (!take && (location.hash || (!folio && reduced.matches))) cancel();
     reduced.addEventListener("change", cancel);
     function key(e: KeyboardEvent) {
       if (e.key === "Escape") {
@@ -177,7 +173,7 @@ export default function Experience({
   }, [take, folio]);
   // Hold the first frame until the tab is actually visible and hydrated.
   useEffect(() => {
-    if (phase !== "opening" || !folio) return;
+    if (phase !== "opening") return;
     let frame = 0;
     function sync() {
       cancelAnimationFrame(frame);
@@ -228,7 +224,7 @@ export default function Experience({
     document.addEventListener("visibilitychange", visibility);
     const from = folio ? 0 : window.scrollY / stage.current!.offsetHeight;
     function play(now: number) {
-      const time = Math.max(0, (now - start - 2200) / 1000);
+      const time = Math.max(0, (now - start - (folio ? 2200 : 3900)) / 1000);
       const first = Math.min(1, Math.max(0, (time - 1.8) / 4.2));
       const position = Math.min(
         4,

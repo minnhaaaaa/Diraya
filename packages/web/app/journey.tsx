@@ -1,13 +1,14 @@
 "use client";
 import { useEffect, useRef, useState, useImperativeHandle } from "react";
 
+import { makeRibbon } from "./ribbon";
 import { createFlight } from "./flight";
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
 function smooth(x: number) {
   const t = clamp(x);
   return t * t * (3 - 2 * t);
 }
-const lines = ["YOUR KNOWLEDGE", "YOUR PEOPLE", "ONE BRAIN"];
+
 export function Journey({ folio }: { folio: boolean }) {
   return (
     <div className="world" aria-hidden>
@@ -21,20 +22,18 @@ export function Journey({ folio }: { folio: boolean }) {
           </svg>
         </>
       ) : (
-        <div className="poster">
-          {lines.map((line) => (
-            <svg key={line} viewBox="0 0 1000 71" preserveAspectRatio="none">
-              <text
-                x="0"
-                y="70"
-                textLength="1000"
-                lengthAdjust="spacingAndGlyphs"
-              >
-                {line}
-              </text>
-            </svg>
-          ))}
-        </div>
+        <>
+          <canvas className="ribbon" />
+          <svg
+            className="thread"
+            viewBox="0 0 1000 600"
+            preserveAspectRatio="none"
+          >
+            {Array.from({ length: 12 }, (_, i) => (
+              <path key={i} />
+            ))}
+          </svg>
+        </>
       )}
       <div className="verbs">
         {["FIND", "SHARE", "VERIFY"].map((word) => (
@@ -51,7 +50,7 @@ export function Journey({ folio }: { folio: boolean }) {
         ))}
       </div>
       {!folio &&
-        Array.from({ length: 6 }, (_, i) => (
+        [0, 2, 4, 5].map((i) => (
           <div
             key={i}
             className="print"
@@ -60,8 +59,17 @@ export function Journey({ folio }: { folio: boolean }) {
             }}
           />
         ))}
-      <div className="colleague" />
-      <div className="colleague" />
+      {folio ? (
+        <>
+          <div className="colleague" />
+          <div className="colleague" />
+        </>
+      ) : (
+        <>
+          <canvas className="colleague" />
+          <canvas className="colleague" />
+        </>
+      )}
       <div className="paper">
         {Array.from({ length: 9 }, (_, i) => (
           <div key={i} className="leaf">
@@ -95,39 +103,31 @@ export function Journey({ folio }: { folio: boolean }) {
   );
 }
 
-// Each row maps its left and right edges to the adjoining folds, with
-// perspective division so neighboring words get larger as they come forward.
-function fold(
-  row: SVGSVGElement,
-  width: number,
-  height: number,
-  top: number,
-  end: number,
-  left: number,
-  right: number,
+// The loose outer strands follow the same pointer and scroll timeline.
+function weave(
+  paths: NodeListOf<SVGPathElement>,
+  time: number,
+  tilt: number,
+  pitch: number,
+  mobile: boolean,
+  reveal: number,
 ) {
-  const ratio = left / right;
-  row.style.transform =
-    "matrix3d(" +
-    [
-      ratio,
-      (end * ratio - top) / width,
-      0,
-      (ratio - 1) / width,
-      0,
-      left / height,
-      0,
-      0,
-      0,
-      0,
-      1,
-      0,
-      0,
-      top,
-      0,
-      1,
-    ].join(",") +
-    ")";
+  const center = 204;
+  const focus = 500 + tilt * 190;
+  const phase = time * 0.86 + reveal * 4;
+  paths.forEach((path, i) => {
+    const t = i / (paths.length - 1);
+    const wave = Math.sin(phase + t * 3.9);
+    const edge = mobile ? 210 : 244;
+    const dip = center + wave * 19 + pitch * 58;
+    const spread = (t - 0.5) * (mobile ? 76 : 155);
+    const lift = Math.cos(phase * 0.75 + t * 3) * 63;
+    path.setAttribute(
+      "d",
+      `M-10 ${edge + spread + lift} C180 ${edge - spread * 1.8 + lift} ${focus - 165} ${dip + spread - wave * 82} ${focus} ${dip}
+   S800 ${edge + spread * 1.7 - lift} 1010 ${edge - spread + lift}`,
+    );
+  });
 }
 
 export function animate(
@@ -137,11 +137,16 @@ export function animate(
   const flight = createFlight(stage);
   const cover = stage.querySelector<HTMLElement>(".cover");
   const architecture = stage.querySelector<HTMLElement>(".architecture");
-  const poster = stage.querySelector<HTMLElement>(".poster");
-  const rows = poster?.querySelectorAll("svg");
+  const canvas = stage.querySelector<HTMLCanvasElement>(".ribbon");
+  const ribbon = canvas ? makeRibbon(canvas) : null;
+  const thread = stage.querySelector<SVGSVGElement>(".thread");
+  const strands = thread?.querySelectorAll("path");
   const verbs = stage.querySelectorAll<SVGSVGElement>(".verbs svg");
   const prints = stage.querySelectorAll<HTMLElement>(".print");
   const colleagues = stage.querySelectorAll<HTMLElement>(".colleague");
+  const companions = Array.from(colleagues, (el) =>
+    el instanceof HTMLCanvasElement ? makeRibbon(el, true) : null,
+  );
   const paper = stage.querySelector<HTMLElement>(".paper")!;
   const leaves = stage.querySelectorAll<HTMLElement>(".leaf");
   const seal = stage.querySelector<SVGElement>(".seal")!;
@@ -150,8 +155,6 @@ export function animate(
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   let width = 0,
     height = 0,
-    w = 0,
-    h = 0,
     progress = 0,
     target = 0,
     mouse = 0,
@@ -163,9 +166,12 @@ export function animate(
   function resize() {
     width = stage.offsetWidth;
     height = stage.offsetHeight;
-    w = poster?.offsetWidth ?? 0;
-    h = poster?.offsetHeight ?? 0;
+
     flight?.resize(width, height);
+    ribbon?.resize(width, height);
+    companions.forEach((loop, i) =>
+      loop?.resize(colleagues[i].offsetWidth, colleagues[i].offsetHeight),
+    );
     scroll();
   }
   function scroll() {
@@ -195,23 +201,14 @@ export function animate(
     pitch = still ? 0 : pitch + (mouseY - pitch) * follow;
     const mobile = width < 768;
     const unfold = smooth(p);
-    const a = 0.059 + 0.014 * Math.sin(time * 0.84) + tilt * 0.034;
-    const bias = a * (1 - unfold * 1.7);
-    const L = [0, 0.333 - bias, 0.667 + bias, 1],
-      R = [0, 0.333 + bias, 0.667 - bias, 1];
-    rows?.forEach((row, i) =>
-      fold(
-        row,
-        w,
-        h,
-        L[i] * h,
-        R[i] * h,
-        (L[i + 1] - L[i] - 0.012) * h,
-        (R[i + 1] - R[i] - 0.012) * h,
-      ),
-    );
-    if (poster)
-      poster.style.transform = "translateY(" + -p * height * 0.92 + "px)";
+    if (canvas && ribbon) {
+      canvas.style.opacity = String(1 - smooth((p - 0.27) / 0.64));
+      if (p < 0.92) ribbon.draw(time, tilt, pitch, unfold);
+    }
+    if (thread && strands) {
+      thread.style.opacity = String(0.42 * (1 - smooth((p - 0.18) / 0.92)));
+      if (p < 1.4) weave(strands, time, tilt, pitch, mobile, unfold);
+    }
     if (cover && architecture) {
       cover.style.transform = "translateY(" + -Math.min(1, p) * height + "px)";
       architecture.style.transform =
@@ -242,53 +239,43 @@ export function animate(
       finish = smooth(p - 3);
     const places = mobile
       ? [
-          [16, 21],
-          [44, 18],
-          [84, 24],
-          [77, 74],
-          [42, 78],
-          [9, 72],
+          [20, 23],
+          [76, 21],
+          [26, 78],
+          [83, 76],
         ]
       : [
-          [11, 33],
-          [29, 20],
-          [85, 26],
-          [74, 77],
-          [24, 80],
-          [93, 65],
+          [14, 32],
+          [78, 23],
+          [25, 79],
+          [88, 67],
         ];
     prints.forEach((print, i) => {
       const [x, y] = places[i];
       const side = x < 50 ? -1 : 1;
       const depth = 1 + gather * 3.2;
-      const tx = (x - 50) * depth;
-      const ty = (y - 50) * depth;
-      const scale = 1 + gather * 0.95;
-      const rise = Math.max(0, 1 - p) * (1.12 + i * 0.08);
-      const arc =
-        Math.sin(Math.PI * unfold) * (mobile ? 28 : 19) * (x < 50 ? -1 : 1);
-      print.style.transform =
-        "translate(-50%,-50%) translate3d(" +
-        (((tx + arc) * width) / 100 + tilt * (i + 2) * 6) +
-        "px," +
-        ((ty / 100 + rise) * height + Math.sin(time * 0.65 + i) * 8) +
-        "px,0) rotateY(" +
-        (tilt * 8 + side * gather * 35) +
-        "deg) scale(" +
-        scale +
-        ")";
+      const tx =
+        (x - 50) * width * 0.01 * depth * (1.75 - 0.75 * unfold) + tilt * 36;
+      const ty =
+        (y - 50) * height * 0.01 * depth * (2.5 - 1.5 * unfold) +
+        Math.sin(time * 0.85 + i) * 7 +
+        pitch * 18;
+      const scale = 0.45 + 0.55 * unfold + gather * 0.95;
+      print.style.transform = `translate(-50%,-50%) translate3d(${tx}px,${ty}px,0) rotateY(${tilt * 8 + side * gather * 35}deg) scale(${scale})`;
       print.style.opacity = String(
-        smooth(p * 3) * (1 - smooth((gather - 0.55) / 0.4)),
+        smooth((p - 0.24) / 0.53) * (1 - smooth((gather - 0.55) / 0.4)),
       );
     });
-    colleagues.forEach((portrait, i) => {
+    colleagues.forEach((member, i) => {
       const side = i === 0 ? -1 : 1;
       const distance = 1 - pair + finish;
       const x =
         side * width * ((mobile ? 0.23 : 0.35) + distance * 0.58) + tilt * 14;
       const y = (mobile ? -height * 0.23 : 0) + Math.sin(time * 0.8 + i) * 6;
-      portrait.style.opacity = String(1 - distance);
-      portrait.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) rotate(${side * distance * 12}deg) scale(${1 - distance * 0.28})`;
+      if (distance < 1)
+        companions[i]?.draw(time + i * 3, tilt * side, pitch, 0);
+      member.style.opacity = String(1 - distance);
+      member.style.transform = `translate(-50%,-50%) translate(${x}px,${y}px) rotate(${side * distance * 12}deg) scale(${1 - distance * 0.28})`;
     });
     const travel = flight?.draw(p, time, tilt, pitch);
     const fan = travel?.fan ?? 1 - pair;
@@ -335,7 +322,9 @@ export function animate(
       "translate(-50%,-50%) translateY(" + -distance * height * 0.24 + "px)";
     copy.style.top =
       p <= 1.5
-        ? (mobile ? 74 : 79) - (mobile ? 24 : flight ? 19 : 29) * unfold + "%"
+        ? flight
+          ? (mobile ? 74 : 79) - (mobile ? 24 : 19) * unfold + "%"
+          : 69 - 19 * unfold + "%"
         : mobile
           ? "68%"
           : flight && scene === 2
