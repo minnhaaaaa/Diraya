@@ -10,6 +10,7 @@
 !packages/web/start-application.mjs
 !packages/web/postcss.config.mjs
 !packages/web/tsconfig.json
+!packages/web/walkthrough/story.json
 !packages/web/app/
 !packages/web/app/**
 !packages/web/public/

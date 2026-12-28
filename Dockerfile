@@ -17,6 +17,7 @@ COPY packages/web/package.json packages/web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --prod=false
 COPY packages/company-brain/src/application.ts ../company-brain/src/application.ts
 COPY packages/web/next.config.mjs packages/web/postcss.config.mjs packages/web/tsconfig.json ./
+COPY packages/web/walkthrough/story.json ./walkthrough/story.json
 COPY packages/web/app/ ./app/
 COPY packages/web/public/ ./public/
 RUN pnpm build && CI=true pnpm prune --prod
