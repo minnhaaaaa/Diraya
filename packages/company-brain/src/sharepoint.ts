@@ -25,13 +25,13 @@ function sharepointURL(value: string, host: string) {
   return url;
 }
 
-async function readPDF(response: Response) {
+async function readPDF(response: Response, limit = MAX_BYTES) {
   if (!response.ok || !response.body) throw new Error("PDF unavailable");
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.length;
-    if (size > MAX_BYTES) throw new Error("PDF exceeds size limit");
+    if (size > limit) throw new Error("PDF exceeds size limit");
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -107,9 +107,10 @@ export function sharePoint(
     async isCurrent(file) {
       return Boolean(await metadata(file));
     },
-    async download(file) {
-      if (!(await metadata(file))) return null;
-      const response = await graph(drive + "/items/" + file.item + "/content");
+    async download(file, mail) {
+      if (mail && (!mail.reader || !Number.isSafeInteger(mail.limit) || mail.limit < 1)) return null;
+      if (!(await metadata(file, mail?.reader))) return null;
+      const response = await graph(drive + "/items/" + file.item + "/content", mail?.reader);
       const location = response.headers.get("location");
       // Graph returns a short-lived preauthorised URL. Never forward a bearer token.
       const pdf = await readPDF(
@@ -120,8 +121,9 @@ export function sharePoint(
               signal: AbortSignal.timeout(60_000),
             })
           : response,
+        mail?.limit,
       );
-      return (await metadata(file)) ? pdf : null;
+      return (await metadata(file, mail?.reader)) ? pdf : null;
     },
     async inspect(file, reader) {
       if (!reader) return null;

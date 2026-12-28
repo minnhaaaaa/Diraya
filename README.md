@@ -32,7 +32,7 @@ Here is how the proposed experience works.
 
 1. **Find the evidence.** The requester asks Diraya to compare a client email in Outlook with an agreement in SharePoint. Diraya cites the relevant PDF page in their private chat.
 2. **Confirm the date together.** A colleague joins the assignment, checks a supplier message in their own Gmail through Diraya and shares the permitted delivery date. The group sees the date while both emails stay private.
-3. **Verify the result.** Diraya saves the draft in Outlook, reads it back and gives the requester a link. For a [new email, reply or forward](packages/company-brain/README.md#attachments-replies-and-forwarding), Diraya shows the recipients, text and selected files and waits for separate approval before sending.
+3. **Verify the result.** Diraya saves the draft in Outlook, reads it back and gives the requester a link. For a [new email, reply, reply all or forward](packages/company-brain/README.md#attachments-replies-and-forwarding), Diraya privately shows To, CC, BCC, the message and selected files and waits for separate approval before sending. [Larger attachments](packages/company-brain/README.md#large-outlook-attachments) use an Outlook draft that Diraya checks before submission.
 
 The example illustrates one possible assignment. The objective, available information and company policies determine each plan.
 
@@ -78,7 +78,7 @@ A private [English, Arabic or mixed-language request](packages/company-brain/REA
 
 [Private assignment memory](packages/company-brain/README.md#private-assignment-memory) can reopen a saved goal, pending question and waiting state after a restart. It rechecks source access before showing saved citations. The Teams host still needs to supply verified identities, conversation membership and delivery checks.
 
-The [Microsoft 365 test record](TEAM.md#microsoft-365-operations-and-destination-checks) covers personal searches, employee approval, changed source messages, lost Outlook responses and recovery. These tests used controlled HTTP responses. [Send tests](TEAM.md#approved-outlook-sending) checked the Sent Items copy and recovery without duplicate sends. [Attachment and thread checks](TEAM.md#outlook-attachments-replies-and-forwarding) compared file contents and reply headers with controlled Outlook responses. A live tenant test is still pending.
+The [Microsoft 365 test record](TEAM.md#microsoft-365-operations-and-destination-checks) covers personal searches, employee approval, changed source messages, lost Outlook responses and recovery. These tests used controlled HTTP responses. [Send tests](TEAM.md#approved-outlook-sending) checked the Sent Items copy and recovery without duplicate sends. [Attachment and thread checks](TEAM.md#outlook-attachments-replies-and-forwarding) compared file contents and reply headers with controlled Outlook responses. [Reply-all and large-file checks](TEAM.md#outlook-reply-all-copies-and-large-attachments) covered recipient privacy, upload interruption and changes before sending. A live tenant test is still pending.
 
 Run the [Company Brain checks](packages/company-brain/README.md#run-the-checks) with Node.js 24 and pnpm. They exercise assignment recovery, PDF extraction, PostgreSQL, pgvector, access changes and answer validation without connecting to a customer tenant.
 

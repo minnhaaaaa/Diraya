@@ -21,7 +21,7 @@ export type Link = { title: string; url: string };
 export interface Library extends Scope {
   changes(cursor: string | null): Promise<Delta>;
   isCurrent(file: FileRef): Promise<boolean>;
-  download(file: FileRef): Promise<Uint8Array | null>;
+  download(file: FileRef, mail?: Readonly<{ reader: string; limit: number }>): Promise<Uint8Array | null>;
   // Null means missing, inaccessible, or no longer at the indexed revision.
   inspect(file: FileRef, reader: string): Promise<Link | null>;
 }

@@ -97,7 +97,7 @@ export function planner(structured: Structured): Planner {
         ...(mailTarget
           ? [
               mailTarget === "outlook_send"
-                ? "Plan only the research needed for the requested Outlook message, reply or forward. A separate private review handles selected files, the original message and explicit approval. Never plan a send tool. Use unavailable for proof of recipient delivery, reply-all or other unsupported actions."
+                ? "Plan only the research needed for the requested Outlook message, reply, reply-all or forward. A separate private review handles selected files, the original message and explicit approval. Never plan a send tool. Use unavailable for proof of recipient delivery or other unsupported actions."
                 : "A separate private approval stage can prepare an Outlook draft after verification. Plan only the evidence the draft needs. Do not mark drafting itself unavailable. Sending or any other action is unsupported.",
             ]
           : []),

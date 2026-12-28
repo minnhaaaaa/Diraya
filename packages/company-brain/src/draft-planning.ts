@@ -5,7 +5,7 @@ export type DraftPlanner = (
   brief: Objective,
   sources: readonly string[],
   action?: MailAction,
-  delivery?: Readonly<{ kind: "new" | "reply" | "forward"; files: number }>,
+  delivery?: Readonly<{ kind: "new" | "reply" | "replyAll" | "forward"; files: number }>,
 ) => Promise<unknown>;
 
 // This step may propose plain text. Only the authenticated host knows the
@@ -15,7 +15,7 @@ export function draftPlanner(structured: Structured): DraftPlanner {
     structured(
       [
         delivery
-          ? "Propose only the employee's own message for the selected Outlook delivery. Match the requested operation and number of files to delivery. The server binds the original, addresses and files and adds the forwarded text. Never quote the original thread or infer file contents. Use unavailable for a mismatch, reply-all, an unclear request, retained work or insufficient evidence."
+          ? "Propose only the employee's own message for the selected Outlook delivery. Match the requested operation and number of files to delivery. The server binds the original, addresses and files and adds the forwarded text. Never quote the original thread or infer file contents. Use replyAll only for an explicit request to reply to all. Use unavailable for a mismatch, an unclear request, retained work or insufficient evidence."
           : action === "outlook_send"
             ? "Propose a new Outlook email for private review only if the employee explicitly requests sending it. Use unavailable for draft-only requests, negations, replies, forwarding, attachments, work reserved to the employee, unclear intent or insufficient evidence."
             : "Decide if the employee explicitly wants an Outlook draft. Use unavailable for sending, other actions, work the employee reserved, unclear intent or insufficient evidence.",

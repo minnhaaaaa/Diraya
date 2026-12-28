@@ -1,3 +1,4 @@
+import { needsUpload } from "./mail.ts";
 import { safeUrl } from "./microsoft.ts";
 import type { Assignment } from "./assignments.ts";
 import type { collaboration } from "./collaboration.ts";
@@ -614,11 +615,13 @@ export function collaborationCards(
     const { original, selected, files = [] } = preview.details ?? {};
     const mode = selected?.thread?.kind;
     const button =
-      mode === "reply"
-        ? local("Send reply", "إرسال الرد")
-        : mode === "forward"
-          ? local("Forward email", "إعادة التوجيه")
-          : local("Send email", "إرسال البريد الإلكتروني");
+      mode === "replyAll"
+        ? local("Reply all", "الرد على الجميع")
+        : mode === "reply"
+          ? local("Send reply", "إرسال الرد")
+          : mode === "forward"
+            ? local("Forward email", "إعادة التوجيه")
+            : local("Send email", "إرسال البريد الإلكتروني");
     const actions = [
       {
         type: "Action.Submit",
@@ -634,20 +637,27 @@ export function collaborationCards(
     const body = [
       line(
         sending
-          ? mode === "reply"
-            ? local("Review reply", "مراجعة الرد")
-            : mode === "forward"
-              ? local("Review forward", "مراجعة إعادة التوجيه")
-              : local("Review email before sending", "مراجعة الرسالة قبل الإرسال")
+          ? mode === "replyAll"
+            ? local("Review reply to all", "مراجعة الرد على الجميع")
+            : mode === "reply"
+              ? local("Review reply", "مراجعة الرد")
+              : mode === "forward"
+                ? local("Review forward", "مراجعة إعادة التوجيه")
+                : local("Review email before sending", "مراجعة الرسالة قبل الإرسال")
           : local("Review Outlook draft", "مراجعة مسودة Outlook"),
         true,
       ),
       line(
         sending
-          ? local(
-              "Selecting “" + button + "” sends this message immediately to all listed recipients.",
-              "عند اختيار الإرسال، ستُرسل هذه الرسالة فورًا إلى جميع المستلمين أدناه.",
-            )
+          ? preview.details && needsUpload(preview.details)
+            ? local(
+                "Approval creates an Outlook draft, uploads the listed files, then sends the checked message to everyone below.",
+                "بعد الموافقة، تُنشأ مسودة في Outlook وتُرفع الملفات المُدرجة، ثم تُرسل الرسالة بعد التحقق منها إلى جميع المستلمين أدناه.",
+              )
+            : local(
+                "Selecting “" + button + "” sends this message immediately to all listed recipients.",
+                "عند اختيار الإرسال، ستُرسل هذه الرسالة فورًا إلى جميع المستلمين أدناه.",
+              )
           : local(
               "Approval saves a draft only. Nothing will be sent.",
               "الموافقة تحفظ المسودة فقط. لن تُرسل الرسالة.",
@@ -656,14 +666,16 @@ export function collaborationCards(
       ...(original
         ? [
             line(
-              mode === "reply" ? local("Replying to", "الرد على") : local("Forwarding", "الرسالة الأصلية"),
+              mode === "reply" || mode === "replyAll"
+                ? local("Replying to", "الرد على")
+                : local("Forwarding", "الرسالة الأصلية"),
               true,
             ),
             messageLine(original.subject),
             messageLine(original.from),
             messageLine(time.format(new Date(original.sentAt))),
-            ...(mode === "reply" &&
-            (content.to.length !== 1 || content.to[0]?.toLowerCase() !== original.from.toLowerCase())
+            ...((mode === "reply" || mode === "replyAll") &&
+            !content.to.some((address) => address.toLowerCase() === original.from.toLowerCase())
               ? [
                   line(
                     local(
@@ -687,6 +699,15 @@ export function collaborationCards(
       messageLine(mailbox),
       line(local("To", "إلى"), true),
       ...content.to.map((address) => messageLine(address)),
+      ...(content.cc?.length
+        ? [line(local("CC", "نسخة"), true), ...content.cc.map((address) => messageLine(address))]
+        : []),
+      ...(content.bcc?.length
+        ? [
+            line(local("BCC · Hidden from other recipients", "نسخة مخفية عن بقية المستلمين"), true),
+            ...content.bcc.map((address) => messageLine(address)),
+          ]
+        : []),
       ...(files.length || original
         ? [
             line(local("Attachments", "المرفقات") + " (" + files.length + ")", true),
@@ -697,7 +718,7 @@ export function collaborationCards(
                   " · " +
                   file.contentType +
                   " · " +
-                  file.size +
+                  file.size.toLocaleString(ar ? "ar-AE" : "en-GB") +
                   local(" bytes", " بايت"),
               ),
             ]),
@@ -729,10 +750,16 @@ export function collaborationCards(
             "Outlook confirmed this email in Sent Items. Delivery to recipients is unconfirmed.",
             "تم التحقق من الرسالة في العناصر المرسلة في Outlook. لم يتأكّد وصولها إلى المستلمين.",
           ),
-          uncertain: local(
-            "Sending is unconfirmed. Check Sent Items before sending again.",
-            "لم يتأكّد الإرسال. تحقّق من العناصر المرسلة قبل إعادة الإرسال.",
-          ),
+          uncertain:
+            "uploadPending" in result
+              ? local(
+                  "Upload unconfirmed. Check Outlook Drafts before starting again.",
+                  "لم يتأكّد رفع الملفات. راجع المسودات في Outlook قبل البدء من جديد.",
+                )
+              : local(
+                  "Sending is unconfirmed. Check Sent Items before sending again.",
+                  "لم يتأكّد الإرسال. تحقّق من العناصر المرسلة قبل إعادة الإرسال.",
+                ),
           stale: local(
             "The email is in Sent Items. Review the updated assignment.",
             "الرسالة في العناصر المرسلة. راجع المهمة المحدّثة.",

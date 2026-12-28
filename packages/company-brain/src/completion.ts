@@ -36,7 +36,7 @@ export function objectiveVerifier(structured: Structured): ObjectiveVerifier {
         ...(destination
           ? [
               destination === "outlook_send"
-                ? "Use destination_required for explicitly requested Outlook sending, replies, forwarding and selected file attachments. The server checks the original and files separately. Use missing for recipient delivery, reply-all, unsupported actions or missing factual support. Preserve every restriction, especially instructions to only draft."
+                ? "Use destination_required for explicitly requested Outlook sending, replies, reply-all, CC, BCC, forwarding and selected file attachments. The server checks the original and files separately. Use missing for recipient delivery, unsupported actions or missing factual support. Preserve every restriction, especially instructions to only draft."
                 : "The only eligible action is saving the approved Outlook draft. Use missing for sending, any other action, or an unsupported factual requirement, even in a clause that also requests a draft.",
             ]
           : []),

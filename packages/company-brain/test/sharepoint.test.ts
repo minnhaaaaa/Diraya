@@ -55,3 +55,36 @@ test("use a separate delegated grant per reader and never send the Graph bearer 
   assert.equal((await source.download(file))?.length, 3);
   assert.equal(downloads, 1);
 });
+
+test("a selected PDF for mail uses the employee's own grant and respects the remaining attachment budget", async () => {
+  let reads = 0;
+  const source = sharePoint(
+    scope,
+    host,
+    {
+      service: async () => assert.fail("mail must never use an indexing grant"),
+      delegated: async (_, reader) => {
+        assert.equal(reader, "member");
+        return "employee";
+      },
+    },
+    async (url, init) => {
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer employee");
+      if (String(url).endsWith("/content")) {
+        reads++;
+        return new Response("%PDF-12");
+      }
+      return Response.json({
+        id: "item",
+        file: {},
+        name: "a.pdf",
+        eTag: "version",
+        webUrl: "https://" + host + "/a.pdf",
+      });
+    },
+  );
+  assert.equal(await source.download(file, { reader: "", limit: 7 }), null);
+  await assert.rejects(source.download(file, { reader: "member", limit: 6 }), /size limit/);
+  assert.equal((await source.download(file, { reader: "member", limit: 7 }))?.length, 7);
+  assert.equal(reads, 2);
+});

@@ -12,6 +12,7 @@ import {
   collaborationCards,
   outlookDraftConnector,
   outlookSendConnector,
+  replyAllRecipients,
   type SendOptions,
   type MailSelection,
   type MicrosoftMessages,
@@ -150,8 +151,12 @@ test("private Microsoft 365 operations and approved draft through Graph with con
   const room = "19:approved@thread.v2";
   const identity = { tenant, actor, conversation };
   let pdfAllowed = true;
+  const graphAddress = (address: string) => ({ emailAddress: { address } });
   const original = {
     id: "parent",
+    toRecipients: [mailbox.toUpperCase(), "peer@example.org", "reader@example.org"].map(graphAddress),
+    ccRecipients: ["PEER@example.org", "observer@example.org", mailbox].map(graphAddress),
+    bccRecipients: [graphAddress("never-copy@example.org")],
     changeKey: "source-1",
     internetMessageId: "<parent@example.org>",
     isDraft: false,
@@ -221,8 +226,8 @@ test("private Microsoft 365 operations and approved draft through Graph with con
         id: "draft-id",
         changeKey: "first",
         isDraft: true,
-        ccRecipients: [],
-        bccRecipients: [],
+        ccRecipients: body.ccRecipients ?? [],
+        bccRecipients: body.bccRecipients ?? [],
         replyTo: [],
         hasAttachments: false,
         webLink: "https://outlook.office.com/mail/drafts/draft-id",
@@ -612,6 +617,17 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       assert.equal((await drafts().reconcile(operation)).state, "changed");
     },
   );
+  await t.test("draft-only approval preserves both copy roles and never sends", async () => {
+    const extra = { cc: ["cc@example.org"], bcc: ["bcc@example.org"] };
+    const result = await drafts().plan(await start(), { ...input(), ...extra });
+    assert.ok(result.state === "pending");
+    assert.equal((await drafts().decide(approval(result.preview.operation))).state, "verified");
+    assert.deepEqual(saved.ccRecipients, extra.cc.map(graphAddress));
+    assert.deepEqual(saved.bccRecipients, extra.bcc.map(graphAddress));
+    assert.ok(!requests.some(({ url }) => url.pathname.includes("send")));
+    saved.bccRecipients = [];
+    assert.equal((await drafts().reconcile(result.preview.operation)).state, "changed");
+  });
   await t.test(
     "a rejected preview, missing authority, unsupported operation or invented quote never writes",
     async () => {
@@ -726,6 +742,7 @@ test("private Microsoft 365 operations and approved draft through Graph with con
           [
             "/v1.0/me/sendMail",
             "/v1.0/me/messages/parent/reply",
+            "/v1.0/me/messages/parent/replyAll",
             "/v1.0/me/messages/parent/forward",
           ].includes(url.pathname),
         );
@@ -742,13 +759,13 @@ test("private Microsoft 365 operations and approved draft through Graph with con
           changeKey: "1",
           isDraft: false,
           sentDateTime: new Date().toISOString(),
-          ccRecipients: [],
-          bccRecipients: [],
+          ccRecipients: payload.message.ccRecipients ?? [],
+          bccRecipients: payload.message.bccRecipients ?? [],
           replyTo: [],
           hasAttachments: !!payload.message.attachments?.length,
           webLink: "https://outlook.office.com/mail/sentitems/sent-id",
         };
-        if (url.pathname.endsWith("/reply"))
+        if (/\/reply(All)?$/.test(url.pathname))
           item.internetMessageHeaders = [
             ...item.internetMessageHeaders,
             { name: "In-Reply-To", value: original.internetMessageId },
@@ -796,7 +813,7 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       ),
       authorizeSend: async (_, phase, __, message, _expires, details) => {
         phases.push(phase);
-        if (phase === "send" && !details)
+        if (phase === "send" && !details && !message?.cc && !message?.bcc)
           assert.deepEqual(message, { to: ["reader@example.org"], ...content });
         return phase === phaseDenied ? null : { revision: "send-1", mailbox, resource };
       },
@@ -1069,7 +1086,7 @@ test("private Microsoft 365 operations and approved draft through Graph with con
         await tries(reply);
         config.authorizeDelivery = authorize;
         for (const forged of [
-          { thread: { ...reply.thread, kind: "replyAll" } },
+          { thread: { ...reply.thread, kind: "unknown" } },
           { attachments: [{ ...attachment, contentBytes: "abc" }] },
           { attachments: [{ ...document, url: "https://example.org/" }] },
           { attachments: Array(11).fill(attachment) },
@@ -1277,6 +1294,356 @@ test("private Microsoft 365 operations and approved draft through Graph with con
         item.attachments = [];
         assert.equal((await outbox().reconcile(operation)).state, "changed");
         original.replyTo = prior;
+      },
+    );
+
+    const copied = { cc: ["observer@example.org"], bcc: ["private@example.org"] };
+    const all = {
+      ...copied,
+      to: ["reader@example.org", "peer@example.org"],
+      cc: [...copied.cc, "added@example.org"],
+    };
+    const replyAll = { thread: { ...parent, kind: "replyAll" } } as const;
+    const approvedRecipients: string[][] = [];
+    config.authorizeDelivery = async (chat, ref, account, to) => {
+      assert.equal(chat.actor, actor);
+      assert.equal(account, mailbox);
+      assert.ok(ref.revision);
+      approvedRecipients.push([...to]);
+      return permitted;
+    };
+    await t.test(
+      "reply all derives visible roles, excludes self and duplicates, and never copies an original BCC",
+      async () => {
+        assert.deepEqual(
+          replyAllRecipients(mailbox, [mailbox], [], ["peer@example.org", "PEER@example.org"]),
+          { to: ["peer@example.org"], cc: [] },
+        );
+        assert.throws(() => replyAllRecipients(mailbox, [mailbox], [], []));
+        const task = await requested(replyAll);
+        const spec = { ...input(), ...all, delivery: replyAll };
+        const beginRead = requests.length;
+        for (const wrong of [
+          { to: input().to },
+          { cc: [] },
+          { to: [...all.to, ...all.cc], cc: [] },
+          { to: ["author@example.org", "peer@example.org"] },
+        ])
+          assert.equal((await outbox().plan(task, { ...spec, ...wrong })).state, "unavailable");
+        const plan = await outbox().plan(task, spec);
+        assert.ok(plan.state === "pending", JSON.stringify(plan));
+        const { preview } = plan;
+        assert.deepEqual(preview.content, { ...content, ...all, subject: "RE: " + original.subject });
+        assert.deepEqual(approvedRecipients.at(-1), [...all.to, ...all.cc, ...all.bcc]);
+        assert.doesNotMatch(
+          JSON.stringify(modelDrafts.at(-1)),
+          /private@example|peer@example|observer@example|never-copy/,
+        );
+        assert.match(JSON.stringify(modelDrafts.at(-1)), /replyAll/);
+        assert.equal(
+          (await outbox().plan(task, { ...spec, bcc: ["other@example.org"] })).state,
+          "unavailable",
+        );
+        for (const locale of ["en", "ar"] as const) {
+          const card = collaborationCards(locale, new Map()).draft(preview);
+          assert.equal(card.content.actions[0]?.title, locale === "en" ? "Reply all" : "الرد على الجميع");
+          assert.deepEqual(card.content.actions[0]?.data, send(preview.operation));
+          assert.doesNotMatch(JSON.stringify(card.content.actions), /@/);
+          const body = JSON.stringify(card.content.body);
+          for (const field of [...all.to, ...all.cc, ...all.bcc, locale === "en" ? "BCC" : "نسخة مخفية"])
+            assert.ok(body.includes(field));
+          assert.doesNotMatch(body, /never-copy/);
+        }
+        await assert.rejects(outbox().decide({ ...send(preview.operation), bcc: ["unknown@example.org"] }));
+        const result = await outbox().decide(send(preview.operation));
+        assert.equal(result.state, "verified");
+        assert.equal(sentPaths.at(-1), "/v1.0/me/messages/parent/replyAll");
+        assert.deepEqual(item.toRecipients, all.to.map(graphAddress));
+        assert.deepEqual(item.ccRecipients, all.cc.map(graphAddress));
+        assert.deepEqual(item.bccRecipients, all.bcc.map(graphAddress));
+        assert.doesNotMatch(JSON.stringify(result), /@example/);
+        const reads = requests.slice(beginRead).filter(({ url }) => url.pathname.endsWith("/parent"));
+        assert.ok(
+          reads.length &&
+            reads.every(({ url }) => {
+              const fields = url.searchParams.get("$select")!;
+              return fields.includes("toRecipients,ccRecipients") && !fields.includes("bccRecipients");
+            }),
+        );
+        item.internetMessageHeaders.pop();
+        assert.equal((await outbox().reconcile(preview.operation)).state, "changed");
+      },
+    );
+    await t.test(
+      "copy lists are explicit, validated across roles, and protected against a sent CC/BCC swap",
+      async () => {
+        const task = await begin();
+        const spec = { ...input(), ...copied };
+        const before = sends.length;
+        for (const bad of [
+          { cc: ["READER@example.org"] },
+          { bcc: ["OBSERVER@example.org"] },
+          { bcc: ["a@example.org\nTo: other@example.org"] },
+          { cc: [""] },
+          { bcc: ["a@b.com,c@d.com"] },
+        ]) {
+          assert.equal((await outbox().plan(task, { ...spec, ...bad })).state, "unavailable");
+        }
+        assert.equal(sends.length, before);
+        const plan = await outbox().plan(task, spec);
+        assert.ok(plan.state === "pending");
+        const op = plan.preview.operation;
+        assert.equal(
+          (await outbox().plan(task, { ...spec, cc: copied.bcc, bcc: copied.cc })).state,
+          "unavailable",
+        );
+        assert.equal((await outbox().decide(send(op))).state, "verified");
+        assert.deepEqual(item.ccRecipients, copied.cc.map(graphAddress));
+        assert.deepEqual(item.bccRecipients, copied.bcc.map(graphAddress));
+        [item.ccRecipients, item.bccRecipients] = [item.bccRecipients, item.ccRecipients];
+        assert.equal((await outbox().reconcile(op)).state, "changed");
+        assert.equal(sends.length, before + 1);
+      },
+    );
+    await t.test("a changed visible audience invalidates an approved reply all", async () => {
+      const before = sends.length;
+      const plan = await outbox().plan(await requested(replyAll), { ...input(), ...all, delivery: replyAll });
+      assert.ok(plan.state === "pending");
+      const op = plan.preview.operation;
+      await outbox().submit(send(op));
+      original.ccRecipients.push(graphAddress("new@example.org"));
+      try {
+        await assert.rejects(outbox().execute(op));
+      } finally {
+        original.ccRecipients.pop();
+      }
+      assert.equal(sends.length, before);
+    });
+
+    await t.test(
+      "large attachments use separate draft permission, guarded chunks and an immutable Sent Items lookup",
+      async (t) => {
+        const file = Buffer.alloc(4_500_000, 70);
+        file.write("%PDF-");
+        const delivery = { ...replyAll, attachments: [attachment, document] };
+        const spec = () => ({ ...input(), ...all, delivery });
+        const oldDownload = library.download;
+        let changed = false;
+        library.download = async (ref, access) => {
+          if (ref.item !== "extra") return oldDownload(ref, access);
+          assert.equal(access?.reader, actor);
+          assert.ok(access.limit > file.length);
+          const data = Buffer.from(file);
+          if (changed) data.write("modified", 100);
+          return data;
+        };
+        t.after(() => {
+          library.download = oldDownload;
+        });
+        const missing = await outbox().plan(await requested(delivery), spec());
+        assert.equal(missing.state, "unavailable");
+        const id = "staged-id";
+        const base = "/v1.0/me/messages/" + id;
+        const remote =
+          "https://outlook.office.com/api/v2.0/Users('test')/Messages('draft')/AttachmentSessions('s')?authtoken=private-session";
+        const sender = graphAddress(mailbox);
+        const expirationDateTime = new Date(Date.now() + 300_000).toISOString();
+
+        for (const mode of [
+          "delayed",
+          "revoked",
+          "changed draft",
+          "changed file",
+          "invalid range",
+          "expired session",
+          "untrusted URL",
+        ]) {
+          await t.test(mode, async () => {
+            changed = false;
+            let created = 0,
+              submitted = 0,
+              chunks = 0,
+              offset = 0,
+              canUpload = true,
+              published = false;
+            let staged: any, small: any;
+            const uploaded = Buffer.alloc(file.length);
+            const responses: typeof fetch = async (input, init) => {
+              const url = new URL(String(input));
+              const headers = new Headers(init?.headers);
+              assert.equal(init?.redirect, "error");
+              if (init?.method === "PUT") {
+                chunks++;
+                assert.equal(url.href, remote);
+                assert.equal(headers.has("Authorization"), false);
+                assert.equal(init.credentials, "omit");
+                const part = init.body as Uint8Array;
+                assert.ok(part.length <= 4 * 1024 * 1024);
+                assert.equal(headers.get("Content-Length"), String(part.length));
+                assert.equal(
+                  headers.get("Content-Range"),
+                  "bytes " + offset + "-" + (offset + part.length - 1) + "/" + file.length,
+                );
+                uploaded.set(part, offset);
+                offset += part.length;
+                if (mode === "revoked") canUpload = false;
+                if (offset < file.length)
+                  return Response.json({
+                    nextExpectedRanges: [mode === "invalid range" ? "12-" : String(offset)],
+                    expirationDateTime,
+                  });
+                staged.hasAttachments = true;
+                if (mode === "changed draft") staged.bccRecipients = [graphAddress("surprise@example.org")];
+                if (mode === "changed file") changed = true;
+                return new Response(null, { status: 201 });
+              }
+              assert.equal(url.origin, "https://graph.microsoft.com");
+              assert.match(headers.get("Prefer")!, /ImmutableId/);
+              const path = url.pathname;
+              if (init?.method === "POST") {
+                if (path === base + "/send") {
+                  submitted++;
+                  assert.equal(headers.get("Authorization"), "Bearer send");
+                  assert.equal(headers.get("If-Match"), 'W/"v1"');
+                  assert.equal(init.body, undefined);
+                  assert.deepEqual(uploaded, file);
+                  staged.isDraft = false;
+                  staged.sentDateTime = new Date().toISOString();
+                  staged.changeKey = "v2";
+                  throw Error("lost acknowledgement");
+                }
+                assert.equal(headers.get("Authorization"), "Bearer upload");
+                const body = JSON.parse(String(init.body));
+                if (path === "/v1.0/me/messages/parent/createReplyAll") {
+                  created++;
+                  staged = {
+                    ...body.message,
+                    id,
+                    isDraft: true,
+                    hasAttachments: false,
+                    changeKey: "v1",
+                    "@odata.etag": 'W/"v1"',
+                    replyTo: [],
+                    from: sender,
+                    sender,
+                  };
+                  staged.internetMessageHeaders.push({
+                    name: "In-Reply-To",
+                    value: original.internetMessageId,
+                  });
+                  return Response.json({ id, isDraft: true }, { status: 201 });
+                }
+                if (path === base + "/attachments") {
+                  small = { ...body, id: "small", isInline: false };
+                  assert.equal(small.contentBytes, sourceFile.contentBytes);
+                  return Response.json({ id: "small" }, { status: 201 });
+                }
+                assert.equal(path, base + "/attachments/createUploadSession");
+                assert.deepEqual(body, {
+                  AttachmentItem: {
+                    name: "Reference.pdf",
+                    size: file.length,
+                    contentType: "application/pdf",
+                    attachmentType: "file",
+                  },
+                });
+                return Response.json(
+                  {
+                    uploadUrl:
+                      mode === "untrusted URL"
+                        ? remote.replace("outlook.office.com", "other.example.org")
+                        : remote,
+                    expirationDateTime:
+                      mode === "expired session" ? new Date(0).toISOString() : expirationDateTime,
+                    nextExpectedRanges: ["0-"],
+                  },
+                  { status: 201 },
+                );
+              }
+              assert.equal(headers.get("Authorization"), "Bearer verify");
+              if (path === base) return Response.json(staged);
+              if (path === base + "/attachments")
+                return Response.json({ value: [{ id: "large" }, { id: "small" }] });
+              if (path === base + "/attachments/small") return Response.json(small);
+              if (path === base + "/attachments/large")
+                return Response.json({
+                  id: "large",
+                  "@odata.type": "#microsoft.graph.fileAttachment",
+                  isInline: false,
+                  name: "Reference.pdf",
+                  contentType: "application/pdf",
+                  size: file.length,
+                });
+              if (path === base + "/attachments/large/$value") return new Response(uploaded);
+              assert.equal(path, sentFolder + "/" + id);
+              return published ? Response.json(staged) : new Response(null, { status: 404 });
+            };
+            const large = () =>
+              brain().outbox(mem(), {
+                ...config,
+                authorizeUpload: async (chat, phase, _, message, expires, details) => {
+                  assert.equal(phase, "upload");
+                  assert.equal(chat.actor, actor);
+                  assert.deepEqual(message?.bcc, all.bcc);
+                  assert.equal(details?.files[1]?.size, file.length);
+                  assert.ok(expires.getTime() > Date.now());
+                  return canUpload ? { revision: "send-1", mailbox, resource } : null;
+                },
+                outlook: outlookSendConnector(
+                  async (target, phase) => ({ ...target, token: phase }),
+                  responses,
+                ),
+              });
+            const plan = await large().plan(await requested(delivery), spec());
+            assert.ok(plan.state === "pending", JSON.stringify(plan));
+            const { operation } = plan.preview;
+            assert.equal(created, 0);
+            assert.match(
+              JSON.stringify(collaborationCards("en", new Map()).draft(plan.preview)),
+              /creates an Outlook draft/,
+            );
+            const result = await large().decide(send(operation));
+            assert.equal(result.state, "uncertain");
+            assert.equal(created, 1);
+            assert.equal(
+              chunks,
+              mode === "untrusted URL" || mode === "expired session"
+                ? 0
+                : mode === "revoked" || mode === "invalid range"
+                  ? 1
+                  : 2,
+            );
+            const stored = (
+              await db.query("SELECT content,mail_upload FROM assignment_drafts WHERE operation=$1", [
+                operation,
+              ])
+            ).rows[0];
+            assert.deepEqual(stored, {
+              content: null,
+              mail_upload: { stage: mode === "delayed" ? "dispatch" : "draft", id },
+            });
+            if (mode === "delayed") {
+              assert.equal(submitted, 1);
+              assert.deepEqual(uploaded, file);
+              await db.close();
+              db = open();
+              published = true;
+              assert.equal((await large().decide(send(operation))).state, "verified");
+              uploaded[9] = 10;
+              assert.equal((await large().reconcile(operation)).state, "changed");
+            } else {
+              assert.ok("uploadPending" in result && result.uploadPending);
+              assert.match(
+                JSON.stringify(collaborationCards("ar", new Map()).draftResult(result)),
+                /المسودات/,
+              );
+              canUpload = true;
+              assert.equal((await large().decide(send(operation))).state, "uncertain");
+            }
+            assert.equal(created, 1);
+            assert.equal(submitted, mode === "delayed" ? 1 : 0);
+          });
+        }
       },
     );
   });

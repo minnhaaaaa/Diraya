@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { attachment, checkFiles, uploadFiles } from "./upload.ts";
 import {
-  attachmentRecord,
-  fileProof,
+  needsUpload,
+  expectedMail,
+  type MailDetails,
   graphFile,
   mailReceipt,
   maxMailBytes,
@@ -43,15 +46,22 @@ export function segment(id: string) {
   return encodeURIComponent(id);
 }
 
-export async function graphCall(request: typeof fetch, token: string, path: string, body?: object) {
+export async function graphCall(
+  request: typeof fetch,
+  token: string,
+  path: string,
+  body?: object | null,
+  etag?: string,
+) {
   if (!token || /[^\x21-\x7e]/u.test(token)) throw new Error(failure);
   const response = await request(root + path, {
-    method: body ? "POST" : "GET",
+    method: body !== undefined ? "POST" : "GET",
     redirect: "error",
     cache: "no-store",
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(path.endsWith("/$value") ? 120_000 : 10_000),
     headers: {
       Authorization: "Bearer " + token,
+      ...(etag ? { "If-Match": etag } : {}),
       "Content-Type": "application/json",
       ...(path.startsWith("/me/messages") || path.startsWith("/me/mailFolders/")
         ? { Prefer: 'IdType="ImmutableId", outlook.body-content-type="text"' }
@@ -77,10 +87,20 @@ function addresses(list: unknown) {
   });
 }
 
-function mailboxCall<P extends "create" | "send">(phase: P, delegated: Delegate<P>, request: typeof fetch) {
-  return async function call(target: DraftTarget, path: string, body?: object, deadline?: number) {
+function mailboxCall<P extends "create" | "send" | "upload">(
+  phase: P,
+  delegated: Delegate<P>,
+  request: typeof fetch,
+) {
+  return async function call(
+    target: DraftTarget,
+    path: string,
+    body?: object | null,
+    deadline?: number,
+    etag?: string,
+  ) {
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(target.operation)) throw new Error(failure);
-    const grant = await delegated(Object.freeze({ ...target }), body ? phase : "verify");
+    const grant = await delegated(Object.freeze({ ...target }), body !== undefined ? phase : "verify");
     if (
       !grant ||
       grant.tenant !== target.tenant ||
@@ -89,8 +109,9 @@ function mailboxCall<P extends "create" | "send">(phase: P, delegated: Delegate<
     )
       throw new Error(failure);
     // Refreshing a delegated token can outlast the employee’s approval.
-    if (phase === "send" && body && !(deadline && deadline > Date.now())) throw new Error(failure);
-    return graphCall(request, grant.token, path, body);
+    if (phase !== "create" && body !== undefined && !(deadline && deadline > Date.now()))
+      throw new Error(failure);
+    return graphCall(request, grant.token, path, body, etag);
   };
 }
 
@@ -99,6 +120,12 @@ function plainText(content: DraftContent) {
     subject: content.subject,
     body: { contentType: "Text", content: content.body },
     toRecipients: content.to.map((address) => ({ emailAddress: { address } })),
+    ...(content.cc?.length
+      ? { ccRecipients: content.cc.map((address) => ({ emailAddress: { address } })) }
+      : {}),
+    ...(content.bcc?.length
+      ? { bccRecipients: content.bcc.map((address) => ({ emailAddress: { address } })) }
+      : {}),
   };
 }
 
@@ -116,12 +143,12 @@ function matchesHeader(value: { internetMessageHeaders?: unknown }, target: Draf
 async function readMessage(
   call: ReturnType<typeof mailboxCall>,
   target: DraftTarget,
-  sent: boolean,
+  sent: boolean | "staged",
   id: string,
   version: string,
   expected?: MailReceipt,
 ) {
-  const path = (sent ? sentItems : "/me/messages") + "/" + segment(id);
+  const path = (sent === true ? sentItems : "/me/messages") + "/" + segment(id);
   // The attachment flag omits inline files. Do not read unsolicited bytes.
   // Require the same version after the last expected file has been checked.
   const count = expected?.count ?? 0;
@@ -136,10 +163,14 @@ async function readMessage(
     const seen = new Set<string>();
     for (const row of attachments.value) {
       if (seen.has(row?.id)) return null;
-      const part = await attachmentRecord(await call(target, filePath + "/" + segment(row?.id)), remaining);
-      if (part?.id !== row.id) return null;
+      const path = filePath + "/" + segment(row?.id);
+      const { proof } = await graphFile(
+        await call(target, path + "?$select=id,name,size,contentType,isInline"),
+        row.id,
+        remaining,
+        () => call(target, path + "/$value"),
+      );
       seen.add(row.id);
-      const { proof } = graphFile(part, remaining);
       files.push(proof);
       remaining -= proof.size;
     }
@@ -199,7 +230,11 @@ async function readMessage(
       (h: { name: string }) => h?.name?.toLowerCase() === "in-reply-to",
     );
     const parent = parents.length === 1 ? parents[0].value : undefined;
-    if (expected.kind === "reply" ? typeof parent === "string" && !!parent : !parents.length)
+    if (
+      expected.kind === "reply" || expected.kind === "replyAll"
+        ? typeof parent === "string" && !!parent
+        : !parents.length
+    )
       receipt = mailReceipt(expected.kind, files, parent);
   }
   return { snapshot, message, receipt };
@@ -240,13 +275,24 @@ export function outlookDraftConnector(
   };
 }
 
-// Send the frozen preview directly. A mutable draft could change between a
-// check and a send-by-ID. A 202 is only acceptance, never a verified result.
+function endpoint(details: MailDetails, create: boolean) {
+  const { thread } = details.selected;
+  if (!thread || (thread.kind === "forward" && details.original?.hasFiles))
+    return create ? "/me/messages" : "/me/sendMail";
+  if (!details.original) throw new Error(failure);
+  const base = "/me/messages/" + segment(thread.message) + "/";
+  const action = thread.kind;
+  return base + (create ? "create" + action[0]!.toUpperCase() + action.slice(1) : action);
+}
+
+// Direct sends use the frozen preview. Large files require an independently
+// verified Outlook draft. In both cases 202 alone never confirms success.
 export function outlookSendConnector(
-  delegated: Delegate<"send">,
+  delegated: Delegate<"send" | "upload">,
   request: typeof fetch = fetch,
 ): OutlookSendConnector {
   const call = mailboxCall("send", delegated, request);
+  const upload = mailboxCall("upload", delegated, request);
   return {
     async send(target, content, expiresAt) {
       const response = await call(
@@ -264,39 +310,66 @@ export function outlookSendConnector(
     },
     async sendPrepared(target, content, expiresAt, prepared) {
       const { details, bytes } = prepared;
-      const { thread } = details.selected;
-      if (
-        details.files.length !== bytes.length ||
-        (!thread && !bytes.length) ||
-        bytes.length > maxMailFiles ||
-        bytes.reduce((total, data) => total + data.byteLength, 0) > maxMailBytes
-      )
-        throw new Error(failure);
-      const files = details.files.map(({ name, contentType, sha256 }, i) => {
-        const data = bytes[i]!;
-        if (fileProof(name, contentType, data).sha256 !== sha256) throw new Error(failure);
-        return {
-          "@odata.type": "#microsoft.graph.fileAttachment",
-          name,
-          contentType,
-          contentBytes: Buffer.from(data).toString("base64"),
-        };
-      });
+      if (needsUpload(details) || (!details.selected.thread && !bytes.length)) throw new Error(failure);
+      checkFiles(prepared);
+      const files = details.files.map(({ name, contentType }, i) => attachment(name, contentType, bytes[i]!));
       const message = {
         ...plainText(content),
         internetMessageHeaders: [{ name: header, value: reference(target) }],
         ...(files.length ? { attachments: files } : {}),
       };
-      let path = "/me/sendMail";
-      if (thread) {
-        if (!details.original) throw new Error(failure);
-        const base = "/me/messages/" + segment(thread.message);
-        // The native forward action can carry original attachments implicitly.
-        // When any are present, submit the reviewed quote and selected files only.
-        if (thread.kind === "reply") path = base + "/reply";
-        else if (!details.original.hasFiles) path = base + "/forward";
+      const response = await call(target, endpoint(details, false), { message }, expiresAt.getTime());
+      await response.body?.cancel();
+    },
+    async sendLarge(target, content, expiresAt, prepared, guard) {
+      if (!needsUpload(prepared.details)) throw new Error(failure);
+      checkFiles(prepared);
+      const deadline = expiresAt.getTime();
+      const path = endpoint(prepared.details, true);
+      const message = {
+        ...plainText(content),
+        internetMessageHeaders: [{ name: header, value: reference(target) }],
+      };
+      await guard.check();
+      const created = await upload(target, path, path === "/me/messages" ? message : { message }, deadline);
+      if (created.status !== 201) throw new Error(failure);
+      const draft = await created.json();
+      const id = draft.id;
+      const base = "/me/messages/" + segment(id);
+      if (draft.isDraft !== true) throw new Error(failure);
+      await guard.created(id);
+      await uploadFiles(request, prepared, deadline, guard, (suffix, body) =>
+        upload(target, base + "/attachments" + suffix, body, deadline),
+      );
+      const readVersion = async () => {
+        const row = await (await call(target, base + "?$select=id,changeKey,isDraft")).json();
+        if (row?.id !== id || row.isDraft !== true || !row.changeKey) throw new Error(failure);
+        return row;
+      };
+      const version = await readVersion();
+      const expected = expectedMail(prepared.details);
+      const result = await readMessage(call, target, "staged", id, version.changeKey, expected);
+      if (!result) throw new Error(failure);
+      for (const sender of [result.message.from, result.message.sender]) {
+        if (sender && addresses([sender])[0]!.toLowerCase() !== target.mailbox.toLowerCase())
+          throw new Error(failure);
       }
-      const response = await call(target, path, { message }, expiresAt.getTime());
+      const saved = result.snapshot;
+      if (
+        !saved.isDraft ||
+        !isDeepStrictEqual(expected, result.receipt) ||
+        saved.content.subject !== content.subject ||
+        saved.content.body.replaceAll("\r\n", "\n") !== content.body ||
+        !isDeepStrictEqual(saved.content.to, content.to) ||
+        !isDeepStrictEqual(saved.cc, content.cc ?? []) ||
+        !isDeepStrictEqual(saved.bcc, content.bcc ?? [])
+      )
+        throw new Error(failure);
+      // Re-open the assignment and the original sources after the upload.
+      await guard.dispatch(id);
+      const final = await readVersion();
+      if (final.changeKey !== version.changeKey) throw new Error(failure);
+      const response = await call(target, base + "/send", null, deadline, final["@odata.etag"]);
       await response.body?.cancel();
     },
     async readSentByOperation(target, attemptedAt, messageId, expected) {

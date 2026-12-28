@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { attachmentRecord, maxMailBytes } from "./mail.ts";
+import { graphFile, maxMailBytes } from "./mail.ts";
 import type { Passage } from "./collaboration.ts";
 import type { Database, SQL } from "./db.ts";
 import { graphCall, segment, safeUrl } from "./microsoft.ts";
@@ -242,7 +242,7 @@ export function personalMessages(
     check: () => Promise<void>,
     resource: string,
     message: string,
-    part: "metadata" | "forward" | "files" | { attachment: string; remaining: number },
+    part: "metadata" | "forward" | "replyAll" | "files" | { attachment: string; remaining: number },
   ) {
     const grant = await access("outlook", request, check);
     if (!grant.resources.includes(resource)) throw new Error(denied);
@@ -254,12 +254,20 @@ export function personalMessages(
           ? base + "/attachments?$select=id&$top=1"
           : base +
             "?$select=id,changeKey,isDraft,subject,from,replyTo,internetMessageId,sentDateTime,hasAttachments" +
-            (part === "forward" ? ",body" : "");
-    const response = await graphCall(config.request ?? fetch, grant.token, path);
+            (part === "forward" ? ",body" : part === "replyAll" ? ",toRecipients,ccRecipients" : "");
+    const response = await graphCall(
+      config.request ?? fetch,
+      grant.token,
+      path + (typeof part === "object" ? "?$select=id,name,size,contentType,isInline" : ""),
+    );
     if (response.status !== 200) throw new Error(denied);
     const record =
       typeof part === "object"
-        ? await attachmentRecord(response, Math.min(maxMailBytes, part.remaining))
+        ? await graphFile(response, part.attachment, Math.min(maxMailBytes, part.remaining), async () => {
+            const current = await access("outlook", request, check);
+            if (current.stamp !== grant.stamp) throw new Error(denied);
+            return graphCall(config.request ?? fetch, current.token, path + "/$value");
+          })
         : await response.json();
     if (grant.stamp !== (await access("outlook", request, check)).stamp) throw new Error(denied);
     return { record, stamp: grant.stamp };

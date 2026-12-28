@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   expectedMail,
+  needsUpload,
   lockMail,
   mailSelection,
   prepareMail,
@@ -21,10 +22,16 @@ import { plannedContent, type DraftPlanner } from "./draft-planning.ts";
 import { executionLimits, verifiedPages, type RunReport } from "./orchestration.ts";
 import { mailAction, mailIntent, type MailAction, type OrchestrationPolicy } from "./planning.ts";
 import { runIdentity, verifiedRun, type Turn } from "./runs.ts";
+import type { UploadGuard } from "./upload.ts";
 import { selection } from "./sources.ts";
 import type { Request, Scope } from "./types.ts";
 
-export type DraftContent = Readonly<{ to: readonly string[]; subject: string; body: string }>;
+export type MailRecipients = Readonly<{
+  to: readonly string[];
+  cc?: readonly string[];
+  bcc?: readonly string[];
+}>;
+export type DraftContent = MailRecipients & Readonly<{ subject: string; body: string }>;
 export type DraftTarget = Readonly<{ tenant: string; actor: string; mailbox: string; operation: string }>;
 export type DraftSnapshot = DraftTarget & {
   messageId: string;
@@ -56,6 +63,13 @@ export type OutlookSendConnector = {
     expiresAt: Date,
     prepared: PreparedMail,
   ) => Promise<void>;
+  sendLarge?: (
+    target: DraftTarget,
+    content: DraftContent,
+    expiresAt: Date,
+    prepared: PreparedMail,
+    guard: UploadGuard,
+  ) => Promise<void>;
   readSentByOperation: (
     target: DraftTarget,
     attemptedAt: Date,
@@ -81,13 +95,15 @@ export type DraftOptions = {
 };
 export type SendOptions = {
   outlook: OutlookSendConnector;
+  // Creating an intermediate Outlook draft requires its own write permission.
+  authorizeUpload?: Authority<"upload">;
   authorizeSend: Authority<Exclude<Phase, "create"> | "send">;
   // Check the precise original, file references and allowed recipients before any read.
   authorizeDelivery?: (
     chat: PrivateChat,
     source: Readonly<Source>,
     mailbox: string,
-    to: readonly string[],
+    recipients: readonly string[],
     selected: MailSelection,
   ) => Promise<boolean>;
 };
@@ -102,10 +118,9 @@ export type DraftPreview = {
   content: DraftContent;
   expiresAt: Date;
 };
-export type DraftRequest = {
+export type DraftRequest = MailRecipients & {
   delivery?: MailSelection;
   activity: string;
-  to: readonly string[];
   expiresAt: Date;
 };
 export type DraftPlan =
@@ -125,6 +140,7 @@ type State = "pending" | "approved" | "rejected" | "superseded" | "uncertain" | 
 type Row = {
   mail_action: MailAction;
   mail_receipt: MailReceipt | null;
+  mail_upload: { stage: "preparing" } | { stage: "draft" | "dispatch"; id: string } | null;
   attempted_at: Date | null;
   actor: string;
   intent: string;
@@ -162,7 +178,7 @@ type Engine = {
 };
 
 const unavailable = "Outlook action unavailable. Check permissions and review the current assignment.";
-const columns = `mail_action,mail_receipt,attempted_at,operation,actor,conversation,assignment,intent,revision::text,group_version::text,
+const columns = `mail_action,mail_receipt,mail_upload,attempted_at,operation,actor,conversation,assignment,intent,revision::text,group_version::text,
   work_item,plan_revision,evidence_digest,policy_revision,source_revision,resource,mailbox,
   fingerprint,content,state,expires_at,message_id,message_version`;
 function requireDraft(value: unknown): asserts value {
@@ -174,23 +190,36 @@ function text(value: unknown): asserts value is string {
     typeof value === "string" && value.trim() && !/[\p{Bidi_Control}\x00-\x1f\x7f\u2028\u2029]/u.test(value),
   );
 }
-function recipients(to: readonly string[]) {
-  requireDraft(Array.isArray(to) && to.length);
-  for (const address of to) {
+function allRecipients({ to, cc = [], bcc = [] }: MailRecipients) {
+  return [...to, ...cc, ...bcc];
+}
+function recipients({ to, cc = [], bcc = [] }: MailRecipients): MailRecipients {
+  requireDraft(Array.isArray(to) && to.length && Array.isArray(cc) && Array.isArray(bcc));
+  const unique = new Set<string>();
+  for (const address of allRecipients({ to, cc, bcc })) {
     text(address);
     requireDraft(/^[^\s<>@,;:"]+@[^\s<>@,;:"]+$/u.test(address));
+    const normalized = address.toLowerCase();
+    requireDraft(!unique.has(normalized));
+    unique.add(normalized);
   }
+  return Object.freeze({
+    to: Object.freeze([...to]),
+    ...(cc.length ? { cc: Object.freeze([...cc]) } : {}),
+    ...(bcc.length ? { bcc: Object.freeze([...bcc]) } : {}),
+  });
 }
 
 function plainDraft(input: DraftContent): DraftContent {
-  requireDraft(input && Object.keys(input).sort().join(",") === "body,subject,to");
-  const { to, subject, body } = input;
-  recipients(to);
+  requireDraft(
+    input && Object.keys(input).every((key) => ["body", "subject", "to", "cc", "bcc"].includes(key)),
+  );
+  const { subject, body } = input;
   text(subject);
   requireDraft(typeof body === "string");
   const plain = body.replaceAll("\r\n", "\n");
   text(plain.replaceAll("\n", " "));
-  return Object.freeze({ to: Object.freeze([...to]), subject, body: plain });
+  return Object.freeze({ ...recipients(input), subject, body: plain });
 }
 
 function storedContent(row: Row) {
@@ -257,10 +286,34 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     requireDraft(result);
     const { revision, mailbox, resource } = result;
     for (const field of [revision, mailbox, resource]) text(field);
-    if (sending) recipients([mailbox]);
+    if (sending) recipients({ to: [mailbox] });
     if (row)
       requireDraft(row.policy_revision === revision && row.resource === resource && row.mailbox === mailbox);
     return { revision, mailbox, resource };
+  }
+
+  async function permitUpload(
+    ref: Source,
+    content: DraftContent,
+    details: MailDetails,
+    expiresAt: Date,
+    auth: Grant,
+  ) {
+    requireDraft(sending && outlook.sendLarge && options.authorizeUpload);
+    const grant = await options.authorizeUpload(
+      chat,
+      "upload",
+      Object.freeze({ ...ref }),
+      content,
+      new Date(expiresAt),
+      structuredClone(details),
+    );
+    requireDraft(
+      grant &&
+        grant.mailbox === auth.mailbox &&
+        grant.resource === auth.resource &&
+        grant.revision === auth.revision,
+    );
   }
 
   // Derive the actual graph and its inputs from the database. Neither card
@@ -395,7 +448,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
       );
       const grantForRead = await grant("discover", ref, null, expiresAt, row);
       access = grantForRead;
-      const to = content.to;
+      const addresses = Object.freeze(allRecipients(content));
       const authorise = options.authorizeDelivery;
       const result = await prepareMail(
         db,
@@ -403,9 +456,10 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
         engine.mailSources,
         proof.personal,
         grantForRead.resource,
+        grantForRead.mailbox,
         selected,
         content,
-        () => authorise(chat, Object.freeze({ ...ref }), grantForRead.mailbox, to, selected),
+        () => authorise(chat, Object.freeze({ ...ref }), grantForRead.mailbox, addresses, selected),
         previous,
       );
       content = plainDraft(result.content);
@@ -417,7 +471,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
         );
     }
     if (content)
-      for (const field of [content.subject, content.body, ...content.to])
+      for (const field of [content.subject, content.body, ...allRecipients(content)])
         requireDraft(await proof.personal.allowed(field));
     if (phase === "create") {
       await grant("verify", ref, null, expiresAt, row);
@@ -435,6 +489,10 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     }
     const auth = await grant(phase, ref, content, expiresAt, row, prepared?.details);
     if (access) requireDraft(isDeepStrictEqual(auth, access));
+    if (prepared && needsUpload(prepared.details)) {
+      requireDraft(content);
+      await permitUpload(ref, content, prepared.details, expiresAt, auth);
+    }
     return db.transaction(async (tx) => {
       await sourceLock(tx, tenant, true);
       await proof.lock(tx);
@@ -488,7 +546,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
   // helper or background refresh cannot turn a model proposal into a write.
   async function plan(reference: AssignmentRef, input: DraftRequest): Promise<DraftPlan> {
     const { id, revision } = reference;
-    const { activity, to, expiresAt, delivery: requested } = structuredClone(input);
+    const { activity, to, cc, bcc, expiresAt, delivery: requested } = structuredClone(input);
     const planner = engine.planDraft;
     try {
       const delivery = mailSelection(requested);
@@ -497,9 +555,9 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
         planner && outlook && !group && expiresAt instanceof Date && expiresAt.getTime() > Date.now(),
       );
       text(activity);
-      recipients(to);
+      const envelope = recipients({ to, cc, bcc });
       const personal = await memory.orchestration(scope, { id, revision });
-      for (const address of to) requireDraft(await personal.allowed(address));
+      for (const address of allRecipients(envelope)) requireDraft(await personal.allowed(address));
       const report = await engine.orchestrate(memory, { id, revision });
       if (
         report.reference.id !== id ||
@@ -554,7 +612,8 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
                 previous.evidence_digest === evidence &&
                 previous.expires_at.getTime() === expiresAt.getTime() &&
                 isDeepStrictEqual(previous.content?.delivery?.selected, delivery) &&
-                digest(previous.content?.to) === digest(to),
+                previous.content &&
+                isDeepStrictEqual(recipients(previous.content), envelope),
             );
             return { existing: previous.operation } as const;
           }
@@ -603,7 +662,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
         );
         await recheck();
         const preview = await saveDraft(
-          { activity, intent, source, expiresAt, content: { to, ...content }, delivery },
+          { activity, intent, source, expiresAt, content: { ...envelope, ...content }, delivery },
           { token: lease.token, binding },
         );
         return { state: "pending", preview, calls: lease.calls };
@@ -803,14 +862,17 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     );
   }
 
-  function unresolved(operation: string) {
+  function unresolved(operation: string, uploadPending = false) {
     return {
       status: "warning",
       state: "uncertain",
       action,
-      summary: sending
-        ? "Sending is unconfirmed. Check Sent Items before taking any further action."
-        : "The draft could not be confirmed.",
+      ...(uploadPending ? { uploadPending: true } : {}),
+      summary: uploadPending
+        ? "Upload unconfirmed. Check Outlook Drafts before starting again."
+        : sending
+          ? "Sending is unconfirmed. Check Sent Items before taking any further action."
+          : "The draft could not be confirmed.",
       next_actions: ["reconcile"],
       artifacts: { operation },
     } as const;
@@ -829,6 +891,8 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
       requireDraft(selected.revision === row.source_revision && selected.resources.includes(row.resource));
     }
     await allowed();
+    const upload = row.mail_upload;
+    if (upload && (upload.stage !== "dispatch" || !upload.id)) return unresolved(operation, true);
     let found: DraftSnapshot | null;
     try {
       if (sending) {
@@ -836,11 +900,12 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
         const sent = await outlook.readSentByOperation(
           target(row),
           row.attempted_at,
-          row.message_id ?? undefined,
+          row.message_id ?? upload?.id,
           row.mail_receipt ? Object.freeze({ ...row.mail_receipt }) : undefined,
         );
         if (
           !sent ||
+          (upload && sent.messageId !== upload.id) ||
           sent.from.toLowerCase() !== row.mailbox.toLowerCase() ||
           sent.sender.toLowerCase() !== row.mailbox.toLowerCase() ||
           !Number.isFinite(Date.parse(sent.sentAt))
@@ -868,10 +933,8 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
         found.hasAttachments === Boolean(row.mail_receipt?.count) &&
         (!row.mail_receipt || isDeepStrictEqual((found as SentSnapshot).receipt, row.mail_receipt)) &&
         Array.isArray(found.cc) &&
-        !found.cc.length &&
         Array.isArray(found.bcc) &&
-        !found.bcc.length &&
-        digest(plainDraft(found.content)) === row.fingerprint;
+        digest(plainDraft({ ...found.content, cc: found.cc, bcc: found.bcc })) === row.fingerprint;
     } catch {
       /* An invalid destination shape cannot attest to the approved change. */
     }
@@ -951,6 +1014,59 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     } as const;
   }
 
+  function uploadGuard(row: Row, content: DraftContent, details: MailDetails): UploadGuard {
+    const ref = reference(row);
+    const { operation, expires_at: expiresAt } = row;
+    // Persist only an immutable Outlook ID and the phase. A duplicate approval
+    // may inspect this operation but must never resume or repeat a write.
+    return {
+      async check() {
+        requireDraft(sending && options.authorizeDelivery && expiresAt.getTime() > Date.now());
+        const turn = await memory.orchestration(scope, ref);
+        await turn.check();
+        await grant("verify", ref, null, expiresAt, row);
+        await grant("approve", ref, content, expiresAt, row);
+        const auth = await grant("create", ref, content, expiresAt, row);
+        await permitUpload(ref, content, details, expiresAt, auth);
+        requireDraft(
+          (await options.authorizeDelivery(
+            chat,
+            Object.freeze({ ...ref }),
+            row.mailbox,
+            Object.freeze(allRecipients(content)),
+            details.selected,
+          )) === true,
+        );
+        const selected = await selection(db, tenant, "outlook");
+        requireDraft(selected.revision === row.source_revision && selected.resources.includes(row.resource));
+        await lockMail(db, tenant, details);
+      },
+      async created(id) {
+        text(id);
+        const { rows } = await db.query(
+          `UPDATE assignment_drafts SET mail_upload=$3::jsonb
+          WHERE tenant=$1 AND operation=$2 AND state='uncertain' AND mail_upload->>'stage'='preparing'
+          RETURNING operation`,
+          [tenant, operation, JSON.stringify({ stage: "draft", id })],
+        );
+        requireDraft(rows.length === 1);
+      },
+      async dispatch(id) {
+        // Re-fetch sources, bytes and permissions after the transfer. No
+        // database transaction or lock stays open during Graph requests.
+        await guarded("create", ref, content, expiresAt, row, async (tx) => {
+          const { rows } = await tx.query(
+            `UPDATE assignment_drafts SET mail_upload=$3::jsonb
+            WHERE tenant=$1 AND operation=$2 AND state='uncertain' AND mail_upload->>'stage'='draft'
+            AND mail_upload->>'id'=$4 AND expires_at>clock_timestamp() RETURNING operation`,
+            [tenant, operation, JSON.stringify({ stage: "dispatch", id }), id],
+          );
+          requireDraft(rows.length === 1);
+        });
+      },
+    };
+  }
+
   async function execute(operation: string) {
     const row = await load(operation);
     if (row.state !== "approved") return inspect(row);
@@ -964,10 +1080,16 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
       row,
       async (tx, { prepared }) => {
         const { rows } = await tx.query(
-          `UPDATE assignment_drafts SET state='uncertain',content=NULL,
+          `UPDATE assignment_drafts SET state='uncertain',content=NULL,mail_upload=$5::jsonb,
         attempted_at=clock_timestamp() WHERE tenant=$1 AND operation=$2 AND decided_by=$3
         AND state='approved' AND mail_action=$4 AND expires_at>clock_timestamp() RETURNING operation`,
-          [tenant, operation, actor, action],
+          [
+            tenant,
+            operation,
+            actor,
+            action,
+            prepared && needsUpload(prepared.details) ? JSON.stringify({ stage: "preparing" }) : null,
+          ],
         );
         if (!rows.length) {
           const active = await tx.query(
@@ -990,7 +1112,15 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     });
     if (claimed) {
       try {
-        if (sending && claimed.prepared)
+        if (sending && claimed.prepared && needsUpload(claimed.prepared.details))
+          await outlook.sendLarge!(
+            target(row),
+            content,
+            new Date(row.expires_at),
+            claimed.prepared,
+            uploadGuard(row, content, claimed.prepared.details),
+          );
+        else if (sending && claimed.prepared)
           await outlook.sendPrepared!(target(row), content, new Date(row.expires_at), claimed.prepared);
         else if (sending) await outlook.send(target(row), content, new Date(row.expires_at));
         else await outlook.create(target(row), content);

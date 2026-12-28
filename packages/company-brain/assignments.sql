@@ -261,6 +261,8 @@ ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_action text NOT NULL
   DEFAULT 'outlook_draft' CHECK (mail_action IN ('outlook_draft','outlook_send'));
 -- Keep only the delivery kind, file count and receipt digest after dispatch.
 ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_receipt jsonb;
+-- The upload phase and immutable draft ID survive a restart. Never store a session URL.
+ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_upload jsonb;
 -- One outstanding proposal or committed attempt per logical request.
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_draft_intent
   ON assignment_drafts(tenant,assignment,intent) WHERE state NOT IN ('rejected','superseded');

@@ -53,7 +53,9 @@ import { backgroundService, type BackgroundOptions } from "./background.ts";
 export type { BackgroundEvent, BackgroundOptions, BackgroundTarget } from "./background.ts";
 import { draftService, type DraftOptions, type SendOptions, type MailOptions } from "./drafts.ts";
 export type * from "./drafts.ts";
-export type { MailSelection, MailFile, MailDetails } from "./mail.ts";
+export { replyAllRecipients } from "./mail.ts";
+export type { MailSelection, MailFile, MailDetails, PreparedMail, MailReceipt } from "./mail.ts";
+export type { UploadGuard } from "./upload.ts";
 import type { OrchestrationPolicy } from "./planning.ts";
 export type {
   MailAction,
