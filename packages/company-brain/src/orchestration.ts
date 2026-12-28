@@ -78,9 +78,32 @@ export async function verifiedPages(
   return pages;
 }
 
+// Preserve the original model call shape when a run has no external target.
+function destinationArguments(
+  target: Limits["objectiveVerification"],
+  documents?: number,
+): [action?: ReturnType<typeof mailAction>, documents?: number] {
+  const action = typeof target === "object" ? mailAction(target) : undefined;
+  if (documents) return [action, documents];
+  return action ? [action] : [];
+}
+
 export function limits(value: Limits | null) {
   const raw = value?.objectiveVerification;
   const target = raw && typeof raw === "object" ? { ...raw } : raw;
+  const intents = value?.documentIntents;
+  if (
+    intents !== undefined &&
+    (!Array.isArray(intents) ||
+      !intents.length ||
+      intents.length > (value?.maxSteps ?? 0) ||
+      new Set(intents).size !== intents.length ||
+      intents.some((v) => typeof v !== "string" || !v.trim() || v.includes("\0")) ||
+      !target ||
+      target === "research" ||
+      (typeof target === "object" && intents.includes(mailIntent(target))))
+  )
+    throw new Error(stopped);
   if (
     target !== undefined &&
     target !== "research" &&
@@ -120,6 +143,7 @@ export function limits(value: Limits | null) {
     allowSpecialistHelp: value.allowSpecialistHelp,
     allowIntake: value.allowIntake,
     objectiveVerification: target,
+    ...(intents ? { documentIntents: [...intents] } : {}),
   };
 }
 
@@ -476,9 +500,10 @@ export function orchestrator(
         maxSteps,
         structuredClone(change),
         canAsk,
-        ...(typeof approved.objectiveVerification === "object" && !turn.background && !turn.group
-          ? ([mailAction(approved.objectiveVerification)] as const)
-          : []),
+        ...destinationArguments(
+          !turn.background && !turn.group ? approved.objectiveVerification : undefined,
+          !turn.background && !turn.group ? approved.documentIntents?.length : undefined,
+        ),
       ).catch(() => {
         throw new Error("Planning unavailable");
       });
@@ -691,7 +716,10 @@ export function orchestrator(
         const raw = await verifyObjective(
           structuredClone(input.requirements),
           structuredClone(input.sources),
-          ...(typeof target === "object" ? ([mailAction(target)] as const) : []),
+          ...destinationArguments(
+            target,
+            !turn.background && !turn.group ? approved.documentIntents?.length : undefined,
+          ),
         ).catch(() => null);
         // A source, policy, member or instruction may have changed while
         // the provider was working. Discard the original disclosure too.

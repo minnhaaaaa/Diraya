@@ -123,6 +123,9 @@ CREATE TABLE IF NOT EXISTS assignment_findings (
   FOREIGN KEY (tenant,assignment) REFERENCES assignment_groups ON DELETE CASCADE
 );
 
+-- Store the approved range, never a copy of an employee's mail.
+ALTER TABLE assignment_findings ADD COLUMN IF NOT EXISTS mail_excerpt jsonb;
+
 -- Group instructions belong only to the confirmed audience. The private
 -- assignment revision stays with the original owner.
 ALTER TABLE assignment_groups ADD COLUMN IF NOT EXISTS shared_objective text;
@@ -266,3 +269,35 @@ ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS mail_upload jsonb;
 -- One outstanding proposal or committed attempt per logical request.
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_draft_intent
   ON assignment_drafts(tenant,assignment,intent) WHERE state NOT IN ('rejected','superseded');
+
+-- A coordinated email cannot bypass its prerequisite documents through a standalone handler.
+ALTER TABLE assignment_drafts ADD COLUMN IF NOT EXISTS execution_digest text;
+
+-- Each approved document has one durable write claim. Never persist a token,
+-- preauthenticated transfer URL or the Word file. Clear the text on decision.
+CREATE TABLE IF NOT EXISTS assignment_documents (
+  tenant text NOT NULL,
+  assignment uuid NOT NULL,
+  revision bigint NOT NULL,
+  actor text NOT NULL,
+  conversation text NOT NULL,
+  intent text NOT NULL,
+  operation uuid NOT NULL,
+  binding text NOT NULL,
+  state text NOT NULL CHECK (state IN ('pending','superseded','rejected','uncertain','changed','verified')),
+  content jsonb,
+  digest text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  decided_at timestamptz,
+  item_id text,
+  item_version text,
+  checked_at timestamptz,
+  PRIMARY KEY (tenant, operation),
+  FOREIGN KEY (tenant,assignment,revision) REFERENCES assignment_revisions ON DELETE CASCADE,
+  CHECK ((state='pending') = (content IS NOT NULL)),
+  CHECK(state<>'verified' OR (item_id IS NOT NULL AND item_version IS NOT NULL AND checked_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_document_intent
+  ON assignment_documents(tenant,assignment,intent) WHERE state NOT IN ('superseded','rejected');
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_document_binding
+  ON assignment_documents(tenant,assignment,intent,binding);

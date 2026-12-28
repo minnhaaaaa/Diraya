@@ -91,7 +91,7 @@ export default async function SourcePage() {
 - A narrower scope or disconnect first returns an impact review. The same administrator must confirm it within ten minutes. Changed scope, affected counts or permissions require a fresh review. A full disconnect remains possible if the provider is unavailable. The transaction removes affected SharePoint indexes and cursors, clears evidence references and cancels dependent questions. Original files and private assignment briefs survive. An old question stays withdrawn after reconnection.
 - `reconcile({ tenant, source, revision })` notifies the host **after** commit. At startup, on notification and after missed notifications, load `selectedResources(db, tenant, source)` and reconcile workers with the latest selection. Abort removed workers and start one `runWorker` per approved library. An interrupted notification leaves the saved selection intact. Monitor and retry reconciliation in the host.
 - The selection limits what a connector can use. Always verify live grants, eligibility, individual reader access and the delivery audience independently. Enforce revocation in the host immediately, even if a worker is offline. Apply the organisation’s retention rules to audit records, expired reviews and backups.
-- SharePoint displays progress, extraction gaps, failed scans and the oldest successful scan across selected libraries in UTC. A scan timestamp describes discovery. Some PDFs may still be pending. [Entra directory links](#directory-links) require a separately approved scope. [Private Microsoft 365 search](#private-microsoft-365-search) and [draft approval](#outlook-draft-approval) require independent grants. Gmail and Slack have selection controls only. Never use this configuration to copy personal mail or chat into the shared index.
+- SharePoint displays progress, extraction gaps, failed scans and the oldest successful scan across selected libraries in UTC. A scan timestamp describes discovery. Some PDFs may still be pending. [Entra directory links](#directory-links) require a separately approved scope. [Private Microsoft 365 search](#private-microsoft-365-search) and [draft approval](#outlook-draft-approval) require independent grants. [Gmail and Slack searches](#gmail-and-slack-search) use separate delegated grants. Never use this configuration to copy personal mail or chat into the shared index.
 
 ## Private assignment memory
 
@@ -197,7 +197,23 @@ const privateCard = cards.invitation(invitation);
 5. **Follow up or withdraw.** Use `session.ask(ref, question, finding.id)` for a question restricted to one visible passage. This skips embedding and broader search. The contributor can call `session.change(ref, activityId, { kind: "withdraw", finding: finding.id })`. Removing a source invalidates dependent findings. No contribution teaches the Company Brain.
 6. **Coordinate.** Use `change` with `{ kind: "handoff", to: memberId }`, or a permitted `pause`, `resume`, `takeover` or `cancel` action. Handoff changes the lead without transferring private grants or ownership. Cancellation closes only the shared work. Use the returned version for the next change. A retry of the most recent identical activity can recover its result. For a stale edit, reload the current summary before acting again.
 
-The [multiplayer tests](test/collaboration.test.ts) cover the service and card payloads with controlled dependencies. Contributions currently use authorised SharePoint PDF passages. See the [joint Teams walkthrough](../../TEAM.md#multiplayer-collaboration) for delivery, identity and mailbox checks still required.
+The [multiplayer tests](test/collaboration.test.ts) cover the service and card payloads with controlled dependencies. Contributions can use authorised SharePoint PDF passages or a permitted mailbox excerpt. See the [joint Teams walkthrough](../../TEAM.md#multiplayer-collaboration) for delivery, identity and mailbox checks still required.
+
+### Individual mailbox contributions
+
+The employee who owns the mailbox initiates this flow in their **personal** chat. Use a host with a verified, revocable delegation for that employee. Configure `authorizeMailbox(access, operation)` on the [collaboration session](src/collaboration.ts). Require an active assignment, the exact participant list, and a positive decision for each `search`, `reopen` and `disclose`. For disclosure, check the actual `operation.excerpt` against organisational rules for **every** recipient. Never infer permission to share from a read grant.
+
+```ts
+const choices = await personal.searchMailbox(ref, source, phrase);
+// Show choices only in the contributor's personal chat. The employee selects
+// a returned choice and an exact excerpt from its visible text.
+const review = await personal.previewMailbox(ref, { source, query: phrase, choice, quote });
+const privateCard = cards.contribution(review);
+```
+
+Use `"outlook"` or `"gmail"`. Only the same participant in the same personal chat can confirm the preview with `submitCollaboration`. A group view displays the approved words and contributor. Private search results, sender fields, subject and original links stay out of the group response. The server stores a message reference, offsets and a fingerprint. It reopens the source under the contributor's identity before sharing, answering a targeted follow-up or showing the finding. Loss of access, a changed source or a changed audience stops reuse. Withdrawal removes the finding. An already delivered message requires a separate host update.
+
+A follow-up through `group.ask(ref, question, review.id)` uses only the published excerpt. Personal messages never enter the shared search index. See [mailbox checks](test/connected.test.ts).
 
 ### Shared progress and corrections
 
@@ -230,11 +246,11 @@ The [card actions](https://learn.microsoft.com/en-us/microsoftteams/platform/tas
 
 ## Dynamic agent orchestration
 
-The [planner](src/planning.ts) can propose a SharePoint, Outlook or Teams search, an approved procedure lookup, independent questions or a review of earlier results. The [runner](src/orchestration.ts) can read evidence only. A request to send mail, change a record or use another unavailable operation leaves that step and its dependents blocked. Independent searches can still return useful evidence.
+The [planner](src/planning.ts) can propose SharePoint, Outlook, Teams, Gmail and Slack searches, procedure lookups and reviews of earlier results. The [runner](src/orchestration.ts) is read-only. The [assignment coordinator](#assignment-execution) handles approved external effects after research. An unavailable operation blocks dependent work while independent research can continue.
 
 Apply [schema.sql](schema.sql) then [assignments.sql](assignments.sql) on the same database, including upgrades. Supply the organisation’s approved model with `plan` and a server-side `orchestration(scope, request)` callback. Omit either to leave orchestration disabled. The Gemini, OpenAI and Claude adapters support planning. Claude still requires a separately approved embedder.
 
-The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search`, `outlook`, `teams`, `procedure` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. An empty list disables all research tools. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including interpretation, evidence planning, draft composition, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
+The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search`, `outlook`, `teams`, `gmail`, `slack`, `procedure` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. An empty list disables all research tools. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including interpretation, evidence planning, document and mail composition, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
 
 ```ts
 const brain = companyBrain({ ...approvedConfiguration, orchestration: currentLimits });
@@ -276,7 +292,7 @@ Each observation contains `status` (`success` or `warning`), `summary`, `next_ac
 
 - **Search** requires a connected SharePoint library, the approved planner, generation, verification and query embedding. A search can still find no readable evidence.
 - **Procedure lookup** requires `procedure` in policy, the [knowledge graph](#knowledge-graph) and [live authority checks](#linked-sources-and-conflicts). Enable `knowledgeGraph: true` and run the approved extraction and verification worker first. Discovery matches a record code in the objective to either end of a procedure relationship, including codes with Arabic digits. Without a code it looks for a complete entity label in the objective. It checks up to 60 candidate passages and selects up to six that every reader can access and that `conflictResolution.authority` marks `authoritative`. The observation returns citations. The worker reads only the selected passages and rechecks authority for the actual question. A document cannot authorise an action.
-- **Private message search** requires the [Microsoft 365 reader](#private-microsoft-365-search) and a current delegated grant for that source. It can operate before a SharePoint index exists.
+- **Private message search** requires the [Microsoft 365 reader](#private-microsoft-365-search) or [Gmail or Slack reader](#gmail-and-slack-search) and a current delegated grant for that source. It can operate before a SharePoint index exists.
 - **Review** requires a document search, private message search or procedure lookup and room for at least two steps. Reviews depend on earlier verified evidence.
 
 With no eligible research tools, a new run returns `blocked` with `limit: "capabilities"` before calling the model. An invalid identity, audience or denied policy can reject the request. If a procedure becomes unavailable, dependent reviews wait while independently authorised searches can finish. Replaying a run checks its evidence again. Discovery uses the existing tables and makes no model calls. Graph indexing and execution have their own model costs.
@@ -318,6 +334,27 @@ The broker is a host dependency. It must verify the delegated token, tenant, emp
 A message step has a self-contained `question`, no dependencies and a short literal `query` of up to 160 characters. The server rejects arbitrary fields and search operators. A review can combine current messages with SharePoint passages. A stored reference binds the message ID, source revision, grant and content fingerprint. The runner checks the original again before model use, disclosure and draft approval. The private assignment stores questions, search phrases and references. It keeps message text out of the shared index and the saved plan.
 
 These bounded searches cannot prove that a mailbox is empty or that every match was found. The reader uses the first 2,400 UTF-16 code units of screened message text and metadata. Attachments, linked files and shared mailbox access remain outside this reader. See the [operations checks](test/operations.test.ts) and [live walkthrough](../../TEAM.md#microsoft-365-operations-and-destination-checks).
+
+### Gmail and Slack search
+
+Enable each source separately in [source management](#source-management). Include `gmail` or `slack` in the assignment's permitted tools. Provide only configured [readers](src/connected.ts) to `companyBrain`. Searches are bounded, initiated in a private assignment and excluded from background refresh and company indexing.
+
+```ts
+const brain = companyBrain({
+  ...approvedConfiguration,
+  orchestration: currentLimits,
+  gmail: { delegated: broker.currentGoogleGrant, authorizeFile: policy.allowGoogleFile },
+  slack: { delegated: broker.currentSlackGrant, authorizeFile: policy.allowSlackFile },
+});
+```
+
+Each `delegated(tenant, request)` must independently authenticate the employee, validate the consent and provider identity, and return `null` or a fresh `{ tenant, actor, subject, resources, revision, token }`. The subject is the linked Google subject or Slack user ID. Resources must be a subset of the admin selection. Advance the grant revision on a change of scope. Keep tokens out of cards, logs and PostgreSQL.
+
+- **Gmail** uses [message list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list) and [message read](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get) for the linked user's own mailbox. The reader checks up to six results, skips drafts, trash and spam, and uses UTF-8 plain text or an HTML text fallback. Resources represent eligible employee mailbox scopes.
+- **Slack** uses [Real-time Search](https://docs.slack.dev/reference/methods/assistant.search.context/) with an employee user token. Also return `workspace` and approved `workspace:channel` IDs in `resources`. Private channels require explicit `privateChannels: true` after both grants. Results must match the workspace and selected channel. Direct messages are excluded. A later search must find the same timestamp and content to reuse a message.
+- **PDFs** require an independent `authorizeFile(tenant, request, file)` decision. Without it the reader skips files. The reader checks [Gmail attachments](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get) or [Slack file metadata and sharing](https://docs.slack.dev/reference/methods/files.info/), extracts approved PDFs with the existing PDF worker and includes page numbers and a content digest in the citation. A changed or unreadable source cannot verify an earlier answer.
+
+Search returns at most six passages. It can miss a result, including text later in a long message or a file. Never infer completeness from an empty result. Review the [provider and consent requirements](../../tech_stack.md) before activation and run the [connected reader checks](test/connected.test.ts).
 
 ### Dynamic specialist creation
 
@@ -472,6 +509,43 @@ await runBackgroundWorker(queue, abortSignal, configuredPollIntervalMs, handleWo
 - Treat these events as status only. A refreshed checkpoint contains evidence references. Reopen it with the current private or shared orchestration method, check access and verify any Teams delivery separately. The worker cannot send a message, create a draft, approve an action or mark work done.
 
 See the [offline evidence and live test](../../TEAM.md#background-orchestration).
+
+## Assignment execution
+
+Use the [coordinator](src/execution.ts) in the owner's verified personal conversation. Apply [schema.sql](schema.sql) then [assignments.sql](assignments.sql) on the same database. Configure [intake](#natural-language-assignment-intake), [objective verification](#objective-completion-verification) and, when available, a [clarification route](#human-clarification-and-escalation).
+
+```ts
+const run = brain.execution(memory, {
+  resolve: host.currentAssignmentActions,
+  documents: {
+    connector: sharePointDocuments(approvedSharePointHost, broker.currentDriveGrant),
+    authorize: policy.allowDocument,
+  },
+  draft: approvedDraftOptions,
+  send: approvedSendOptions,
+});
+const result = await run.start(opening);
+if ("reference" in result) {
+  const card = cards.execution(result);
+  // Recheck the original personal conversation and current access before delivery.
+}
+```
+
+The host reconstructs the service for each authenticated activity. Keep the assignment reference on the server. Route the current card's decision to `run.decide(ref, activity.value)`, an answer or escalation to `run.answer(ref, activity.id, activity.value)` and recovery to `run.resume(ref)`. A non-assignment or a concurrent intake returns `ignored` or `in_progress`. Results that need clarification or approval carry the next private card. The host handles delivery separately.
+
+| Intended result | Organisation policy | Authenticated host selections |
+|---|---|---|
+| Research | `objectiveVerification: "research"` | No destination |
+| One or more Word files | `objectiveVerification: "destination"` and ordered `documentIntents` | Matching `documents` in order |
+| Optional files followed by one Outlook draft or send | The matching [Outlook intent](#objective-completion-verification) and, for files, `documentIntents` | Optional `documents` then one `mail` |
+
+**Bind the request.** The host supplies `resolve(chat, assignment)` from authenticated selections. Return `null` on denial. Keep identifiers, destinations, recipients, activities and absolute deadlines stable across retries. A model, retrieved document or card submission cannot set them. Each document needs `{ intent, title, drive, folder, name, expiresAt }`, a selected SharePoint drive and a distinct `.docx` destination. To replace a whole document, explicitly bind `replace: { id, version }` to the current item ID and eTag. A mail step requires `{ action, intent, request }` with `outlook_draft` or `outlook_send` and the matching [Outlook request](#send-an-outlook-email). The number of document intents is bounded by `maxSteps`.
+
+**Approve each effect.** [Document preparation](src/documents.ts) reserves two calls per file from the run's model allowance for cited findings and verification. The [Word writer](src/word.ts) builds a deterministic document of up to eight cited findings. A preview shows the exact text, file path, replacement warning if applicable and expiry. Verify source disclosure rights for everyone with access to the destination, including inherited folder access, using `authorize(chat, phase, source, request, content)`. Check compose, preview, write and read-back separately. Check every intended mail recipient against linked material through the Outlook policies. Sharing a link never grants file access.
+
+**Verify the destination.** The [Graph adapter](src/document-drive.ts) expects the approved SharePoint hostname and `delegated(target, phase)` returning `{ tenant, actor, drive, token }` or `null`. It checks the target before and after creating an [upload session](https://learn.microsoft.com/en-us/graph/api/driveitem-createuploadsession?view=graph-rest-1.0), limits the generated file to 1 MiB, then [reads the file](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0) and compares bytes, item, location and version. Session and download URLs stay transient. Test simultaneous editor changes with the tenant before enabling replacements.
+
+**Resume safely.** PostgreSQL claims each document intent once before dispatch. A lost response leaves it open for a read-back. Earlier outputs must verify again before a later action. A mail preview includes verified document links and requires its own decision. A standalone Outlook handler cannot approve a coordinated message. Only `verified` confirms the selected outcome. For sends this covers Sent Items. A `changed`, `uncertain`, `blocked` or `rejected` result stops progression. Preserve completed steps and investigate unknown outcomes before starting a new intent. See [execution tests](test/execution.test.ts) and the [two-person checkpoint](../../TEAM.md#coordinated-assignments-and-connected-evidence).
 
 ## Outlook draft approval
 
@@ -747,7 +821,7 @@ The full and Arabic public tests exercise recovery within their request caps. Th
 
 ## Limits before rollout
 
-- The Teams host, authenticated admin route, consent broker, content screening, secrets, hosted worker deployment and production tenant are external dependencies. Graph and each AI provider need verification in a customer deployment. Other source and model adapters remain planned.
+- The Teams host, authenticated admin route, consent broker, content screening, secrets, hosted worker deployment and production tenant are external dependencies. Graph, Gmail, Slack and each AI provider need verification in an authorised deployment. The document path currently supports cited Word reports and an optional Outlook link handoff.
 - New files can lag until the next delta and indexing pass. Stale revisions are refused. Live full-text fallback and push notifications remain open. Multiple delegated Graph checks and exact vector search require load testing. Restricted entries can crowd permitted results out of the bounded candidate lists.
 - PDF limits are 32 MiB and 300 pages. Mixed pages with both a text layer and scanned regions still need region-level OCR. Failed or locked files require operator review. A partial citation indicates that pages were omitted.
 - Exercise [checkpoints 1–3](../../TEAM.md#checkpoints) with authorised accounts. Check two identities with different access, a shared assignment and handoff, a revised PDF, withdrawal, English and Arabic questions, time to first correct citation and cost. An offline pass does not establish live readiness.

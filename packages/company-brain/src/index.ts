@@ -23,6 +23,8 @@ export type { CollaborationOptions, SharedChange, SharedRef, Roster } from "./co
 export { teamsRoster } from "./teams.ts";
 export { collaborationCards, submitCollaboration } from "./cards.ts";
 import { personalMessages, isMessageKey, type MicrosoftMessages, type MessageSource } from "./messages.ts";
+import type { ConnectedMessages } from "./connected.ts";
+export type { ConnectedMessages, ConnectedGrant } from "./connected.ts";
 export type { MicrosoftMessages, MessageSource } from "./messages.ts";
 export { outlookDraftConnector, outlookSendConnector } from "./microsoft.ts";
 import type { AssignmentMemory, AssignmentRef } from "./assignments.ts";
@@ -51,7 +53,24 @@ import { capabilityDiscovery } from "./capabilities.ts";
 export type { CapabilityReport } from "./capabilities.ts";
 import { backgroundService, type BackgroundOptions } from "./background.ts";
 export type { BackgroundEvent, BackgroundOptions, BackgroundTarget } from "./background.ts";
-import { draftService, type DraftOptions, type SendOptions, type MailOptions } from "./drafts.ts";
+import { executionService, type ExecutionOptions } from "./execution.ts";
+export type { ExecutionOptions, ExecutionResult, AssignmentActions } from "./execution.ts";
+export type { DocumentRequest, DocumentPreview, DocumentResult, DocumentOptions } from "./documents.ts";
+export type { DocumentContent } from "./word.ts";
+export { sharePointDocuments } from "./document-drive.ts";
+export type {
+  DocumentConnector,
+  DocumentDestination,
+  DocumentTarget,
+  DocumentReceipt,
+} from "./document-drive.ts";
+import {
+  draftService,
+  type MailExecution,
+  type DraftOptions,
+  type SendOptions,
+  type MailOptions,
+} from "./drafts.ts";
 export type * from "./drafts.ts";
 export { replyAllRecipients } from "./mail.ts";
 export type { MailSelection, MailFile, MailDetails, PreparedMail, MailReceipt } from "./mail.ts";
@@ -102,6 +121,8 @@ export type Abstention =
 type Configuration = {
   orchestration?: OrchestrationPolicy;
   microsoftMessages?: MicrosoftMessages;
+  gmail?: ConnectedMessages;
+  slack?: ConnectedMessages;
   // Server-only counters. Never disclose a reason, question or source to the caller.
   onAbstention?: (reason: Abstention) => void;
   // The host must approve the cost of an additional call per stage. Both default to off.
@@ -123,7 +144,12 @@ type Configuration = {
 };
 
 type Page = Link & { page: number; version: string; partial: boolean };
-export type Citation = Page & { source?: MessageSource; via?: { recordId: string; source: Page } };
+export type Citation = Page & {
+  source?: MessageSource;
+  attachment?: boolean;
+  sharedExcerpt?: true;
+  via?: { recordId: string; source: Page };
+};
 
 function citation(hit: Hit, links: Map<string, Link>, origin?: Hit): Citation {
   const page = (p: Hit) => ({
@@ -158,6 +184,8 @@ const relatedLimit = 2;
 export function companyBrain({
   orchestration,
   microsoftMessages,
+  gmail,
+  slack,
   db,
   library,
   models,
@@ -190,9 +218,13 @@ export function companyBrain({
 
   const permittedText = (text: string, kind: "page" | "question") => screen(allowText, scope, text, kind);
 
-  const messages = microsoftMessages
-    ? personalMessages(db, scope.tenant, microsoftMessages, (value) => permittedText(value, "page"))
-    : undefined;
+  const messages =
+    microsoftMessages || gmail || slack
+      ? personalMessages(db, scope.tenant, microsoftMessages, (value) => permittedText(value, "page"), {
+          gmail,
+          slack,
+        })
+      : undefined;
 
   async function guard(action: Parameters<Policy>[1], request?: Request) {
     if ((await authorize(scope, action, request)) !== true) throw new Error("Access denied");
@@ -662,6 +694,14 @@ export function companyBrain({
     const keys = [...focus.keys()];
     const proof = { evidence: keys, origins: {}, preferred: [] };
     async function currentPages() {
+      // A published excerpt is the only evidence for this follow-up. Never
+      // reopen a contributor's message with the requesting reader's grant.
+      if (keys.length === 1 && focus.get(keys[0]!)?.sharedExcerpt) {
+        await saved.checkAudience!();
+        await guard("read", request);
+        await guard("generate", request);
+        return [...focus.values()];
+      }
       const pages = await reopen(request, question, proof, saved.check);
       if (pages.length !== keys.length || pages.some((p, i) => p.quote !== focus.get(keys[i]!)?.quote)) {
         saved.evidenceChanged = true;
@@ -744,6 +784,25 @@ export function companyBrain({
       {
         answer,
         reopen,
+        mailbox: async (request, source, query, check) => {
+          if (!messages || !orchestration || !(await permittedText(query, "question")))
+            throw new Error("Mailbox unavailable");
+          const allowed = async () => {
+            await check();
+            await guard("read", request);
+            const policy = executionLimits(
+              await orchestration(Object.freeze({ ...scope }), request),
+              request,
+            );
+            if (!policy.tools.includes(source)) throw new Error("Mailbox unavailable");
+          };
+          const stamp = await messages.available(source, request, allowed);
+          if (!stamp) throw new Error("Mailbox unavailable");
+          const pages = await messages.search(source, request, allowed, query, stamp, false);
+          if ((await messages.available(source, request, allowed)) !== stamp)
+            throw new Error("Mailbox unavailable");
+          return pages;
+        },
         orchestrate: execute,
         discover: inspectTurn,
         activeSpecialists: activeForTurn,
@@ -766,7 +825,7 @@ export function companyBrain({
       },
       options,
     );
-  const mail = (memory: AssignmentMemory, options: MailOptions) =>
+  const mail = (memory: AssignmentMemory, options: MailOptions, execution?: MailExecution) =>
     draftService(
       {
         db,
@@ -776,6 +835,7 @@ export function companyBrain({
         reopen,
         collaborate,
         orchestrate,
+        execution,
         planDraft: models.planDraft,
         mailSources: { messages, libraries: [library, ...linkedLibraries], authorize },
         generate: (request) => guard("generate", request),
@@ -829,6 +889,26 @@ export function companyBrain({
     relationships,
     collaborate,
     background,
+    execution: (memory: AssignmentMemory, options: ExecutionOptions = {}) =>
+      executionService(
+        {
+          db,
+          scope,
+          sources,
+          orchestration,
+          reopen,
+          collaborate,
+          models,
+          intake,
+          orchestrate,
+          submitInput,
+          mail,
+          generate: (request) => guard("generate", request),
+          permit: (text, kind = "question") => permittedText(text, kind),
+        },
+        memory,
+        options,
+      ),
     drafts: (memory: AssignmentMemory, options: DraftOptions) =>
       mail(memory, { ...options, action: "outlook_draft" }),
     outbox: (memory: AssignmentMemory, options: SendOptions) =>

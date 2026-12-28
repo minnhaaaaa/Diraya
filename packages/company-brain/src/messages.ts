@@ -1,3 +1,12 @@
+import {
+  connectedMessages,
+  type EmployeeGrant,
+  type ExternalSource,
+  type ConnectedMessages,
+  type ConnectedGrant,
+  type ExternalHit,
+  type Reference,
+} from "./connected.ts";
 import { createHash } from "node:crypto";
 import { graphFile, maxMailBytes } from "./mail.ts";
 import type { Passage } from "./collaboration.ts";
@@ -7,30 +16,26 @@ import { readableText } from "./ranking.ts";
 import { selection } from "./sources.ts";
 import type { Request } from "./types.ts";
 
-export type MessageSource = "teams" | "outlook";
-export const isMessage = (value: unknown): value is MessageSource => value === "teams" || value === "outlook";
+type MicrosoftSource = "teams" | "outlook";
+export type MessageSource = MicrosoftSource | ExternalSource;
+export const isMessage = (value: unknown): value is MessageSource =>
+  value === "teams" || value === "outlook" || value === "gmail" || value === "slack";
 export const isMessageKey = (key: string) => key.startsWith("message:");
-type Access = {
-  tenant: string;
-  actor: string;
-  revision: string;
-  resources: readonly string[];
-  token: string;
-};
+
 export type MicrosoftMessages = {
   // Verify the token's tenant and employee at the broker. Resources are the
   // approved personal mailbox scope or specific Teams chat IDs, never a wildcard.
-  delegated: (tenant: string, source: MessageSource, request: Request) => Promise<Access | null>;
+  delegated: (tenant: string, source: MicrosoftSource, request: Request) => Promise<EmployeeGrant | null>;
   request?: typeof fetch;
 };
-type Identifier = { id: string; chat: string };
+type Identifier = Reference;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const denied = "Private messages unavailable";
 function valid(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && !/[\x00-\x1f]/u.test(value);
 }
 function parse(key: string) {
-  const [tag, source, revision, stamp, chat, id, hash] = JSON.parse(
+  const [tag, source, revision, stamp, chat, id, hash, file, page] = JSON.parse(
     Buffer.from(key.slice(8), "base64url").toString(),
   );
   if (
@@ -40,10 +45,11 @@ function parse(key: string) {
     !valid(stamp) ||
     !valid(id) ||
     !valid(hash) ||
-    (source === "teams" ? !valid(chat) : chat !== "")
+    (source === "teams" || source === "slack" ? !valid(chat) : chat !== "") ||
+    (file !== undefined && (!valid(file) || !Number.isSafeInteger(page) || page < 1))
   )
     throw new Error(denied);
-  return { source, revision, stamp, id, chat };
+  return { source, revision, stamp, id, chat, file, page };
 }
 
 // Hold the same admin selection lock used by document-backed proposals.
@@ -72,15 +78,28 @@ function messageText(body: { content: string; contentType: string }) {
 export function personalMessages(
   db: Database,
   tenant: string,
-  config: MicrosoftMessages,
+  config: MicrosoftMessages | undefined,
   allow: (text: string) => Promise<boolean>,
+  connected: Partial<Record<ExternalSource, ConnectedMessages>> = {},
 ) {
   async function access(source: MessageSource, request: Request, check: () => Promise<void>) {
     if (request.audience.length !== 1 || request.audience[0] !== request.actor) throw new Error(denied);
     await check();
     const selected = await selection(db, tenant, source);
     if (!selected.resources.length) throw new Error(denied);
-    const grant = await config.delegated(tenant, source, request);
+    const remote =
+      source === "gmail" || source === "slack"
+        ? await connected[source]?.delegated(tenant, request)
+        : undefined;
+    const grant =
+      source === "outlook" || source === "teams" ? await config?.delegated(tenant, source, request) : remote;
+    if (
+      remote &&
+      (!valid(remote.subject) ||
+        (source === "slack" &&
+          (!valid(remote.workspace) || !remote.resources.every((r) => r.startsWith(remote.workspace + ":")))))
+    )
+      throw new Error(denied);
     if (
       !grant ||
       grant.tenant !== tenant ||
@@ -95,8 +114,16 @@ export function personalMessages(
     await check();
     if ((await selection(db, tenant, source)).revision !== selected.revision) throw new Error(denied);
     const resources = [...grant.resources].sort();
-    const stamp = digest([tenant, request.actor, source, selected.revision, resources, grant.revision]);
-    return { token: grant.token, resources, stamp, revision: selected.revision };
+    const stamp = digest([
+      tenant,
+      request.actor,
+      source,
+      selected.revision,
+      resources,
+      grant.revision,
+      ...(remote ? [remote.subject, remote.workspace, remote.privateChannels === true] : []),
+    ]);
+    return { token: grant.token, resources, stamp, revision: selected.revision, remote };
   }
   async function available(source: MessageSource, request: Request, check: () => Promise<void>) {
     try {
@@ -104,6 +131,25 @@ export function personalMessages(
     } catch {
       return undefined;
     }
+  }
+  function external(source: ExternalSource, request: Request, check: () => Promise<void>, stamp: string) {
+    const provider = connected[source];
+    if (!provider) throw new Error(denied);
+    const authorize = async (): Promise<ConnectedGrant> => {
+      const current = await access(source, request, check);
+      if (!current.remote || current.stamp !== stamp) throw new Error(denied);
+      return current.remote;
+    };
+    return connectedMessages({ tenant, source, config: provider, request, access: authorize });
+  }
+  async function screened(hit: ExternalHit, revision: string, stamp: string) {
+    const {
+      ref: { chat, id, file, page: part },
+      page,
+    } = hit;
+    if (!(await allow(page.title)) || !(await allow(page.url)) || !(await allow(page.quote))) return;
+    const data = [1, page.source, revision, stamp, chat, id, digest(page), ...(file ? [file, part] : [])];
+    return { key: "message:" + Buffer.from(JSON.stringify(data)).toString("base64url"), page };
   }
   async function read(
     source: MessageSource,
@@ -116,6 +162,11 @@ export function personalMessages(
     const { chat, id } = ref;
     if (current.stamp !== stamp || (source === "teams" && !current.resources.includes(chat)))
       throw new Error(denied);
+    if (source === "gmail" || source === "slack") {
+      const hit = await external(source, request, check, stamp).reopen(ref);
+      return hit && screened(hit, current.revision, stamp);
+    }
+    if (!config) throw new Error(denied);
     const path =
       source === "outlook"
         ? "/me/messages/" +
@@ -177,9 +228,19 @@ export function personalMessages(
     check: () => Promise<void>,
     query: string,
     stamp: string,
+    includeAttachments = true,
   ) {
     const current = await access(source, request, check);
     if (stamp !== current.stamp) throw new Error(denied);
+    if (source === "gmail" || source === "slack") {
+      const pages = new Map<string, Passage>();
+      for (const hit of await external(source, request, check, stamp).search(query, includeAttachments)) {
+        const item = await screened(hit, current.revision, stamp);
+        if (item) pages.set(item.key, item.page);
+      }
+      return pages;
+    }
+    if (!config) throw new Error(denied);
     const http = config.request ?? fetch;
     const refs: Identifier[] = [];
     if (source === "outlook") {
@@ -244,6 +305,7 @@ export function personalMessages(
     message: string,
     part: "metadata" | "forward" | "replyAll" | "files" | { attachment: string; remaining: number },
   ) {
+    if (!config) throw new Error(denied);
     const grant = await access("outlook", request, check);
     if (!grant.resources.includes(resource)) throw new Error(denied);
     const base = "/me/messages/" + segment(message);

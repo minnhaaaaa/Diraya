@@ -1,3 +1,5 @@
+import type { DocumentPreview } from "./documents.ts";
+import type { ExecutionResult } from "./execution.ts";
 import { needsUpload } from "./mail.ts";
 import { safeUrl } from "./microsoft.ts";
 import type { Assignment } from "./assignments.ts";
@@ -57,10 +59,15 @@ export function collaborationCards(
     return block;
   }
   function source(page: Citation) {
+    if (page.sharedExcerpt) return line(local("Approved mailbox excerpt", "مقتطف معتمد من البريد"));
     const url = new URL(page.url);
     if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
     const label = page.source
-      ? [page.source === "outlook" ? "Outlook" : "Teams", page.title]
+      ? [
+          { outlook: "Outlook", teams: "Teams", gmail: "Gmail", slack: "Slack" }[page.source],
+          page.title,
+          ...(page.attachment ? [local("Page ", "صفحة ") + page.page] : []),
+        ]
       : [page.title, local("Page ", "صفحة ") + page.page, page.version];
     if (page.partial) label.push(local("Partial extraction", "استخراج جزئي"));
     return line(label.join(" · "), false, url.href);
@@ -233,7 +240,9 @@ export function collaborationCards(
                   choices: view.findings.map((f, i) => ({
                     value: f.id,
                     title: readableText(
-                      `${i + 1}. ${f.citation.title} · ${local("Page", "صفحة")} ${f.citation.page}`,
+                      f.citation.sharedExcerpt
+                        ? `${i + 1}. ${local("Mailbox excerpt", "مقتطف من البريد")}`
+                        : `${i + 1}. ${f.citation.title} · ${local("Page", "صفحة")} ${f.citation.page}`,
                     ),
                   })),
                 },
@@ -356,6 +365,8 @@ export function collaborationCards(
   }
   const responsibilities = {
     search: local("Source search", "البحث في المصادر"),
+    gmail: local("Gmail search", "البحث في بريد Gmail"),
+    slack: local("Slack search", "البحث في Slack"),
     outlook: local("Outlook mail search", "البحث في بريد Outlook"),
     teams: local("Teams chat search", "البحث في محادثات Teams"),
     procedure: local("Procedure check", "التحقق من الإجراء"),
@@ -819,7 +830,94 @@ export function collaborationCards(
       },
     };
   }
+  function document(preview: DocumentPreview) {
+    const { operation, content, destination, expiresAt } = preview;
+    const { drive, folder, name, replace } = destination;
+    const body = [
+      line(
+        replace
+          ? local("Replace this Word document?", "هل تريد استبدال مستند Word هذا؟")
+          : local("Create a Word document in SharePoint?", "هل تريد إنشاء مستند Word في SharePoint؟"),
+        true,
+      ),
+      messageLine([drive, folder, name].join(" / ")),
+      ...(replace
+        ? [
+            line(local("This replaces the entire file.", "سيحل هذا المستند محل الملف بالكامل."), true),
+            messageLine(replace.id + " · " + replace.version),
+          ]
+        : []),
+      messageLine(content.title, true),
+      ...content.paragraphs.flatMap((p) => [
+        messageLine(p.text),
+        messageLine(p.source + " · “" + p.quote + "”"),
+      ]),
+      line(local("Approval expires ", "تنتهي صلاحية الموافقة في ") + time.format(expiresAt)),
+    ];
+    const actions = [
+      {
+        type: "Action.Submit",
+        title: replace ? local("Replace file", "استبدال الملف") : local("Create file", "إنشاء الملف"),
+        data: { action: "approveDocument", operation },
+      },
+      { type: "Action.Submit", title: local("Reject", "رفض"), data: { action: "rejectDocument", operation } },
+    ];
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body, actions },
+    };
+  }
+
+  // Only the next operation can be submitted. Control payloads carry no
+  // destination, text, mailbox identifiers or earlier approvals.
+  function execution(state: ExecutionResult) {
+    const links = state.documents.map((d) => {
+      const url = new URL(d.url);
+      if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid document link");
+      return line(local("Verified in SharePoint · ", "تم التحقق في SharePoint · ") + d.name, false, url.href);
+    });
+    function view() {
+      if (state.status === "needs_input") return clarification(state.input);
+      if (state.status === "approval")
+        return state.action === "document" ? document(state.preview) : draft(state.preview);
+      if (state.mail) return draftResult(state.mail);
+      if (state.report) return evidence(state.report);
+      const labels = {
+        verified: local("Documents verified in SharePoint", "تم التحقق من المستندات في SharePoint"),
+        blocked: local(
+          "Assignment paused. Check access and the current instructions.",
+          "توقف تنفيذ المهمة. راجع الصلاحيات والتعليمات الحالية.",
+        ),
+        rejected: local(
+          "Action declined. No further actions will run.",
+          "تم رفض الإجراء. لن تُنفّذ إجراءات أخرى.",
+        ),
+        uncertain: local(
+          "The result is unconfirmed. Check the destination before proceeding.",
+          "لم يتم تأكيد النتيجة. تحقّق من الوجهة قبل المتابعة.",
+        ),
+        changed: local(
+          "A document or its instructions changed. Review the assignment.",
+          "تغير المستند أو التعليمات. راجع المهمة.",
+        ),
+      };
+      return {
+        contentType: "application/vnd.microsoft.card.adaptive",
+        content: {
+          type: "AdaptiveCard",
+          version: "1.2",
+          lang: locale,
+          rtl: ar,
+          body: [line(labels[state.status], true)],
+        },
+      };
+    }
+    const base = view();
+    return { ...base, content: { ...base.content, body: [...base.content.body, ...links] } };
+  }
   return {
+    document,
+    execution,
     privateBrief,
     invitation,
     contribution,

@@ -14,17 +14,18 @@ import {
 } from "./mail.ts";
 import { unavailable as noCapability, type CapabilityReport } from "./capabilities.ts";
 import type { AssignmentMemory, AssignmentRef, PrivateChat } from "./assignments.ts";
-import type { CollaborationOptions, Reader, collaboration } from "./collaboration.ts";
-import { evidenceDrives, sourceLock, type Database, type SQL } from "./db.ts";
+import type { CollaborationOptions } from "./collaboration.ts";
+import { currentResearch, type ResearchEngine, type ResearchRef } from "./research.ts";
+import { sourceLock, type SQL } from "./db.ts";
 import { safeUrl } from "./microsoft.ts";
-import { isMessageKey, lockMessages } from "./messages.ts";
+
 import { plannedContent, type DraftPlanner } from "./draft-planning.ts";
-import { executionLimits, verifiedPages, type RunReport } from "./orchestration.ts";
-import { mailAction, mailIntent, type MailAction, type OrchestrationPolicy } from "./planning.ts";
-import { runIdentity, verifiedRun, type Turn } from "./runs.ts";
+import type { RunReport } from "./orchestration.ts";
+import { mailAction, mailIntent, type MailAction } from "./planning.ts";
+
 import type { UploadGuard } from "./upload.ts";
 import { selection } from "./sources.ts";
-import type { Request, Scope } from "./types.ts";
+import type { Request } from "./types.ts";
 
 export type MailRecipients = Readonly<{
   to: readonly string[];
@@ -77,7 +78,7 @@ export type OutlookSendConnector = {
     expected?: Readonly<MailReceipt>,
   ) => Promise<SentSnapshot | null>;
 };
-type Source = RunReport["reference"] & { planRevision: number; item?: string };
+type Source = ResearchRef;
 type Grant = Readonly<{ revision: string; resource: string; mailbox: string }>;
 type Phase = "discover" | "compose" | "preview" | "approve" | "reject" | "create" | "verify";
 type Authority<P> = (
@@ -139,6 +140,7 @@ export type DraftProposal = {
 type State = "pending" | "approved" | "rejected" | "superseded" | "uncertain" | "verified" | "changed";
 type Row = {
   mail_action: MailAction;
+  execution_digest: string | null;
   mail_receipt: MailReceipt | null;
   mail_upload: { stage: "preparing" } | { stage: "draft" | "dispatch"; id: string } | null;
   attempted_at: Date | null;
@@ -163,22 +165,18 @@ type Row = {
   message_id: string | null;
   message_version: string | null;
 };
-type Engine = {
+export type MailExecution = { binding: string; verifiedLinks: (ref: Source) => Promise<string[]> };
+type Engine = ResearchEngine & {
   mailSources: MailSources;
-  db: Database;
-  scope: Scope;
-  sources: string;
-  orchestration?: OrchestrationPolicy;
+  execution?: MailExecution;
   orchestrate: (memory: AssignmentMemory, ref: RunReport["reference"]) => Promise<RunReport>;
   planDraft?: DraftPlanner;
   generate: (request: Request) => Promise<void>;
   permit: (text: string, kind?: "question" | "page") => Promise<boolean>;
-  reopen: Reader["reopen"];
-  collaborate: (options: CollaborationOptions) => ReturnType<typeof collaboration>;
 };
 
 const unavailable = "Outlook action unavailable. Check permissions and review the current assignment.";
-const columns = `mail_action,mail_receipt,mail_upload,attempted_at,operation,actor,conversation,assignment,intent,revision::text,group_version::text,
+const columns = `mail_action,execution_digest,mail_receipt,mail_upload,attempted_at,operation,actor,conversation,assignment,intent,revision::text,group_version::text,
   work_item,plan_revision,evidence_digest,policy_revision,source_revision,resource,mailbox,
   fingerprint,content,state,expires_at,message_id,message_version`;
 function requireDraft(value: unknown): asserts value {
@@ -230,7 +228,7 @@ function storedContent(row: Row) {
 }
 
 export function draftService(engine: Engine, memory: AssignmentMemory, options: MailOptions) {
-  const { db, scope, sources, orchestration, reopen, collaborate } = engine;
+  const { db, scope } = engine;
   const { action, outlook } = options;
   const sending = action === "outlook_send";
   const approveAction = sending ? "approveSend" : "approveDraft";
@@ -259,7 +257,9 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
       WHERE tenant=$1 AND actor=$2 AND conversation=$3 AND operation::text=$4`,
       [...owner, operation],
     );
-    requireDraft(row && row.mail_action === action);
+    requireDraft(
+      row && row.mail_action === action && row.execution_digest === (engine.execution?.binding ?? null),
+    );
     await memory.resume(row.assignment);
     return row;
   }
@@ -316,81 +316,12 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     );
   }
 
-  // Derive the actual graph and its inputs from the database. Neither card
-  // data nor a caller's copy of a report can attest to verified evidence.
   async function research(ref: Source) {
-    requireDraft(orchestration && Number.isSafeInteger(ref.planRevision) && ref.planRevision > 0);
-    const personal = await memory.orchestration(scope, ref);
-    let turn: Turn = personal;
-    if (ref.version !== undefined) {
-      requireDraft(
-        group && group.chat.tenant === tenant && group.chat.actor === actor && group.chat.kind === "group",
-      );
-      turn = await collaborate(group).orchestrationTurn(ref.id, ref.item, {
-        id: ref.id,
-        revision: ref.revision,
-        version: ref.version,
-      });
-    } else requireDraft(ref.item === undefined);
-    const policy = async () =>
-      executionLimits(
-        await orchestration(Object.freeze({ ...scope }), turn.request),
-        turn.request,
-        !!turn.brief.interpretation,
-      );
-    const approved = await policy();
-    const identity = runIdentity(scope, turn, approved, sources);
-    const { signature } = identity;
-    async function snapshot(sql: SQL, lock = false) {
-      const steps = await verifiedRun(sql, identity, ref.planRevision, lock);
-      requireDraft(steps);
-      return steps;
-    }
-    const steps = await snapshot(db);
-    const fingerprint = digest([signature, ref.planRevision, steps]);
-    const keys: string[] = [];
-    const passages = new Set<string>();
-    for (const step of steps) {
-      requireDraft(await turn.allowed(step.question));
-      for (const page of await verifiedPages({ reopen }, turn, step, turn.check)) passages.add(page.quote);
-      const { evidence, origins, preferred } = step.proof!;
-      keys.push(...evidence, ...Object.values(origins), ...preferred);
-    }
-    await personal.check();
-    await turn.checkAudience();
-    requireDraft(JSON.stringify(await policy()) === JSON.stringify(approved));
-    return {
-      fingerprint,
-      objective: approved.objectiveVerification,
-      identity,
-      approved,
-      passages: [...passages],
-      personal,
-      async lock(tx: SQL) {
-        const { rows } = await tx.query(
-          `SELECT 1 FROM assignments a WHERE tenant=$1 AND owner_id=$2
-        AND conversation=$3 AND id=$4 AND revision=$5 AND (expires_at IS NULL OR expires_at>clock_timestamp())
-        FOR UPDATE`,
-          [...owner, ref.id, ref.revision],
-        );
-        requireDraft(rows.length);
-        if (ref.version !== undefined) {
-          const group = await tx.query(
-            `SELECT 1 FROM assignment_groups WHERE tenant=$1 AND assignment=$2
-            AND revision=$3 AND version=$4 AND status='active' FOR SHARE`,
-            [tenant, ref.id, ref.revision, ref.version],
-          );
-          requireDraft(group.rows.length);
-        }
-        requireDraft(digest([signature, ref.planRevision, await snapshot(tx, true)]) === fingerprint);
-        await evidenceDrives(
-          tx,
-          tenant,
-          keys.filter((k) => !isMessageKey(k)),
-        );
-        await lockMessages(tx, tenant, keys.filter(isMessageKey));
-      },
-    };
+    const proof = await currentResearch(engine, memory, ref, group);
+    const count = proof.approved.documentIntents?.length ?? 0;
+    const links = engine.execution ? await engine.execution.verifiedLinks(ref) : [];
+    requireDraft(links && links.length === count);
+    return { ...proof, links };
   }
 
   async function guarded<T>(
@@ -428,6 +359,8 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
     }
     const proof = await research(ref);
     if (row) requireDraft(row.evidence_digest === proof.fingerprint);
+    if (content && phase !== "reject")
+      for (const link of proof.links) requireDraft(content.body.includes(link));
     if (sending || phase === "compose")
       requireDraft(
         !ref.version && typeof proof.objective === "object" && mailAction(proof.objective) === action,
@@ -660,6 +593,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
         requireDraft(
           content && (await engine.permit(content.subject)) && (await engine.permit(content.body)),
         );
+        if (proof.links.length) content.body += "\n\n" + proof.links.join("\n");
         await recheck();
         const preview = await saveDraft(
           { activity, intent, source, expiresAt, content: { ...envelope, ...content }, delivery },
@@ -729,6 +663,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
               isDeepStrictEqual(existing.content?.delivery, details) &&
               existing.fingerprint === fingerprint &&
               existing.evidence_digest === evidence &&
+              existing.execution_digest === (engine.execution?.binding ?? null) &&
               existing.mailbox === auth.mailbox &&
               existing.source_revision === source &&
               existing.resource === auth.resource &&
@@ -768,8 +703,8 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
           `
         INSERT INTO assignment_drafts(tenant,assignment,intent,activity,actor,conversation,revision,
          group_version,work_item,plan_revision,evidence_digest,policy_revision,source_revision,resource,
-         mailbox,content,fingerprint,expires_at,mail_action,mail_receipt)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20::jsonb
+         mailbox,content,fingerprint,expires_at,mail_action,mail_receipt,execution_digest)
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20::jsonb,$21
         WHERE $18::timestamptz>clock_timestamp() RETURNING operation`,
           [
             ...key,
@@ -790,6 +725,7 @@ export function draftService(engine: Engine, memory: AssignmentMemory, options: 
             expiresAt,
             action,
             details ? JSON.stringify(expectedMail(details)) : null,
+            engine.execution?.binding ?? null,
           ],
         );
         requireDraft(saved);

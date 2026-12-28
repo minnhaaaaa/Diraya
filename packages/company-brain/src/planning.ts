@@ -7,6 +7,8 @@ import type { Request, Scope } from "./types.ts";
 // permission ceiling and each assignment gets a fresh subset.
 const operations = {
   search: "Search permitted SharePoint documents for evidence.",
+  gmail: "Search the employee's permitted Gmail messages and independently approved PDF attachments.",
+  slack: "Search permitted Slack channels for current messages and independently approved PDFs.",
   outlook: "Search the employee's own permitted Outlook mail. Never request a write or attachments.",
   teams:
     "Search messages in the employee's permitted Teams chats. Never request channel history or attachments.",
@@ -36,6 +38,8 @@ export type Limits = Readonly<{
   allowSpecialistHelp?: boolean;
   allowIntake?: boolean;
   humanInput?: Readonly<{ responder: string; escalateTo?: string }>;
+  // Ordered, stable identifiers resolved from the authenticated assignment.
+  documentIntents?: readonly string[];
   objectiveVerification?: "research" | "destination" | MailTarget;
 }>;
 export type OrchestrationPolicy = (scope: Readonly<Scope>, request: Request) => Promise<Limits | null>;
@@ -61,6 +65,7 @@ export type Planner = (
   change?: Revision,
   allowClarification?: boolean,
   mailTarget?: boolean | MailAction,
+  documents?: number,
 ) => Promise<unknown>;
 
 export function needsChoice(interpretation: Objective["interpretation"]) {
@@ -75,6 +80,7 @@ export function planner(structured: Structured): Planner {
     change,
     allowClarification,
     mailTarget,
+    documents,
   ) => {
     const messages = tools.some(isMessage);
     const result = await structured(
@@ -91,16 +97,26 @@ export function planner(structured: Structured): Planner {
           : []),
         ...(messages
           ? [
-              "For Outlook and Teams provide a short literal search phrase in query, plus a separate self-contained question. Copy distinctive search words or an identifier from the brief. Do not use search operators. For other tools set query to the empty string.",
+              "For Outlook, Gmail, Slack and Teams provide a short literal search phrase in query, plus a separate self-contained question. Copy distinctive search words or an identifier from the brief. Do not use search operators. For other tools set query to the empty string.",
             ]
           : []),
-        ...(mailTarget
+        ...(documents
           ? [
-              mailTarget === "outlook_send"
-                ? "Plan only the research needed for the requested Outlook message, reply, reply-all or forward. A separate private review handles selected files, the original message and explicit approval. Never plan a send tool. Use unavailable for proof of recipient delivery or other unsupported actions."
-                : "A separate private approval stage can prepare an Outlook draft after verification. Plan only the evidence the draft needs. Do not mark drafting itself unavailable. Sending or any other action is unsupported.",
+              "Plan the research for the requested Word documents. A separate approval is required for each SharePoint document" +
+                (mailTarget === "outlook_send"
+                  ? " and for sending their links in Outlook."
+                  : mailTarget
+                    ? " and for saving the links in an Outlook draft."
+                    : ".") +
+                " Do not plan a write tool. Mark any other external requirement unavailable.",
             ]
-          : []),
+          : mailTarget
+            ? [
+                mailTarget === "outlook_send"
+                  ? "Plan only the research needed for the requested Outlook message, reply, reply-all or forward. A separate private review handles selected files, the original message and explicit approval. Never plan a send tool. Use unavailable for proof of recipient delivery or other unsupported actions."
+                  : "A separate private approval stage can prepare an Outlook draft after verification. Plan only the evidence the draft needs. Do not mark drafting itself unavailable. Sending or any other action is unsupported.",
+              ]
+            : []),
         ...tools.map((name) => name + " — " + operations[name]),
         "Use one step for a simple question. Split independent work only if it improves speed, accuracy or coverage. Give each step a distinct objective.",
         tools.includes("review") ? "Only a review can have dependencies." : "Use empty dependency lists.",
