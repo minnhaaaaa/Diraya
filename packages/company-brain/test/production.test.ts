@@ -148,6 +148,25 @@ test("database settings keep migration credentials separate and reject TLS overr
   await pool.end();
 });
 
+test("migration reuses preinstalled pgvector when the host forbids CREATE EXTENSION", async (t) => {
+  const db = new PGlite({ extensions: { vector } });
+  t.after(() => db.close());
+  // Managed hosts can deny the command before PostgreSQL checks IF NOT EXISTS.
+  await db.exec(`
+    CREATE EXTENSION vector;
+    CREATE FUNCTION reject_extension_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      RAISE EXCEPTION 'extension management requires an administrator' USING ERRCODE='42501';
+    END $$;
+    CREATE EVENT TRIGGER managed_extensions ON ddl_command_start
+      WHEN TAG IN ('CREATE EXTENSION') EXECUTE FUNCTION reject_extension_ddl();
+  `);
+  await assert.rejects(db.exec("CREATE EXTENSION IF NOT EXISTS vector"), { code: "42501" });
+  for (const script of ["schema.sql", "assignments.sql"])
+    await db.exec(await readFile(new URL("../" + script, import.meta.url), "utf8"));
+  await checkStorage(db);
+});
+
 test("configured Microsoft 365 host and workers with isolated database and controlled transports", async (t) => {
   const db = new PGlite({ extensions: { vector } });
   t.after(() => db.close());

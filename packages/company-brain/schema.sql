@@ -1,4 +1,11 @@
-CREATE EXTENSION IF NOT EXISTS vector;
+-- Azure checks extension privileges even for IF NOT EXISTS. Reuse an
+-- administrator's installation without requesting extension management.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'vector') THEN
+    CREATE EXTENSION IF NOT EXISTS vector;
+  END IF;
+END $$;
 
 -- One approved SharePoint document library per connection. Change the generation
 -- when reconnecting so an old worker cannot commit to a newly authorised source.
