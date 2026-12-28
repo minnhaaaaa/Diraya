@@ -1,4 +1,6 @@
+import type { PrivateEvent } from "@diraya/company-brain";
 import { Forbidden, type Caller } from "./auth.ts";
+import { localeOf, type Locale } from "./replies.ts";
 
 type Account = Readonly<{ id: string; name?: string }>;
 export type Message = Readonly<{
@@ -22,8 +24,14 @@ function account(value: unknown): Account | null {
   return filled(id) ? { id, ...(filled(name) ? { name } : {}) } : null;
 }
 
-// Returns null for an authentic activity that this version does not handle.
-export function readMessage(body: unknown, caller: Caller, tenant: string): Message | null {
+// Where a private reply goes. Every field comes from the verified envelope.
+export type Address = Omit<Message, "text">;
+export type Activity =
+  | { kind: "event"; to: Address; event: PrivateEvent; locale: Locale; timeZone?: string }
+  | { kind: "exchange"; to: Address; id: string; token: string }
+  | { kind: "sign_in_failure"; to: Address };
+
+function envelope(body: unknown, caller: Caller, tenant: string) {
   const activity = record(body);
   if (activity.serviceUrl !== caller.serviceUrl || activity.channelId !== "msteams")
     throw new Forbidden("Activity does not match its token");
@@ -33,20 +41,51 @@ export function readMessage(body: unknown, caller: Caller, tenant: string): Mess
   );
   // One endpoint can receive activities from any organisation that installs the app.
   if (!claimed.length || claimed.some((id) => id !== tenant)) throw new Forbidden("Unknown organisation");
-  if (activity.type !== "message" || chat.conversationType !== "personal") return null;
+  return { activity, chat };
+}
+
+function address(activity: Record<string, unknown>, caller: Caller, tenant: string): Address {
   const from = account(activity.from);
   const bot = account(activity.recipient);
   const actor = record(activity.from).aadObjectId;
-  if (!from || !bot || !filled(actor) || !filled(activity.id) || !filled(chat.id))
+  const conversation = record(activity.conversation).id;
+  if (!from || !bot || !filled(actor) || !filled(activity.id) || !filled(conversation))
     throw new Forbidden("Incomplete identity");
+  return { id: activity.id, serviceUrl: caller.serviceUrl, tenant, actor, conversation, from, bot };
+}
+
+// Returns null for an authentic activity that this version does not handle.
+export function readMessage(body: unknown, caller: Caller, tenant: string): Message | null {
+  const { activity, chat } = envelope(body, caller, tenant);
+  if (activity.type !== "message" || chat.conversationType !== "personal") return null;
   return {
-    id: activity.id,
-    serviceUrl: caller.serviceUrl,
-    tenant,
-    actor,
-    conversation: chat.id,
+    ...address(activity, caller, tenant),
     text: typeof activity.text === "string" ? activity.text.trim() : "",
-    from,
-    bot,
+  };
+}
+
+// Also reads card buttons and the sign-in messages that the Teams client sends by itself.
+export function readActivity(body: unknown, caller: Caller, tenant: string): Activity | null {
+  const { activity, chat } = envelope(body, caller, tenant);
+  if (chat.conversationType !== "personal") return null;
+  if (activity.type === "invoke") {
+    if (activity.name === "signin/failure")
+      return { kind: "sign_in_failure", to: address(activity, caller, tenant) };
+    if (activity.name !== "signin/tokenExchange") return null;
+    const { id, token } = record(activity.value);
+    if (!filled(id) || !filled(token)) throw new Forbidden("Incomplete sign-in");
+    return { kind: "exchange", to: address(activity, caller, tenant), id, token };
+  }
+  if (activity.type !== "message") return null;
+  const text = typeof activity.text === "string" ? activity.text.trim() : "";
+  const { value, locale, localTimezone } = activity;
+  // Teams sends an Action.Submit as a message with a value and no text.
+  const submitted = !text && value !== null && typeof value === "object";
+  return {
+    kind: "event",
+    to: address(activity, caller, tenant),
+    event: submitted ? { type: "submit", data: value } : { type: "message", text },
+    locale: text ? localeOf(text) : typeof locale === "string" && /^ar\b/i.test(locale) ? "ar" : "en",
+    ...(filled(localTimezone) ? { timeZone: localTimezone } : {}),
   };
 }

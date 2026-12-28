@@ -9,6 +9,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
+    "db:migrate": "node src/migrate.ts",
     "demo": "node dev/demo.ts",
     "package": "node manifest/pack.ts"
   },

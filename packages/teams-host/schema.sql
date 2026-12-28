@@ -27,3 +27,43 @@ CREATE TABLE IF NOT EXISTS teams_replies (
 );
 CREATE INDEX IF NOT EXISTS teams_replies_due ON teams_replies (tenant, retry_at)
   WHERE state IN ('pending','sending');
+
+-- A question waiting for the employee's silent Microsoft sign-in. The question
+-- is erased when the sign-in finishes or fails. No token is ever stored.
+CREATE TABLE IF NOT EXISTS teams_sign_ins (
+  -- Unguessable. Teams returns it with the employee's token.
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant text NOT NULL,
+  actor text NOT NULL,
+  conversation text NOT NULL,
+  activity text NOT NULL,
+  service_url text NOT NULL,
+  sender text NOT NULL,
+  bot text NOT NULL,
+  locale text NOT NULL CHECK (locale IN ('en','ar')),
+  time_zone text,
+  event jsonb,
+  state text NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting','exchanging','done','failed')),
+  expires_at timestamptz NOT NULL DEFAULT now() + interval '10 minutes',
+  UNIQUE (tenant, actor, conversation, activity),
+  CHECK ((event IS NULL) = (state IN ('done','failed')))
+);
+CREATE INDEX IF NOT EXISTS teams_sign_ins_expiry ON teams_sign_ins (expires_at);
+
+-- One row per reply to a Teams activity, so that a redelivered activity never
+-- posts twice. No reply text is stored.
+CREATE TABLE IF NOT EXISTS teams_deliveries (
+  tenant text NOT NULL,
+  actor text NOT NULL,
+  conversation text NOT NULL,
+  activity text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('reply','notice')),
+  -- sending: handed to Teams. If it stays here the outcome is unknown and it is never sent again.
+  -- failed: Teams certainly did not show it, so another attempt is safe.
+  state text NOT NULL DEFAULT 'sending' CHECK (state IN ('sending','delivered','failed')),
+  message_id text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant, actor, conversation, activity, kind),
+  CHECK ((state = 'delivered') = (message_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS teams_deliveries_age ON teams_deliveries (created_at);

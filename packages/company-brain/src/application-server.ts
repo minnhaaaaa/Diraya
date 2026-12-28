@@ -1,7 +1,7 @@
 import type { Database } from "./db.ts";
 import type { productionMicrosoft365 } from "./production.ts";
 import type { Application } from "./application.ts";
-import type { Deployment } from "./runtime.ts";
+import type { Deployment, Received } from "./runtime.ts";
 
 export function application<Session, Admin>(
   db: Database,
@@ -12,12 +12,12 @@ export function application<Session, Admin>(
   const { receive, deliverOnce, host } = deployment;
   if (!receive || !deliverOnce) throw new Error("Missing Teams delivery bindings");
 
-  const personal: Application["personal"] = async (request) => {
-    const activity = await receive(request);
-    if (!activity) return 401;
-    const { session, event } = activity;
+  const answer = async ({ session, event }: Received<Session>) => {
     const result = await service.personal(session, event);
-    if (!("card" in result)) return result.status === "unavailable" ? 503 : 202;
+    if (!("card" in result)) {
+      if (result.status !== "in_progress") await deployment.undelivered?.(session, result.status);
+      return result.status === "unavailable" ? 503 : 202;
+    }
 
     const { target, reference } = result;
     const identity = await host.teams.verify(session);
@@ -48,20 +48,40 @@ export function application<Session, Admin>(
       ? 200
       : 503;
   };
+  async function resume(held: Received<Session>) {
+    try {
+      await answer(held);
+    } catch {
+      await deployment.undelivered?.(held.session, "unavailable").catch(() => {});
+    }
+  }
+  const personal: Application["personal"] = async (request) => {
+    const activity = await receive(request);
+    if (!activity) return 401;
+    if (!("status" in activity)) return answer(activity);
+    // Teams expects a prompt sign-in response. Shutdown still waits for the answer.
+    if (activity.resume) void track(resume(activity.resume));
+    return activity.status;
+  };
 
   const pending = new Set<Promise<unknown>>();
   let closing: Promise<void> | undefined;
-  async function run<T>(action: () => Promise<T>, unavailable: T) {
-    if (closing) return unavailable;
-    const task = action();
+  async function track<T>(task: Promise<T>) {
     pending.add(task);
     try {
       return await task;
-    } catch {
-      return unavailable;
     } finally {
       pending.delete(task);
     }
+  }
+  async function run<T>(action: () => Promise<T>, unavailable: T) {
+    if (closing) return unavailable;
+    return track(action()).catch(() => unavailable);
+  }
+  async function drain() {
+    // A finishing sign-in can still start one answer.
+    while (pending.size) await Promise.allSettled(pending);
+    await close();
   }
   const api: Application = {
     ready: () =>
@@ -73,6 +93,6 @@ export function application<Session, Admin>(
   };
   return {
     api,
-    stop: () => (closing ??= Promise.allSettled(pending).then(close)),
+    stop: () => (closing ??= drain()),
   };
 }

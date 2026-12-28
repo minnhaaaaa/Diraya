@@ -12,16 +12,23 @@ import {
 export type ProcessRole = "application" | "worker";
 export type Delivery = Extract<PrivateReply, { card: unknown }>;
 
+export type Received<Session> = { session: Session; event: PrivateEvent };
+// The host already handled this activity, for example a Teams sign-in. `resume`
+// is an earlier question to answer after this response has been returned.
+export type Handled<Session> = { status: 200 | 412 | 503; resume?: Received<Session> };
+
 // The trusted host authenticates the whole activity, including its text or card.
 // Only the delivery adapter can post, recheck the audience and verify a Teams receipt.
 export type Deployment<Session, Admin = Session> = {
   host: ProductionHost<Session, Admin>;
-  receive?: (request: Request) => Promise<{ session: Session; event: PrivateEvent } | null>;
+  receive?: (request: Request) => Promise<Received<Session> | Handled<Session> | null>;
   // Reconcile retries by the verified target (tenant, actor, conversation, activity).
   deliverOnce?: (
     session: Session,
     result: Delivery,
   ) => Promise<{ activity: string; messageId: string } | null>;
+  // Tells the employee when a question ends without a reply card.
+  undelivered?: (session: Session, status: "unavailable" | "ignored") => Promise<void>;
   report?: (event: WorkerEvent) => void | Promise<void>;
   close?: () => Promise<void>;
 };

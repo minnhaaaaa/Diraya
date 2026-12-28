@@ -38,11 +38,39 @@ const notices = {
     "I couldn’t finish checking that. Please ask me again later.",
     "تعذّر إكمال التحقق. يرجى إعادة السؤال لاحقًا.",
   ],
+  sign_in_failed: [
+    "I couldn’t confirm your Microsoft account, so I haven’t searched anything. Please ask again. If this keeps happening, contact your IT administrator.",
+    "تعذّر التحقق من حسابك في Microsoft، لذلك لم أبحث في أي مصدر. يرجى إعادة السؤال. إذا تكرر ذلك، تواصل مع مسؤول تقنية المعلومات.",
+  ],
+  no_assignment: [
+    "What would you like me to find? Ask me about your company’s approved documents.",
+    "ما الذي تريد أن أبحث عنه؟ اسألني عن مستندات شركتك المعتمدة.",
+  ],
 } as const;
 export type Notice = keyof typeof notices;
 
 export function notice(kind: Notice, locale: Locale): Reply {
   return { text: notices[kind][locale === "ar" ? 1 : 0], textFormat: "plain" };
+}
+
+// Teams answers this card by itself with a token for `resource`. The employee
+// sees the button only if that silent sign-in fails.
+export function signInCard(id: string, resource: string, link: string, locale: Locale): Reply {
+  const ar = locale === "ar";
+  return {
+    attachments: [
+      {
+        contentType: "application/vnd.microsoft.card.oauth",
+        content: {
+          text: ar ? "سجّل الدخول لأبحث في المستندات المتاحة لك." : "Sign in so I can search the documents you can open.",
+          // Diraya exchanges the token itself, so no Azure Bot OAuth connection is named.
+          connectionName: "",
+          tokenExchangeResource: { id, uri: resource },
+          buttons: [{ type: "signin", title: ar ? "تسجيل الدخول" : "Sign in", value: link }],
+        },
+      },
+    ],
+  };
 }
 
 export function answerReply(answer: Answer, locale: Locale): Reply {

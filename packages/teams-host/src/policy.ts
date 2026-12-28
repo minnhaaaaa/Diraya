@@ -7,12 +7,13 @@ export type Eligible = (tenant: string, actor: string) => Promise<boolean>;
 // its own configuration and policy.
 export function questionPolicy(
   db: Database,
-  scope: Readonly<{ tenant: string; drive: string }>,
+  scope: Readonly<{ tenant: string; drive: string | readonly string[] }>,
   eligible: Eligible,
 ): Policy {
+  const drives = [scope.drive].flat();
   return async ({ tenant, drive }, action, request) => {
     if (action !== "read" && action !== "generate") return false;
-    if (tenant !== scope.tenant || drive !== scope.drive || !request) return false;
+    if (tenant !== scope.tenant || !drives.includes(drive) || !request) return false;
     const { actor, audience, assignment, assignmentRevision } = request;
     if (audience.length !== 1 || audience[0] !== actor) return false;
     if ((await eligible(tenant, actor)) !== true) return false;

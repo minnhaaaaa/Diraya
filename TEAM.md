@@ -391,9 +391,17 @@ Before the walkthrough, Minha and her teammate review the authorised library IDs
 
 - Forged, expired and misdirected tokens and another organisation's messages were refused before anything was saved. A redelivered message got one reply. A colleague without access got the same words as for a question with no evidence.
 - [Automatic retry](packages/teams-host/README.md#automatic-retry) recovered questions after simulated crashes and outages, with at most three attempts and no resend when the delivery outcome was unknown. On a temporary PostgreSQL 16 server, 12 concurrent workers claimed 300 questions once each. After the server was killed and restarted, the 100 interrupted sends were closed without a resend and the 100 pending questions stayed retryable. That run covered the retry records only, not full answers.
-- Employee sign-in, group chats and hosting remain open. There is no production entry point yet.
 
-**Next joint check** — In the test tenant, install the app for two employees with different SharePoint access. Add delegated sign-in, then run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12). Live acceptance remains open.
+**28 December 2026 · Employee sign-in. Partial evidence for checks 01, 02, 05, 08 and 10.** [Silent Teams sign-in](packages/teams-host/README.md#employee-sign-in) now gives each question the employee's own SharePoint access and connects to the [application and worker](packages/company-brain/src/runtime.ts). All 369 Company Brain and 51 Teams host tests passed with zero skips, along with the type checks and the web build. Entra, Graph, Teams and the model were simulated.
+
+- Ten [sign-in tests](packages/teams-host/test/signin.test.ts) ran the application service, sync worker and database schema together. Two employees asked about the same restricted PDF and only the permitted one received the answer. Tokens for another person, organisation, app or purpose were refused. Three simultaneous sign-ins produced one exchange and one reply. Access removed during an answer stopped its delivery.
+- Deliberately removing the person check, the card owner check or the employee-only access rule made the tests fail, as intended.
+- The real web and worker processes started and stopped cleanly with made-up settings and a temporary TLS database. An unsigned Teams message received 401.
+- In Chrome, 14 of 16 landing page tests passed. The camera and score test then passed three repeats on its own. The sand canvas test failed as already recorded under [production configuration](#production-configuration). The web package is unchanged from `main`.
+- `receive` can now return a status, and `undelivered` is new. **Minha** should review both changes to the [application service](packages/company-brain/src/application-server.ts).
+- A live tenant, interactive consent, container packaging, library selection by an administrator, group chats and hosting remain open.
+
+**Next joint check** — In the test tenant, install the app for two employees with different SharePoint access. Confirm silent sign-in on desktop, web and mobile, then run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12). Live acceptance remains open.
 
 ## Checkpoints
 

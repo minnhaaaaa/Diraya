@@ -1,0 +1,251 @@
+import type { Database, Deployment, Models, PrivateEvent, ProcessRole, TeamsIdentity } from "@diraya/company-brain";
+import { readActivity, type Activity, type Address } from "./activity.ts";
+import { Forbidden, verifyCaller, type SigningKeys } from "./auth.ts";
+import type { Send } from "./connector.ts";
+import { deliveries } from "./deliveries.ts";
+import { SignInRefused, type entra } from "./entra.ts";
+import { questionPolicy, type Eligible } from "./policy.ts";
+import { notice, signInCard, type Locale, type Notice } from "./replies.ts";
+import { signIns } from "./signins.ts";
+
+export type DeploymentEvent =
+  | "rejected"
+  | "ignored"
+  | "not_enabled"
+  | "sign_in_requested"
+  | "signed_in"
+  | "sign_in_refused"
+  | "sign_in_failed"
+  | "delivered"
+  | "unconfirmed"
+  | "delivery_failed";
+
+// Only `receive` creates sessions, after checking the whole request.
+export type Session = Readonly<{ to: Address; locale: Locale; timeZone?: string }>;
+
+type Settings = {
+  appId: string;
+  tenant: string;
+  drives: readonly string[];
+  db: Database;
+  keys: SigningKeys;
+  accounts: ReturnType<typeof entra>;
+  send: Send;
+  models: Models;
+  // A live check that this employee may use Diraya.
+  eligible: Eligible;
+  allowText: (text: string) => Promise<boolean>;
+  // From the organisation's retention policy. Null only if it sets no deadline.
+  retentionDays: number | null;
+  // Event names only. Never questions, answers, sources, identities or tokens.
+  report?: (event: DeploymentEvent, error?: unknown) => void;
+  close?: () => Promise<void>;
+};
+
+const maxBody = 256 * 1024;
+const maxQuestion = 2000;
+// Ask for a new sign-in early, so that access does not run out during an answer.
+const answerTime = 10 * 60_000;
+
+// Connects verified Teams chats and each employee's own Microsoft access to the Company Brain.
+export function teamsDeployment(role: ProcessRole, settings: Settings): Deployment<Session> {
+  const { appId, tenant, drives, db, keys, accounts, models, eligible, retentionDays } = settings;
+  if (!appId || !tenant || !drives.length) throw new Error("Invalid Teams deployment");
+  if (retentionDays !== null && !(retentionDays > 0)) throw new Error("Invalid retention period");
+  const report = settings.report ?? (() => {});
+  const waiting = signIns(db, tenant);
+  const deliver = deliveries(db, tenant, settings.send);
+  const sessions = new WeakSet<Session>();
+  const enabled = async (actor: string) => (await eligible(tenant, actor)) === true;
+  const allowText = async (text: string) => (await settings.allowText(text)) === true;
+  const questions = questionPolicy(db, { tenant, drive: drives }, eligible);
+
+  async function tell(to: Address, kind: Notice, locale: Locale) {
+    try {
+      await deliver(to, "notice", notice(kind, locale));
+    } catch (error) {
+      report("delivery_failed", error);
+    }
+  }
+
+  function open({ to, event, locale, timeZone }: Extract<Activity, { kind: "event" }>) {
+    const session: Session = Object.freeze({ to, locale, ...(timeZone ? { timeZone } : {}) });
+    sessions.add(session);
+    return { session, event };
+  }
+
+  function problem(event: PrivateEvent): Notice | null {
+    if (event.type !== "message") return null;
+    return !event.text ? "no_text" : event.text.length > maxQuestion ? "too_long" : null;
+  }
+
+  async function begin(activity: Extract<Activity, { kind: "event" }>) {
+    const { to, event, locale } = activity;
+    const done = { status: 200 } as const;
+    const refusal =
+      problem(event) ??
+      ((await allowText(event.type === "message" ? event.text : JSON.stringify(event))) ? null : "blocked");
+    if (refusal) {
+      await tell(to, refusal, locale);
+      return done;
+    }
+    if (accounts.employee(to.actor, answerTime)) return open(activity);
+    // Save the question before asking Teams to sign the employee in.
+    const id = await waiting.hold(activity);
+    if (!id) return done;
+    try {
+      const link = "https://myapps.microsoft.com/?tenantId=" + encodeURIComponent(tenant);
+      await settings.send(to, signInCard(id, "api://botid-" + appId, link, locale));
+    } catch (error) {
+      report("delivery_failed", error);
+      await waiting.release(id);
+      return { status: 503 } as const;
+    }
+    report("sign_in_requested");
+    return done;
+  }
+
+  async function exchange({ to, id, token }: Extract<Activity, { kind: "exchange" }>) {
+    const claim = await waiting.claim(id, to);
+    // Status 412 tells Teams that the silent sign-in did not work.
+    if (claim !== "claimed") return { status: claim === "duplicate" ? 200 : 412 } as const;
+    try {
+      await accounts.signIn(to.actor, token);
+      const activity = await waiting.finish(id, to);
+      report("signed_in");
+      return { status: 200, ...(activity ? { resume: open(activity) } : {}) } as const;
+    } catch (error) {
+      const refused = error instanceof SignInRefused || error instanceof Forbidden;
+      report(refused ? "sign_in_refused" : "sign_in_failed", error);
+      const locale = await waiting.fail(to, id);
+      if (locale) await tell(to, "sign_in_failed", locale);
+      return { status: 412 } as const;
+    }
+  }
+
+  async function receive(request: Request) {
+    let activity: Activity | null;
+    try {
+      const caller = await verifyCaller(request.headers.get("authorization"), appId, keys);
+      if (Number(request.headers.get("content-length")) > maxBody) throw new Forbidden("Oversized activity");
+      const raw = await request.text();
+      if (raw.length > maxBody) throw new Forbidden("Oversized activity");
+      let body: unknown;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        throw new Forbidden("Invalid activity");
+      }
+      activity = readActivity(body, caller, tenant);
+    } catch (error) {
+      report("rejected", error);
+      if (error instanceof Forbidden) return null;
+      throw error;
+    }
+    if (!activity) {
+      report("ignored");
+      return { status: 200 } as const;
+    }
+    const { to } = activity;
+    if (!(await enabled(to.actor))) {
+      accounts.forget(to.actor);
+      report("not_enabled");
+      if (activity.kind === "event") await tell(to, "not_enabled", activity.locale);
+      return { status: 200 } as const;
+    }
+    if (activity.kind === "event") return begin(activity);
+    if (activity.kind === "exchange") return exchange(activity);
+    report("sign_in_refused");
+    const locale = await waiting.fail(to);
+    if (locale) await tell(to, "sign_in_failed", locale);
+    return { status: 200 } as const;
+  }
+
+  const application: Pick<Deployment<Session>, "receive" | "deliverOnce" | "undelivered"> = {
+    receive,
+    async deliverOnce({ to }, { card }) {
+      try {
+        const messageId = await deliver(to, "reply", { attachments: [card] });
+        report(messageId ? "delivered" : "unconfirmed");
+        return messageId ? { activity: to.id, messageId } : null;
+      } catch (error) {
+        report("delivery_failed", error);
+        return null;
+      }
+    },
+    undelivered: ({ to, locale }, status) =>
+      tell(to, status === "ignored" ? "no_assignment" : "interrupted", locale),
+  };
+
+  return {
+    host: {
+      tenant,
+      brain: {
+        models,
+        allowText: async (_, text) => allowText(text),
+        // The worker keeps the index current. Only the application reads and answers.
+        authorize: async (scope, action, request) =>
+          role === "worker"
+            ? !request &&
+              scope.tenant === tenant &&
+              drives.includes(scope.drive) &&
+              ["connect", "sync", "index"].includes(action)
+            : questions(scope, action, request),
+        orchestration: async (scope, request) =>
+          role === "application" && scope.tenant === tenant && (await enabled(request.actor))
+            ? {
+                revision: "teams-questions-1",
+                tools: ["search"],
+                maxSteps: 4,
+                parallelism: 2,
+                maxModelCalls: 16,
+                maxReplans: 1,
+                allowIntake: true,
+                objectiveVerification: "research",
+                humanInput: { responder: request.actor },
+              }
+            : null,
+      },
+      sharePoint: {
+        async grant(access) {
+          if (access.tenant !== tenant || !drives.includes(access.drive)) return null;
+          if (access.actor === null)
+            return role === "worker" ? { ...access, token: await accounts.service() } : null;
+          if (role !== "application" || !(await enabled(access.actor))) return null;
+          const token = accounts.employee(access.actor);
+          return token ? { ...access, token } : null;
+        },
+      },
+      teams: {
+        async verify(session) {
+          if (!sessions.has(session)) return null;
+          const { to, locale, timeZone } = session;
+          const identity: TeamsIdentity = {
+            tenant,
+            actor: to.actor,
+            conversation: to.conversation,
+            activity: to.id,
+            kind: "personal",
+            locale,
+            ...(timeZone ? { timeZone } : {}),
+          };
+          return {
+            ...identity,
+            current: async () => !!accounts.employee(to.actor) && (await enabled(to.actor)),
+          };
+        },
+        opening: async () => ({
+          purpose: "Answer an employee question from approved company sources",
+          expiresAt: retentionDays === null ? null : new Date(Date.now() + retentionDays * 86_400_000),
+        }),
+        memory: {
+          authorize: async (chat, action) =>
+            action !== "remove" && chat.tenant === tenant && (await enabled(chat.actor)),
+          allowText: async (_, text) => allowText(text),
+        },
+      },
+    },
+    ...(role === "application" ? application : {}),
+    ...(settings.close ? { close: settings.close } : {}),
+  };
+}
