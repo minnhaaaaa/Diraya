@@ -11,6 +11,35 @@ import {
   X,
 } from "@phosphor-icons/react";
 
+import { Project } from "./project";
+
+const galleryChapters = [
+  [
+    "Overview",
+    "One Company Brain.",
+    "Multiplayer AI.",
+    "Skip the folder hunt. Ask in Teams and let AI agents find the page your team needs.",
+  ],
+  [
+    "Company Brain",
+    "Find the",
+    "source.",
+    "Unsure where to start? Ask in Teams. The Company Brain finds the policy in PDFs you can access and cites the page and version.",
+  ],
+  [
+    "Multiplayer",
+    "Bring in",
+    "a colleague.",
+    "Invite a teammate to the same assignment. AI agents share the research and review the reply together. Private messages stay private.",
+  ],
+  [
+    "Verification",
+    "Check the",
+    "result.",
+    "After you approve a reply, Diraya checks the saved Outlook draft against your wording. You decide when to send it.",
+  ],
+];
+
 const chapters = [
   [
     "Overview",
@@ -65,6 +94,15 @@ const links = [
   ["Overview", "#overview"],
   ["How it works", "#story"],
   ["FAQ", "#faq"],
+];
+
+const galleryLinks = [
+  ...links.slice(0, 2),
+  ["Time savings", "#savings"],
+  ["Test results", "#results"],
+  ["Urgent calls", "#calls"],
+  ["Videos", "#videos"],
+  links[2],
 ];
 
 import { Evidence } from "./evidence";
@@ -222,18 +260,13 @@ export default function Experience({
       }
     }
     document.addEventListener("visibilitychange", visibility);
-    const from = folio ? 0 : window.scrollY / stage.current!.offsetHeight;
     function play(now: number) {
-      const time = Math.max(0, (now - start - (folio ? 2200 : 3900)) / 1000);
+      // Both drafts use the same timeline for the four score crossfades.
+      const time = Math.max(0, (now - start - 2200) / 1000);
       const first = Math.min(1, Math.max(0, (time - 1.8) / 4.2));
       const position = Math.min(
         4,
-        from +
-          (folio
-            ? first * first * (3 - 2 * first) + Math.max(0, time - 6) / 7.5
-            : Math.min(0.75, time / 7.5) +
-              Math.min(0.25, Math.max(0, time - 7) / 7.5) +
-              Math.max(0, time - 12) / 7.5),
+        first * first * (3 - 2 * first) + Math.max(0, time - 6) / 7.5,
       );
 
       window.scrollTo({
@@ -248,9 +281,11 @@ export default function Experience({
       cancelAnimationFrame(tourFrame.current);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [phase, folio]);
+  }, [phase]);
 
-  const [label, first, second, description] = chapters[scene];
+  const [label, first, second, description] = (
+    folio ? chapters : galleryChapters
+  )[scene];
   const close = () => {
     setMenu(false);
     setPhase("manual");
@@ -287,13 +322,15 @@ export default function Experience({
           Diraya
         </a>
         <nav className={menu ? "open" : ""}>
-          {links.map(([text, url], i) => (
+          {(folio ? links : galleryLinks).map(([text, url], i) => (
             <a
               key={url}
               onClick={close}
               href={url}
               aria-current={
-                (past ? 2 : scene ? 1 : 0) === i ? "location" : undefined
+                (past ? (folio ? 2 : -1) : scene ? 1 : 0) === i
+                  ? "location"
+                  : undefined
               }
             >
               {text}
@@ -400,6 +437,7 @@ export default function Experience({
           <div id="story" />
           <div className="stage" ref={stage} data-scene={scene}>
             <Journey folio={folio} />
+            {!folio && <canvas className="sand" aria-hidden="true" />}
             {!folio && (
               <Evidence
                 question={questions[1][0]}
@@ -422,6 +460,11 @@ export default function Experience({
                 <div className="reveal">
                   {scene > 0 && (
                     <div className="kicker">
+                      {!folio && (
+                        <span aria-hidden="true" className="chapter-number">
+                          0{scene + 1}
+                        </span>
+                      )}
                       Product preview &nbsp; / &nbsp; {label}
                     </div>
                   )}
@@ -430,20 +473,14 @@ export default function Experience({
                     <br />
                     <span>{second}</span>
                   </h1>
-                  <p>
-                    {!folio && scene === 1
-                      ? "Ask a question in Teams. Diraya checks the documents you can open and points to the passage behind the answer."
-                      : !folio && scene === 3
-                        ? "After you approve a reply, Diraya checks the saved Outlook draft against your wording. You decide when to send it."
-                        : description}
-                  </p>
+                  <p>{description}</p>
                 </div>
               </div>
             </div>
             {scene === 3 && phase === "manual" && (
               <div className="director">
-                <a className="pill primary" href="#faq">
-                  Explore FAQ <ArrowDown />
+                <a className="pill primary" href={folio ? "#faq" : "#savings"}>
+                  {folio ? "Explore FAQ" : "See time savings"} <ArrowDown />
                 </a>
               </div>
             )}
@@ -457,7 +494,12 @@ export default function Experience({
                   else jump(scene + 1);
                 }}
               >
-                <ArrowDown /> {scene === 3 ? "FAQ" : "Scroll to explore"}
+                <ArrowDown />{" "}
+                {scene === 3
+                  ? folio
+                    ? "FAQ"
+                    : "Time savings"
+                  : "Scroll to explore"}
               </button>
               <div className="flex items-center gap-3">
                 <span className="counter flex items-center gap-3 mr-3">
@@ -491,6 +533,7 @@ export default function Experience({
             </div>
           </div>
         </section>
+        {!folio && <Project />}
         <section id="faq" className="grid md:grid-cols-[2fr_3fr] gap-12">
           <h2>
             FAQ<span>.</span>
@@ -514,6 +557,17 @@ export default function Experience({
       </main>
       <footer className="flex items-center justify-between">
         <span>Diraya &nbsp; / &nbsp; دراية</span>
+        {!folio && (
+          <small className="credit">
+            <a href="https://commons.wikimedia.org/wiki/File:Dubai_Skyline_reflection.jpg">
+              Dubai Skyline reflection
+            </a>{" "}
+            by Tvisha2 · cropped for display ·{" "}
+            <a href="https://creativecommons.org/licenses/by-sa/4.0/">
+              CC BY-SA 4.0
+            </a>
+          </small>
+        )}
         <a href="#overview" className="flex items-center gap-3 min-h-11">
           Back to top <ArrowUp />
         </a>

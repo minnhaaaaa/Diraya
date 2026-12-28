@@ -8,27 +8,32 @@ const letters = [
   a,
   "M294 270H451L500 350L549 270H706L569 435V520H431V435Z",
   "M600 520 724 270H876L1000 520H857L844 483H753L740 520ZM773 425H824L799 350Z",
-].join(" ");
+];
 
 export function TitleFrame() {
   return (
     <div className="cinema">
-      <div className="ridge" />
+      <div className="panorama">
+        <img
+          className="skyline"
+          src="/dubai-reflection.jpg"
+          width={6000}
+          height={4000}
+          alt=""
+          fetchPriority="high"
+        />
+      </div>
       <svg
         className="title-frame"
         viewBox="0 0 1000 520"
         preserveAspectRatio="none"
       >
-        <defs>
-          <linearGradient id="twilight" x1="0" y1="0" x2=".85" y2="1">
-            <stop stopColor="#0064f3" />
-            <stop offset=".5" stopColor="#1688ff" />
-            <stop offset="1" stopColor="#60b7ff" />
-          </linearGradient>
-        </defs>
         <g fillRule="evenodd">
-          <path fill="#101012" d={"M-1200 -1200H2200V1800H-1200Z " + letters} />
-          <path className="ink" fill="url(#twilight)" d={letters} />
+          <path
+            fill="var(--ground)"
+            d={"M-1200 -1200H2200V1800H-1200Z " + letters.join(" ")}
+          />
+          <path className="ink" fill="var(--blue)" d={letters.join(" ")} />
         </g>
       </svg>
     </div>

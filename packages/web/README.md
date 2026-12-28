@@ -137,3 +137,122 @@ tests](landing.spec.ts) passed on retest (50.9 seconds, four workers on port
 3213). Checked the gallery framing at widths of 390, 768 and 1280 CSS pixels.
 Release checks 01, 04, 05 and 09 cover preview interactions only. No live
 provider or tenant checks were run.
+
+## Dubai skyline reveal · 28 December 2026
+
+The previous generated skyline is a 3840 × 2160 WebP upscaled
+from 1672 × 941. The browser preserves its proportions and crops around the
+tower. Checked the masked and open frames at 390 × 800, 1280 × 800 and
+3840 × 2160 in Chromium. Frozen install, type check and production build
+passed. All nine [browser tests](landing.spec.ts) passed in 44.9 seconds,
+including decoded dimensions and the final camera scale. These are preview
+checks only for 01, 04, 05 and 09. No live services were exercised.
+
+Retested the purple waterfront replacement with animated grain at the same
+three sizes. Type checking and the production build passed. All nine
+Chromium tests passed in 45.7 seconds.
+
+## Blue waterfront motion · 28 December 2026
+
+The previous waterfront renderer animates the sky and water in
+WebGL 2. Reduced motion and browsers without WebGL 2 use the still image.
+Checked the production view at 390 × 844 and 1280 × 720. Compared two
+desktop frames during the full reveal with grain disabled for measurement.
+Clouds and reflections changed while the sampled tower and building regions
+were pixel-identical. Type checking, production build and all nine
+[Chromium tests](landing.spec.ts) passed in the final run (51.3 seconds for
+the browser suite). Preview scope only for checks 01, 04, 05 and 09.
+
+## Still waterfront and five-colour palette · 28 December 2026
+
+The main page uses [Dubai Skyline reflection](https://commons.wikimedia.org/wiki/File:Dubai_Skyline_reflection.jpg)
+by Tvisha2, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+The local JPEG is the 6000 × 4000 original. The cropped photograph
+is also offered under CC BY-SA 4.0. This replaces the generated skyline and
+removes the waterfront renderer. The two drafts now share the automatic
+playback timeline as well as the audio files and mixer.
+
+Checked the phone and desktop crops at 390 × 800 and 2364 × 1479. Two
+3840 × 2160 captures at adjacent scroll positions differed only at the
+progress bar. Frozen install, type check and build passed. All nine
+[Chromium tests](landing.spec.ts) passed in 45.1 seconds including matching
+audio sources. Preview checks 01, 04, 05 and 09 only. No live tests.
+
+## Palette comparison · 28 December 2026
+
+This earlier version defaulted to ink and gold. Use the header swatches or the query
+`?palette=ocean` to compare the frosted blue version at the same scroll
+position. The skyline now uses the original monochrome photograph without
+the colour tint. Checked both palettes at 390 and 1280 CSS pixels.
+Type checking and production build passed. All ten Chromium tests passed
+in 44.5 seconds. After adjusting the curtain contrast, rebuilt and reran both
+title and palette checks successfully. Preview scope only for 01, 04, 05
+and 09, with no live services.
+
+## Blue palette · 28 December 2026
+
+The [Color Hunt palette](https://colorhunt.co/palette/f0efe083d7ea4688bd304b8e)
+replaces gold as the default. The two blue swatches select `?palette=blue`
+or `?palette=ocean`. Checked both at 390 and 1280 CSS pixels. Type checking,
+production build and all ten Chromium tests passed (45.6 seconds for the
+suite). Preview checks 01, 04, 05 and 09 only. No live services tested.
+
+## Pastels on black · 28 December 2026
+
+Draft 1 now ignores the old palette query and uses one black background
+with blush, peach, mint, lilac and cream. The opening split uses #001F3F.
+Checked the title, reveal, gallery and source at 390 and 1280 CSS pixels.
+Type checking and production build passed. Nine of ten Chromium checks
+passed initially. The title test matched both SVG groups after the letters
+received separate colours. Scoped the selector to the outer group and
+reran both title tests successfully. Preview scope only for checks 01,
+04, 05 and 09. No live services tested.
+
+## Dune title · 28 December 2026
+
+Draft 1 uses [the five-colour palette](https://coolors.co/000000-7ea16b-f7f7ff-355691-db5461)
+and a [seeded grain texture](app/sand.ts) drawn at viewport size. The first
+visual check showed the title covering the texture. Isolated the scene
+layers and rechecked the title and skyline at 390 and 1280 CSS pixels.
+Frozen install, type check and build passed. Nine Chromium tests passed
+initially. The black fill assertion selected both the title and its mask.
+Scoped it to the mask and reran both title tests successfully, including
+grain density and layer order. Preview scope for 01, 04, 05 and 09 only.
+No live services tested.
+
+## Three-colour dune title · 28 December 2026
+
+Draft 1 uses black, #355691 and #F7F7FF. Sand opacity decreased from
+82% to 66% on the title, 24% to 19% on the skyline and 54% to 43% in
+the chapters. Checked the rendered preview at 1280 and 390 CSS pixels.
+Type checking, production build and all ten Chromium tests passed
+(44.2 seconds for the suite). Preview checks 01, 04, 05 and 09 only.
+
+## Project story and measurement · 28 December 2026
+
+Draft 1 preview coverage for checks 01, 04, 05 and 09. The calculator uses
+illustrative inputs of 12 manual minutes, 4 assisted minutes including review
+and 120 monthly searches. The resulting 16 hours are hypothetical. No matched
+employee baseline, error reduction or production cost has been measured.
+
+The [four-question run](../../TEAM.md#original-four-question-retest)
+measured generation separately from verification. Two verifications retried.
+The [Arabic retest](../../TEAM.md#arabic-verification-retest) used a different
+sample. The [two reviewers](../../TEAM.md#autonomous-specialist-coordination)
+used simulated model calls. [Phone alerts](../../TEAM.md#urgent-email-call-checkpoint)
+remain planned. The two video slots have no footage.
+
+Node 24.15, pnpm 10.31, Poppler 26.01. Frozen installs and type checks passed
+in both packages. Company Brain passed 286/286 offline tests with no skips.
+No new provider or tenant calls. The web production build passed. Reviewed
+the gallery and new sections in Chromium at 390 and 1280 pixels. The first
+browser run passed 10/11. A global summary selector opened the new evidence
+panel. Scoped the selector and open-state assertions to the FAQ.
+Full rerun passed all 11 Chromium tests in 44.1 seconds, including positive, zero, negative and missing calculator inputs at 320 and 1280 pixels.
+
+## Static savings estimate · 28 December 2026
+
+Preview only for check 01. Replaced the calculator with a hypothetical
+16 hours per team per month using the same assumptions. Type check, build
+and focused Chromium test passed at 320 and 1280 pixels. Verified the
+estimate, assumptions and absence of controls. No employee timing study.

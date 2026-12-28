@@ -58,9 +58,13 @@ test("touch layout, manual chapters, keyboard, enterprise and FAQ", async ({
   await expect(page.locator("h1")).toContainText("source.");
   await page.getByLabel("Menu").click();
   await page.getByRole("link", { name: "Enterprise", exact: true }).click();
-  await expect(page.locator("details[open]")).toContainText("subscription");
-  await page.locator("summary").first().click();
-  await expect(page.locator("details[open]")).toContainText("in development");
+  await expect(page.locator("#faq details[open]")).toContainText(
+    "subscription",
+  );
+  await page.locator("#faq summary").first().click();
+  await expect(page.locator("#faq details[open]")).toContainText(
+    "in development",
+  );
 });
 test("scroll reverses the camera and mixes the corresponding score", async ({
   page,
@@ -97,11 +101,14 @@ test("scroll reverses the camera and mixes the corresponding score", async ({
       })
       .toBe(true);
   }
-  const row = page.locator(".ridge");
-  const cameraPosition = () =>
-    row.evaluate((el) => getComputedStyle(el).transform);
-  const before = await cameraPosition();
-  await expect.poll(cameraPosition).not.toEqual(before);
+  await expect(page.locator(".ink")).toHaveCSS("opacity", "1");
+  const tracks = () =>
+    page
+      .locator("audio")
+      .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("src")));
+  const mainScore = await tracks();
+  await page.goto("/draft-2");
+  expect(await tracks()).toEqual(mainScore);
 });
 
 test("the first wheel gesture takes over from autoplay", async ({ page }) => {
@@ -239,6 +246,10 @@ test("gallery source and verification examples work at phone and desktop widths"
 test("title opens through the I and rewinds on scroll", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".opening")).toBeVisible();
+  await expect(page.locator(".signature span")).toHaveCSS(
+    "color",
+    "rgb(255, 255, 255)",
+  );
   await page.keyboard.press("Escape");
   const seek = async (p: number) =>
     page.evaluate(
@@ -251,15 +262,18 @@ test("title opens through the I and rewinds on scroll", async ({ page }) => {
   await seek(0.3);
   await expect(ink).toHaveCSS("opacity", "0");
   await expect(page.locator(".copy")).toHaveCSS("opacity", "0");
+  await seek(0.75);
+  const skyline = page.locator(".skyline");
+  await expect(skyline).toHaveJSProperty("naturalWidth", 6000);
+  await expect(skyline).toHaveJSProperty("naturalHeight", 4000);
+  await expect(skyline).toHaveCSS("object-fit", "cover");
+  await expect(page.locator(".panorama")).toHaveCSS("transform", "none");
+  await expect(page.locator(".cinema canvas")).toHaveCount(0);
   await seek(1);
   await expect(page.locator(".copy")).toHaveCSS("opacity", "1");
   await expect(page.locator(".print")).toHaveCount(4);
   await expect(page.locator(".print").first()).toHaveCSS("opacity", "1");
-  await expect(page.locator(".ridge")).toHaveCSS(
-    "background-image",
-    /hajar.webp/,
-  );
-  await expect(page.locator(".title-frame g")).toHaveAttribute(
+  await expect(page.locator(".title-frame > g")).toHaveAttribute(
     "transform",
     /scale\(8\)/,
   );
@@ -272,4 +286,69 @@ test("title opens through the I and rewinds on scroll", async ({ page }) => {
     "aria-pressed",
     "true",
   );
+});
+
+test("blue title on black has a textured sand layer even with a previous palette link", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto("/?palette=ocean");
+  await expect(page.locator(".gallery")).toHaveCSS(
+    "background-color",
+    "rgb(0, 0, 0)",
+  );
+  await expect(
+    page.getByRole("group", { name: "Preview palette" }),
+  ).toHaveCount(0);
+  await expect(page.locator(".ink")).toHaveCSS("fill", "rgb(53, 86, 145)");
+  const sand = page.locator(".sand");
+  await expect(sand).toBeVisible();
+  await expect(page.locator(".gallery .world")).toHaveCSS(
+    "isolation",
+    "isolate",
+  );
+  await expect(sand).toHaveCSS("opacity", "0.66");
+  const contrast = await sand.evaluate((node: HTMLCanvasElement) => {
+    const pixels = node
+      .getContext("2d")!
+      .getImageData(0, 0, node.width, node.height).data;
+    let dark = 0,
+      light = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] > 40) {
+        if (pixels[i]) light++;
+        else dark++;
+      }
+    }
+    return Math.min(light, dark) / (pixels.length / 4);
+  });
+  expect(contrast).toBeGreaterThan(0.04);
+  await expect(page.locator(".title-frame > g > path:not(.ink)")).toHaveCSS(
+    "fill",
+    "rgb(0, 0, 0)",
+  );
+});
+
+test("estimated savings, evidence and future guides", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/");
+    await expect(page.locator("h1")).toContainText("One Company Brain.");
+    await page.getByLabel("Menu").click();
+    await page.locator("nav").getByText("Time savings").click();
+    const savings = page.locator("#savings");
+    await expect(savings.locator("h2")).toBeInViewport();
+    await expect(savings.locator("h2")).toHaveText("16 hours.");
+    await expect(savings).toContainText("Estimated monthly time savings");
+    await expect(savings).toContainText("Assumes 120 policy searches");
+    await expect(savings.locator("input, output, button")).toHaveCount(0);
+    await expect(page.locator("#results")).toContainText("2.03 s");
+    await page.locator("#results summary").first().click();
+    await expect(page.getByText(/focused Arabic retest/)).toBeVisible();
+    await expect(page.locator("#calls")).toContainText("Opt-in");
+    await expect(page.locator("#videos figure")).toHaveCount(2);
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width);
+  }
 });

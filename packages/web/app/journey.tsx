@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, useImperativeHandle } from "react";
 
+import { drawSand } from "./sand";
 import { TitleFrame } from "./title-frame";
 import { createFlight } from "./flight";
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
@@ -92,9 +93,9 @@ export function animate(
   const cover = stage.querySelector<HTMLElement>(".cover");
   const architecture = stage.querySelector<HTMLElement>(".architecture");
   const cinema = stage.querySelector<HTMLElement>(".cinema");
-  const ridge = stage.querySelector<HTMLElement>(".ridge");
   const aperture = stage.querySelector<SVGGElement>(".title-frame g");
   const ink = stage.querySelector<SVGPathElement>(".ink");
+  const sand = stage.querySelector<HTMLCanvasElement>(".sand");
   const examples = stage.querySelectorAll<HTMLElement>(".evidence");
   const verbs = stage.querySelectorAll<SVGSVGElement>(".verbs svg");
 
@@ -120,6 +121,7 @@ export function animate(
     width = stage.offsetWidth;
     height = stage.offsetHeight;
 
+    if (sand) drawSand(sand, width, height);
     flight?.resize(width, height);
     scroll();
   }
@@ -150,17 +152,20 @@ export function animate(
     pitch = still ? 0 : pitch + (mouseY - pitch) * follow;
     const mobile = width < 768;
     const unfold = smooth(p);
-    if (cinema && ridge && aperture && ink) {
-      const zoom = smooth((p - 0.26) / 0.49);
+    if (cinema && aperture && ink) {
+      const zoom = smooth((p - 0.26) / 0.28);
       const scale = 1 + 7 * zoom ** 2;
       aperture.setAttribute(
         "transform",
         `translate(${478 + 22 * zoom} ${125 + 135 * zoom}) scale(${scale}) translate(-478 -125)`,
       );
+      // Ease off the pigment on the photograph to retain architectural detail.
+      if (sand)
+        sand.style.opacity = String(
+          0.66 - 0.47 * smooth(p / 0.3) + 0.24 * smooth((p - 0.8) / 0.2),
+        );
       ink.style.opacity = String(1 - smooth(p / 0.27));
       cinema.style.opacity = String(1 - smooth((p - 0.79) / 0.21));
-      ridge.style.transform = `translate(${tilt * 3}%,${pitch * 2}%) scale(${1.06 + 0.016 * Math.sin(time * 0.46) + 0.24 * unfold})`;
-      ridge.style.opacity = String(1 - 0.5 * smooth((p - 0.79) / 0.21));
       stage.classList.toggle("title-visible", p < 0.76);
       examples.forEach((el, i) => {
         const delta = p - (i ? 4 : 2);

@@ -1,4 +1,5 @@
 import "../gallery.css";
+import "../project.css";
 import Experience from "../experience";
 
 export default function DraftOne() {
