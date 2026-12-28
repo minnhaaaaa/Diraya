@@ -418,3 +418,4 @@ Re-recorded and inspected all three staged clips. Type check and build
 passed. Visually checked the 30-day and 21-day comparison at 320 and
 1280 CSS pixels. Verified the five focused Chromium checks for keyboard
 navigation, transition separation, multiplayer revisions, estimate and demo.
+End-to-end autoplay also passed, for six of six focused Chromium tests.
