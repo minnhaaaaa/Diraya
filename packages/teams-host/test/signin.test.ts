@@ -626,6 +626,90 @@ test("integration with Teams group SSO, preview, second employee, updates, share
   assert.equal((await w.db.query("SELECT 1 FROM assignments")).rows.length, 1);
 });
 
+test("a Teams handoff keeps one assignment without lending the new lead the owner's SharePoint access", async () => {
+  const w = await world({
+    revision: "pilot",
+    groups,
+    people: [{ id: sara, label: "Sara" }, { id: omar, label: "Omar" }],
+  });
+  const chat = (actor: string, id: string) => ({
+    ...w.envelope(actor, id),
+    conversation: { id: room, conversationType: "groupChat", tenantId: tenant },
+  });
+  const message = (actor: string, id: string, text: string) =>
+    w.post({ ...chat(actor, id), type: "message", text: "<at>Diraya</at> " + text,
+      entities: [{ type: "mention", text: "<at>Diraya</at>", mentioned: { id: "28:" + appId } }] });
+
+  await signed(w);
+  assert.match(w.text(), /14 March/);
+  const privateEvidence = /14 March|Supplier agreement\.pdf|unit\.sharepoint\.com/i;
+  await w.ask(sara, "share", "/share ops");
+  assert.doesNotMatch(w.text(), privateEvidence);
+  await w.post({ ...w.envelope(sara, "confirm"), type: "message", value: button(w, "confirm") });
+  const firstShared = w.sent.length;
+  await message(omar, "board", "/work");
+  const token = w.card().id;
+  assert.equal(await w.post({
+    ...chat(omar, "exchange"), type: "invoke", name: "signin/tokenExchange",
+    value: { id: token, connectionName: "", token: await sign(employeeClaims(omar)) },
+  }), 200);
+  await w.settle(firstShared + 2);
+  assert.match(w.text(), /Lead · Sara/);
+  const before = button(w, "refresh") as { id?: string };
+  assert.ok(before.id);
+
+  const queries = w.modelInput.length;
+  await message(sara, "handoff", "/handoff " + omar);
+  assert.match(w.text(), /Lead · Omar/);
+  assert.match(w.text(), /Handed off/);
+  assert.equal((button(w, "refresh") as { id?: string }).id, before.id);
+  const deliveries = w.sent.length;
+  assert.equal(await message(sara, "handoff", "/handoff " + omar), 200);
+  assert.equal(w.sent.length, deliveries);
+  // Simulate a committed change with a board update still pending on a retry.
+  await w.db.query("UPDATE teams_boards SET version=version-1 WHERE tenant=$1 AND assignment=$2", [tenant, before.id]);
+  assert.equal(await message(sara, "handoff", "/handoff " + omar), 200);
+  assert.equal(w.sent.length, deliveries + 1);
+  assert.match(w.text(), /Lead · Omar/);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_group_events WHERE action='handoff'")).rows.length, 1);
+  await message(omar, "question", question);
+  assert.equal(w.sent.at(-1)?.activity, "question");
+  assert.match(w.text(), /enough evidence/i);
+  assert.doesNotMatch(JSON.stringify(w.sent.slice(firstShared)), privateEvidence);
+  assert.equal(w.modelInput.length, queries);
+
+  // The same shared question can be answered only while both readers have access.
+  w.state.readers.add(omar);
+  await message(omar, "allowed", question);
+  assert.match(w.text(), /14 March/);
+  const generated = w.modelInput.length;
+  assert.ok(generated > queries);
+  w.state.readers.delete(omar);
+  await message(sara, "revoked", question);
+  assert.equal(w.sent.at(-1)?.activity, "revoked");
+  assert.match(w.text(), /enough evidence/i);
+  assert.doesNotMatch(w.text(), privateEvidence);
+  assert.equal(w.modelInput.length, generated);
+  const { rows } = await w.db.query(
+    "SELECT a.id, a.owner_id, g.lead FROM assignments a JOIN assignment_groups g " +
+    "ON a.tenant=g.tenant AND a.id=g.assignment WHERE a.tenant=$1", [tenant],
+  );
+  assert.deepEqual(rows, [{ id: before.id, owner_id: sara, lead: omar }]);
+
+  // A later share retires the old audience. Its delayed retry must never
+  // switch to a different assignment that now occupies the original chat.
+  await w.db.query("UPDATE assignment_groups SET destination='other' WHERE assignment=$1", [before.id]);
+  await w.db.query("UPDATE assignment_group_events SET summary_action=NULL WHERE assignment=$1", [before.id]);
+  await w.ask(sara, "new-goal", "Check the expected delivery date.");
+  await w.ask(sara, "new-share", "/share ops");
+  await w.post({ ...w.envelope(sara, "new-confirm"), type: "message", value: button(w, "confirm") });
+  const count = w.sent.length;
+  assert.equal(await message(sara, "handoff", "/handoff " + omar), 200);
+  assert.equal(w.sent.length, count);
+  const latest = await w.db.query("SELECT lead FROM assignment_groups WHERE destination=$1", [room]);
+  assert.deepEqual(latest.rows, [{ lead: sara }]);
+});
+
 test("integration with independently selected Outlook and Teams resources and live delegated readback", async () => {
   const w = await world({ revision: "pilot", outlook: true, chats: [{ id: room, label: "Ops" }] });
   await select(w, "outlook", ["me"]);

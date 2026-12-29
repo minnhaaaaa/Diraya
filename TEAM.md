@@ -18,6 +18,15 @@
 
 **Boundary decisions.** The teammate owns Teams installation and sign-in. Minha owns the employee conversation and all knowledge retrieval, including Teams history and Outlook reading. Minha decides when an authorised action is needed and evaluates the result. The teammate owns the live Outlook write and read-back integration using the server adapter. Keep reading, drafting and sending independently authorised.
 
+## Self-service onboarding
+
+**Release gate · 01, 05, 06, 09, 10, 12 · Open.** The existing scripts are for infrastructure and tests. The normal customer path starts on the website. A new customer must be able to finish without either founder provisioning that company by hand.
+
+- [ ] **Microsoft 365 lead** — Connect the landing page to Microsoft work sign-in. Verify admin authority and tenant consent, allow provider and source configuration, and show the selected employee audience and Teams install status. Reject an ordinary employee, guest or unverified tenant claim. A failed step must leave access disabled and a safe retry available.
+- [ ] **Minha** — Automatically provision separate organisation storage and restricted credentials. Bind the directory, bring the application and worker online without a new release, and verify source setup, per-reader permissions and a first cited answer. Repeated or concurrent registrations must resolve to one organisation. No setup keys or message text in logs.
+- [ ] **Together** — Ask an independent administrator to onboard a previously unknown test directory from the public site. Record time to consent, installation and first useful answer. Repeat with a second directory while the first keeps working. Check a new employee, a disabled employee, failed consent, revocation, restart, isolation and offboarding. Count any operator intervention as an incomplete self-service run.
+- [ ] **Together** — Record the [matched Copilot and Diraya assignment](CHAMPIONSHIP_DEMO.md) using the same authorised test users. Verify the leader, access and source in the destination. Keep missing licences and deployment blockers separate from product failures.
+
 ## First working session
 
 - [ ] **Together** choose the hosted environment and confirm the proposed runtime, storage and worker in the [technology register](tech_stack.md#decision-register). Identify who can approve the test tenant, provider budget and source access. Record missing access as a blocker.
@@ -428,6 +437,15 @@ Before the walkthrough, Minha and her teammate review the authorised library IDs
 - This deployment created no role assignments, secrets or running workloads. It left the database and firewall unchanged. Actual costs and live app and worker behaviour remain unverified.
 
 **Next joint check** — In the test tenant, install the app for two employees with different SharePoint access. Confirm silent sign-in on desktop, web and mobile, then run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12). Live acceptance remains open.
+
+### Handoff rehearsal
+
+**29 December 2026 · Partial evidence for 04, 05, 06, 08, 09, 10 and 12.** The [comparison plan](CHAMPIONSHIP_DEMO.md) has zero live head-to-head runs. The [handoff test](packages/teams-host/test/signin.test.ts) uses controlled Entra, Graph, Teams and model responses with two participants and one indexed document.
+
+- Initially, repeating a confirmed handoff produced a misleading failure message after the first lead lost authority. The host now resolves a repeated event against its original chat and assignment. It acknowledges completed deliveries without another post. Pending board refreshes still require current access. The focused retest covered a stale board and a later assignment in the original chat.
+- A private answer stayed out of the shared board. The new lead could not retrieve it until both participants had access. Removal blocked a new shared answer even when requested by the original reader. The private owner remained unchanged.
+- Company Brain passed 374/374 offline tests. The Teams host passed 67/67 before the added case and 68/68 after the change. Both package type checks passed. The first isolated focused run exited without a diagnostic. The next run exposed the duplicate failure above. Rebuilding from an owner-only extraction initially prevented the unprivileged container from reading package files. Restoring the original tracked file modes in the build context fixed this. Both rebuilt images passed the [local smoke checks](deploy/azure/smoke.sh), including two directories and bilingual PDF extraction. No live Teams delivery or model call was tested.
+- **Azure database only** — The pilot had 17 empty Company Brain tables and no Teams tables. After a schema-only backup, the four [Teams tables](packages/teams-host/schema.sql) and their [runtime grants](deploy/azure/runtime-grants.sql) passed a rollback rehearsal. The committed migration was checked separately through the restricted runtime login. All 21 tables, TLS, pgvector and the required grants were verified. No customer directory was bound. Hosted application, worker, consent and live usage checks remain open.
 
 ### Production orchestration in Teams
 

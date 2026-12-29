@@ -42,7 +42,9 @@ Verify isolation, revocation, backup restoration, rollback, monitoring, spending
 
 ### 1. Deploy the hosted service and establish identity and persistent work
 
-The [shared hosting foundation](deploy/azure/tenants.md) supports operator registration and separate organisation databases. Before opening self-service enrolment, complete the [two-directory live checks](TEAM.md#multi-tenant-hosting), verify offboarding and measure resource use under concurrent work. The single-directory pilot can proceed independently.
+**Release requirement · Self-service onboarding.** A company IT administrator starts on the public Diraya website and signs in with their work account. Verify the directory and administrator authority before creating anything. Obtain the company's Microsoft consent, connect its approved AI provider, let IT choose sources and employees, and guide the authorised Teams rollout. The company must be able to retry or return without creating a duplicate organisation. No founder should have to edit a tenant list, collect keys, create a database or redeploy the service for each customer.
+
+**Current gap.** The [shared hosting foundation](deploy/azure/tenants.md) currently starts only with operator-registered directories. It supports integration testing. Public onboarding requires automatic isolated storage and credentials, application and worker discovery without redeployment, and visible setup progress. Verify [independent enrolment](TEAM.md#self-service-onboarding) in two directories, including removal, restart, simultaneous use and evidence that each employee keeps their own permissions. The next working day is a rollout target until measured.
 
 Map the selected host, directory, source and destination to their supported operations, permissions, formats, update mechanisms, limits and failure behaviour. Separate read, draft, write, send and approve. Configure central deployment, eligible groups, consent, [source controls](architecture.md#company-brain-sources) and the four [enterprise AI options](tech_stack.md#enterprise-ai-connections).
 

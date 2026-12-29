@@ -229,6 +229,23 @@ export function interactions<Admin>(
           const updated = await group.submitInput(rows[0]!, to.id, data, item);
           if (updated.status === "escalated") return note("Escalated.", "تم التصعيد.");
           ref = updated.reference;
+        } else if (cmd === "/handoff") {
+          requireAccess(key);
+          // A retry arrives after the sender has given up the lead. Never apply it
+          // to a newer assignment. If delivery failed, refresh the original board
+          // below with the usual live membership and evidence checks.
+          const activity = JSON.stringify([conversation, to.id]);
+          const { rows: [prior, duplicate] } = await db.query<SharedRef & { finished: boolean }>(
+            "SELECT g.assignment AS id,g.revision::text,g.version::text," +
+              "(g.destination<>$2 OR e.summary_action IS NULL OR " +
+              "(b.message_id IS NOT NULL AND b.version >= e.version)) AS finished " +
+              "FROM assignment_group_events e JOIN assignment_groups g USING (tenant,assignment) " +
+              "LEFT JOIN teams_boards b ON b.tenant=g.tenant AND b.assignment=g.assignment AND b.conversation=g.destination " +
+              "WHERE e.tenant=$1 AND e.actor=$3 AND e.activity=$4 AND e.action='handoff' LIMIT 2",
+            [tenant, conversation, actor, activity],
+          );
+          if (prior?.finished || duplicate) return 200;
+          ref = prior ?? await group.change(await shared(conversation), activity, { kind: "handoff", to: key });
         } else {
           ref = await shared(conversation);
           if (cmd === "/pause" || cmd === "/cancel" || cmd === "/resume" || cmd === "/takeover") {
@@ -241,9 +258,6 @@ export function interactions<Admin>(
                     ? "cancel"
                     : "takeover";
             ref = await group.change(ref, to.id, { kind });
-          } else if (cmd === "/handoff") {
-            requireAccess(key);
-            ref = await group.change(ref, to.id, { kind: "handoff", to: key });
           } else if (cmd === "/withdraw") {
             const view = await group.summary(ref.id);
             const finding = view.findings[Number(key) - 1];
