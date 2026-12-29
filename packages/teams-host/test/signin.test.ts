@@ -5,6 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { productionMicrosoft365, type Models, type ProductionProfile } from "@diraya/company-brain";
+import { routeApplications } from "../src/routing.ts";
 import { application } from "../../company-brain/src/application-server.ts";
 import { pdf } from "../../company-brain/test/pdf.ts";
 import { NotSent, type Send } from "../src/connector.ts";
@@ -48,20 +49,22 @@ const sign = (claims: object, lifetime = 3600, key = privateKey) => {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({ exp: now + lifetime, ...claims }).setProtectedHeader({ alg: "RS256", kid: "k" }).sign(key);
 };
-const employeeClaims = (actor: string) => ({
-  iss: `https://login.microsoftonline.com/${tenant}/v2.0`,
+const employeeClaims = (actor: string, directory = tenant) => ({
+  iss: `https://login.microsoftonline.com/${directory}/v2.0`,
   aud: appId,
-  tid: tenant,
+  tid: directory,
   oid: actor,
   scp: "access_as_user",
 });
 
 const room = "19:operations@thread.v2";
-async function world(policy?: import("../src/permissions.ts").TeamsPolicy, acknowledgeEarly = false) {
+const defaults = {tenant, fact};
+async function world(policy?: import("../src/permissions.ts").TeamsPolicy, acknowledgeEarly = false,
+  {tenant, fact} = defaults) {
   const config: ProductionProfile = policy ? {
-    ...profile, limits:{...profile.limits, tools:["search","review","teams","outlook"]},
+    ...profile, tenant, limits:{...profile.limits, tools:["search","review","teams","outlook"]},
     workers:{librariesMs:1000,...(policy.background ? {assignmentsMs:1000} : {})},
-  } : profile;
+  } : {...profile, tenant};
   const db = new PGlite({ extensions: { vector } });
   after(() => db.close());
   for (const file of ["../../company-brain/schema.sql", "../../company-brain/assignments.sql", "../schema.sql"])
@@ -245,10 +248,11 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     conversation: { id: "chat-" + actor, conversationType: "personal", tenantId: tenant },
     channelData: { tenant: { id: tenant } },
   });
+  let router: typeof app.api | undefined;
   async function post(body: object, bearer?: string) {
     const token =
       bearer ?? (await sign({ iss: "https://api.botframework.com", aud: appId, serviceurl: serviceUrl }));
-    return app.api.personal(
+    return (router ?? app.api).personal(
       new Request("https://host.example/api/teams", {
         method: "POST",
         headers: { Authorization: "Bearer " + token },
@@ -263,7 +267,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
       ...envelope(actor, invoke),
       type: "invoke",
       name: "signin/tokenExchange",
-      value: { id, connectionName: "", token: token ?? (await sign(employeeClaims(actor))) },
+      value: { id, connectionName: "", token: token ?? (await sign(employeeClaims(actor,tenant))) },
     });
   // The sign-in card that Teams would answer by itself.
   function card(index = -1) {
@@ -280,7 +284,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
   const text = (index = -1) => JSON.stringify(sent.at(index)?.reply);
   return {
     start, file, replacements, db, state, exchanges, graphCalls, sent, events, modelInput, envelope, post, ask, answerCard, card, settle, text,
-    app: () => app,
+    app: () => app, route: (api: typeof app.api) => { router = api; },
     restart: async () => void (app = await launch()),
     closed: () => closed,
   };
@@ -904,4 +908,37 @@ test("integration with two private approvals, Word readback and a lost send resp
   assert.ok(JSON.stringify(sent).includes(url));
   assert.ok(w.graphCalls.some((c) => c.path.endsWith("/word/content")));
   assert.ok(w.graphCalls.some((c) => c.path.endsWith("/sentitems/messages/sent")));
+});
+
+test("multi-tenant Teams keeps identical actors, chats, files and message IDs separate through delivery", async () => {
+  const other = "55555555-5555-4555-8555-555555555555";
+  const left = await world();
+  const right = await world(undefined, false, {tenant: other, fact: fact.replace("14 March", "29 August")});
+  const router = routeApplications(new Map([[tenant, left.app().api], [other, right.app().api]]));
+  left.route(router);
+  right.route(router);
+  const input = {...left.envelope(sara,"same"), type:"message", text:question};
+  assert.equal(await left.post({...input, channelData:{tenant:{id:other}}}),401);
+  assert.equal(await left.post({...input, conversation:{...input.conversation,tenantId:omar}, channelData:{}}),401);
+  assert.equal(await left.post(input, "invalid"),401);
+  assert.equal(await left.post({...input,text:"x".repeat(256*1024)}),401);
+  assert.equal(left.sent.length + right.sent.length,0);
+  assert.deepEqual(await Promise.all([left.ask(sara,"same"),right.ask(sara,"same")]),[200,200]);
+  assert.notEqual(left.card().id, right.card().id);
+  assert.deepEqual(await Promise.all([
+    left.answerCard(sara,left.card().id),
+    right.answerCard(sara,right.card().id)
+  ]), [200,200]);
+  await Promise.all([left.settle(2),right.settle(2)]);
+  assert.match(left.text(),/14 March/);
+  assert.match(right.text(),/29 August/);
+  assert.doesNotMatch(JSON.stringify([left.modelInput,left.sent]),/29 August/);
+  assert.doesNotMatch(JSON.stringify([right.modelInput,right.sent]),/14 March/);
+  assert.equal(await left.ask(sara,"same"),200);
+  assert.equal(left.sent.length,2);
+  assert.equal(right.sent.length,2);
+  const reduced = routeApplications(new Map([[tenant,left.app().api]]));
+  right.route(reduced);
+  assert.equal(await right.ask(sara,"removed"),401);
+  assert.equal(left.sent.length,2);
 });

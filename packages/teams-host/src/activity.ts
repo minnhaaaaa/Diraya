@@ -32,16 +32,41 @@ export type Activity =
   | { kind: "exchange"; to: Address; id: string; token: string }
   | { kind: "sign_in_failure"; to: Address };
 
+// Treat this value only as a routing hint until verifyCaller and readActivity succeed.
+export function activityTenant(body: unknown) {
+  const activity = record(body);
+  const ids = [
+    record(activity.conversation).tenantId, record(record(activity.channelData).tenant).id,
+  ].filter(id => id !== undefined);
+  const first = ids[0];
+  return filled(first) && ids.every(id => id === first) ? first : undefined;
+}
+
+const maxBody = 256 * 1024;
+export async function activityBody(request: Request) {
+  if (!request.body || Number(request.headers.get("content-length")) > maxBody)
+    throw new Forbidden("Invalid activity size");
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for await (const chunk of request.body) {
+    bytes += chunk.byteLength;
+    if (bytes > maxBody) throw new Forbidden("Oversized activity");
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks);
+  try {
+    return { raw, body: JSON.parse(raw.toString("utf8")) as unknown };
+  } catch {
+    throw new Forbidden("Invalid activity");
+  }
+}
+
 function envelope(body: unknown, caller: Caller, tenant: string) {
   const activity = record(body);
   if (activity.serviceUrl !== caller.serviceUrl || activity.channelId !== "msteams")
     throw new Forbidden("Activity does not match its token");
   const chat = record(activity.conversation);
-  const claimed = [chat.tenantId, record(record(activity.channelData).tenant).id].filter(
-    (id) => id !== undefined,
-  );
-  // One endpoint can receive activities from any organisation that installs the app.
-  if (!claimed.length || claimed.some((id) => id !== tenant)) throw new Forbidden("Unknown organisation");
+  if (activityTenant(activity) !== tenant) throw new Forbidden("Unknown organisation");
   return { activity, chat };
 }
 

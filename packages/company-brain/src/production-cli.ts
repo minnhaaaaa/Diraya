@@ -1,3 +1,4 @@
+import { tenantSettings } from "./tenants.ts";
 import { readFile } from "node:fs/promises";
 import { DatabaseError } from "pg";
 import { postgres } from "./db.ts";
@@ -38,13 +39,14 @@ async function migrate() {
 }
 
 async function check() {
-  productionProfile(readProductionProfile());
-  const connection = await openProductionDatabase();
-  try {
-    await checkPdfTools();
-  } finally {
+  for (const env of tenantSettings(process.env)) {
+    const { tenant } = productionProfile(readProductionProfile(env.DIRAYA_ORGANISATION ?? ""));
+    const shared = process.env.DIRAYA_TENANTS !== undefined;
+    if (shared && tenant !== env.DIRAYA_TENANT_ID) throw new Error("Directory mismatch");
+    const connection = await openProductionDatabase(env, tenant, shared);
     await connection.close();
   }
+  await checkPdfTools();
 }
 
 // Do not print raw driver errors, JSON or subprocess output.

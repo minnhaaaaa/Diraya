@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { calculatePKCECodeChallenge } from "openid-client";
+import { routeApplications } from "../src/routing.ts";
+import type { Application } from "@diraya/company-brain";
 import { sourceAdmin } from "../src/admin.ts";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
@@ -27,7 +29,8 @@ const env = {
   DIRAYA_MODEL: "gemini-offline", DIRAYA_MODEL_API_KEY: "test-only",
 };
 
-function setup() {
+function setup(directory = tenant) {
+  const issuer = "https://login.microsoftonline.com/" + directory;
   const state = {
     claims: {} as Record<string, unknown>, user: "subject", serviceStatus: 200,
     delegatedStatus: 200, host, exchanges: 0, serviceChecks: 0, verifiedPKCE: false,
@@ -48,7 +51,7 @@ function setup() {
       assert.equal(form.get("grant_type"), "authorization_code");
       state.verifiedPKCE = await calculatePKCECodeChallenge(form.get("code_verifier")!) === auth.get("code_challenge");
       const id = await new SignJWT({
-        tid: tenant, oid: actor, iss: issuer + "/v2.0", sub: "subject", aud: appId,
+        tid: directory, oid: actor, iss: issuer + "/v2.0", sub: "subject", aud: appId,
         nonce: auth.get("nonce"), ...state.claims,
       }).setProtectedHeader({ alg: "RS256", kid: "one" }).setIssuedAt().setExpirationTime("10m").sign(keys.privateKey);
       return Response.json({
@@ -73,11 +76,11 @@ function setup() {
     return Response.json({ id: "root", folder: {}, webUrl: "https://" + host + "/docs" }, { status: state.serviceStatus });
   };
   const app = sourceAdmin({
-    tenant, appId, admins, origin, secret: "test-only", libraries: [{ drive: "approved", host }],
+    tenant:directory, appId, admins, origin, secret: "test-only", libraries: [{ drive: "approved", host }],
     service: async () => "service-access",
   }, request);
-  async function begin(signIn = app.adminSignIn) {
-    const response = await signIn(new Request("http://internal:3000/admin/sign-in"));
+  async function begin(signIn: NonNullable<Application["adminSignIn"]> = app.adminSignIn, query = "") {
+    const response = await signIn(new Request("http://internal:3000/admin/sign-in"+query));
     const url = new URL(response.headers.get("location")!);
     assert.equal(url.origin + url.pathname, issuer + "/oauth2/v2.0/authorize");
     auth = url.searchParams;
@@ -224,4 +227,48 @@ test("the production host persists a permitted selection, hides credentials and 
   assert.equal(worker.adminSession, undefined);
   assert.equal(worker.host.admin, undefined);
   assert.equal(worker.receive, undefined);
+});
+
+test("multi-tenant admin uses the signed-in directory for every source action and rejects swapped cookies", async () => {
+  const other = "55555555-5555-4555-8555-555555555555";
+  const left = setup(), right = setup(other);
+  const visits: string[] = [];
+  function route(app: ReturnType<typeof setup>, healthy: boolean): Application {
+    return {
+      ready: async () => healthy,
+      personal: async () => 401,
+      adminSignIn: app.adminSignIn,
+      async sources(headers) {
+        const current = await app.adminSession(headers);
+        if (!current) return null;
+        const who = await app.admin.verify(current.session);
+        if (!who) return null;
+        visits.push(who.tenant);
+        return {admin:who,language:current.language,result:{kind:"list",rows:[]}};
+      }
+    };
+  }
+  const router = routeApplications(new Map([[tenant,route(left,false)],[other,route(right,true)]]));
+  assert.equal(await router.ready(),true);
+  const signIn = router.adminSignIn!;
+  for (const q of ["", "?tenant="+actor, "?tenant="+other+"&tenant="+tenant]) {
+    assert.equal((await signIn(new Request(callback+q))).status,403);
+  }
+  const login = async (app: ReturnType<typeof setup>, id:string) => {
+    const response = await (await app.begin(signIn,"?tenant="+id))();
+    assert.equal(response.status,303);
+    return response.headers.getSetCookie().find(c=>c.startsWith("__Host-diraya-admin="))!.split(";")[0]!;
+  };
+  const first = await login(left, tenant);
+  const second = await login(right, other);
+  const headers = (cookie:string)=>new Headers({cookie,"x-tenant-id":other});
+  assert.equal((await router.sources(headers(first)))?.admin.tenant,tenant);
+  assert.equal((await router.sources(headers(second)))?.admin.tenant,other);
+  assert.equal(await router.sources(headers(first),{admin:{actor,tenant:other},command:{action:"list"}}),null);
+  assert.equal(await router.sources(headers(first.replace(tenant,other))),null);
+  assert.equal(await router.sources(headers(first+"; "+second)),null);
+  left.admins.clear();
+  assert.equal(await router.sources(headers(first)),null);
+  assert.equal((await router.sources(headers(second)))?.admin.tenant,other);
+  assert.deepEqual(visits,[tenant,other,other]);
 });

@@ -35,6 +35,8 @@ If the process stops between signing in and starting the answer, that question i
 
 ## Run it with the Company Brain
 
+These settings describe a single organisation. For a shared host, [register each directory](../../deploy/azure/tenants.md) and scope the settings per organisation. Use `/admin/sign-in?tenant=<directory-guid>` to start admin sign-in. The callback remains `/admin/sign-in`. [Routing](src/routing.ts) selects one host and preserves the normal authentication checks.
+
 [createHost](src/production.ts) is the module that the [application and worker](../company-brain/README.md#start-the-application-and-worker) load through [host.mjs](../company-brain/host.mjs). Teams messages arrive at `POST /api/teams`.
 
 1. Run the Company Brain's `pnpm db:migrate`, then `pnpm db:migrate` in this package with the same migration credential. Give the runtime role select, insert, update and delete on `teams_sign_ins`, `teams_deliveries` and `teams_boards`. Reapply the [runtime grants](../../deploy/azure/runtime-grants.sql) after upgrading.
@@ -43,6 +45,7 @@ If the process stops between signing in and starting the answer, that question i
 | Setting | Value |
 |---|---|
 | `DIRAYA_TENANT_ID` | Entra directory ID. It must match the organisation profile. |
+| `DIRAYA_BOT_TENANT_ID` | Optional home directory for Bot Connector delivery. Defaults to the customer directory. |
 | `DIRAYA_APP_ID`, `DIRAYA_APP_SECRET` | The app registration used by the bot, and its client secret |
 | `DIRAYA_EMPLOYEES` | Comma-separated Entra object IDs of the employees who may use Diraya |
 | `DIRAYA_RETENTION_DAYS` | Days to keep an assignment, or `none` |

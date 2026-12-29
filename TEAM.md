@@ -441,6 +441,22 @@ Before the walkthrough, Minha and her teammate review the authorised library IDs
 
 **Live checks still open.** Apply the reviewed migrations and grants, configure both identities, install the updated manifest and connect the tenant's approved model. With two authorised employees, verify delegated access to different records, bilingual answers, an explicit share and group work item, removal of a reader, and a separately approved test action. Close Teams, change a cited PDF, restart the worker, verify the same assignment and inspect the destination independently. Record the real receipts and failures under the checkpoints below. Do not count HTTP acknowledgement or a model response as delivery.
 
+### Multi-tenant hosting
+
+**29 December 2026 · Controlled checks for 05, 06, 08, 09, 10 and 12.** The [shared host](deploy/azure/tenants.md) serves operator-registered directories. Live multi-organisation acceptance remains open.
+
+- Frozen installs and type checks passed on Node.js 24 and pnpm 10. Company Brain passed 374/374 offline tests and Teams host passed 67/67. [Configuration and worker checks](packages/company-brain/test/tenants.test.ts) cover ambiguous registrations, separate credentials, pool limits, cancellation and fatal supervisor failure.
+- Two [simulated Teams directories](packages/teams-host/test/signin.test.ts) shared a bot ID, actor ID, conversation, activity and file IDs. Concurrent questions produced distinct cited answers. Neither model input nor reply included the other directory’s evidence. A replay produced no duplicate. Conflicting IDs, an invalid bearer, an oversized activity and a removed directory were denied.
+- Two [admin sessions](packages/teams-host/test/admin.test.ts) used the same actor ID. The router rejected duplicate and swapped cookies and a change naming the other tenant. Removing one administrator left the other working.
+- The first type check caught an empty-string case in admin routing. The first template compile rejected an explicit default on a nullable parameter. Both were corrected and rechecked. The [Bicep template](deploy/azure/main.bicep) and separate pilot and two-directory parameter sets compiled locally. The [Docker checks](deploy/azure/smoke.sh) ran both images on an internal network with TLS and PostgreSQL 18 plus pgvector. The pilot and two-database configurations passed. Rebinding, conflicting existing data, cross-database access, swapped credentials, a mutable binding and public CONNECT were rejected.
+- The two-directory run limited each service to 0.25 vCPU and 512 MiB. Admin redirects, unsigned access denial, clean shutdown, two tagged PDF pages in English and Arabic and the OCR fallback on a blank third page passed. The run did not measure scan accuracy, concurrent production capacity or a cloud bill.
+
+**Joint live verification**
+
+- [ ] **Minha** — Verify database grants, worker recovery, model inputs, source and assignment isolation in two authorised directories. Confirm that a revoked grant blocks the affected work through a restart. Compare delivery latency, memory, throttling, sync backlog and provider spend under simultaneous workloads at each size.
+- [ ] **Teammate** — Validate both installations, consent and admin redirects in Microsoft 365. Verify a real private question and an approved group turn in each. Confirm that switching or removing an organisation cannot reopen another organisation’s sources.
+- [ ] **Both** — Verify destination receipts, removal of the first registration and continuity in the second. Record actual infrastructure and support cost per organisation before offering a capacity or margin commitment.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.

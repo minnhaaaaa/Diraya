@@ -40,6 +40,7 @@ export function readSettings(env: Env) {
     // Entra object IDs are lowercase in tokens and Teams activities.
     tenant: read("DIRAYA_TENANT_ID", isGuid).toLowerCase(),
     appId: read("DIRAYA_APP_ID", isGuid).toLowerCase(),
+    botTenant: env.DIRAYA_BOT_TENANT_ID === undefined ? undefined : read("DIRAYA_BOT_TENANT_ID", isGuid).toLowerCase(),
     secret: read("DIRAYA_APP_SECRET"),
     employees, administration,
     retentionDays: days === "none" ? null : Number(days),
@@ -89,7 +90,9 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
     appId, tenant, drives, db, accounts, models, retentionDays,
     acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants,
     keys: connectorKeys(),
-    send: connector({ appId, tenant, secret }),
+    // Only Bot Connector delivery can use a different registration home.
+    // Entra, Graph, employee sign-in and admin consent always use this customer.
+    send: connector({ appId, tenant: settings.botTenant ?? tenant, secret }),
     eligible: async (organisation, actor) => organisation === tenant && employees.has(actor),
     allowText: async (text) => withoutCredentials(text),
     report: (event, error) => {

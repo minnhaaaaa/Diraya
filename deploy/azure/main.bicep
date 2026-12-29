@@ -1,4 +1,4 @@
-// One organisation, a public Next.js app and a separate, private sync worker.
+// A public Next.js app and a separate, private sync worker for one or more organisations.
 // Reuse existing infrastructure in this resource group. No IAM or firewall changes.
 param environmentName string
 @description('Region of the existing Container Apps environment.')
@@ -16,16 +16,34 @@ param applicationDigest string
 @minLength(71)
 @maxLength(71)
 param workerDigest string
-@description('Directory containing the employees and the single-tenant Entra app.')
-param directoryId string
-param botAppId string
-@allowed(['gemini', 'openai'])
-param provider string
-param model string
-param retentionDays string
+@sealed()
+type Installation = {
+  slot: string
+  tenant: string
+  appId: string
+  botTenant: string?
+  provider: 'gemini' | 'openai'
+  model: string
+  retentionDays: string
+  policy: bool?
+  background: bool?
+}
+
+@description('Directory registry. Omit for the existing isolated pilot. Slots are uppercase alphanumeric and start with a letter.')
+param tenants Installation[]?
+@description('Pilot only. In shared mode provide the corresponding settings in tenants instead.')
+param directoryId string = ''
+param botAppId string = ''
+@allowed(['gemini', 'openai', ''])
+param provider string = ''
+param model string = ''
+param retentionDays string = ''
 @minValue(1)
 @maxValue(100)
 param poolSize int = 5
+@description('Opt in after measuring the pilot. Each selected role runs at 0.25 vCPU and 0.5 GiB.')
+param smallApplication bool = false
+param smallWorker bool = false
 @description('Bind the same approved Teams policy to both processes.')
 param enableTeamsPolicy bool = false
 @description('Separate existing worker identity for delegated refresh grants. Leave empty for library sync only.')
@@ -51,10 +69,10 @@ var roleIdentities = {
   application: identity.id
   worker: enableBackgroundGrants ? resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', backgroundIdentityName) : identity.id
 }
-var workerSecrets = enableBackgroundGrants ? [
+var pilotWorkerSecrets = enableBackgroundGrants ? [
   { name: 'DIRAYA_BACKGROUND_GRANTS', secretRef: 'diraya-background-grants' }
 ] : []
-var sharedSecrets = concat([
+var pilotSharedSecrets = concat([
   { name: 'DIRAYA_DATABASE_URL', secretRef: 'diraya-database-url' }
   { name: 'DIRAYA_ORGANISATION', secretRef: 'diraya-organisation' }
   { name: 'DIRAYA_APP_SECRET', secretRef: 'diraya-app-secret' }
@@ -63,10 +81,10 @@ var sharedSecrets = concat([
 ], (enableTeamsPolicy || enableBackgroundGrants) ? [
   { name: 'DIRAYA_TEAMS_POLICY', secretRef: 'diraya-teams-policy' }
 ] : [])
-var appSecrets = [
+var pilotAppSecrets = [
   { name: 'DIRAYA_SOURCE_ADMINS', secretRef: 'diraya-source-admins' }
 ]
-var sharedEnv = [
+var pilotSharedEnv = [
   { name: 'DIRAYA_TENANT_ID', value: directoryId }
   { name: 'DIRAYA_APP_ID', value: botAppId }
   { name: 'DIRAYA_MODEL_PROVIDER', value: provider }
@@ -74,10 +92,37 @@ var sharedEnv = [
   { name: 'DIRAYA_RETENTION_DAYS', value: retentionDays }
   { name: 'DIRAYA_DATABASE_POOL_SIZE', value: string(poolSize) }
 ]
+// Only references go into the template. Use distinct credentials for every slot.
+func slotSecret(slot string, key string) object => {
+  name: 'DIRAYA_${slot}_${key}'
+  secretRef: toLower(replace('diraya-${slot}-${key}', '_', '-'))
+}
+var installations = tenants ?? []
+var sharedSecrets = tenants == null ? pilotSharedSecrets : flatten(map(installations, t => map(
+  concat(['DATABASE_URL', 'ORGANISATION', 'APP_SECRET', 'MODEL_API_KEY', 'EMPLOYEES'],
+    ((t.?policy ?? false) || (t.?background ?? false)) ? ['TEAMS_POLICY'] : []),
+  key => slotSecret(t.slot, key)
+)))
+var appSecrets = tenants == null ? pilotAppSecrets : map(installations, t => slotSecret(t.slot, 'SOURCE_ADMINS'))
+var workerSecrets = tenants == null ? pilotWorkerSecrets : map(
+  filter(installations, t => enableBackgroundGrants && (t.?background ?? false)),
+  t => slotSecret(t.slot, 'BACKGROUND_GRANTS')
+)
+var sharedEnv = tenants == null ? pilotSharedEnv : concat([
+  { name: 'DIRAYA_DATABASE_POOL_SIZE', value: string(poolSize) }
+  { name: 'DIRAYA_TENANTS', value: string(map(installations, t => { slot: t.slot, tenant: t.tenant })) }
+], flatten(map(installations, t => [
+  { name: 'DIRAYA_${t.slot}_APP_ID', value: t.appId }
+  { name: 'DIRAYA_${t.slot}_BOT_TENANT_ID', value: t.?botTenant ?? t.tenant }
+  { name: 'DIRAYA_${t.slot}_MODEL_PROVIDER', value: t.provider }
+  { name: 'DIRAYA_${t.slot}_MODEL', value: t.model }
+  { name: 'DIRAYA_${t.slot}_RETENTION_DAYS', value: t.retentionDays }
+])))
 var appEnv = [
   { name: 'DIRAYA_ADMIN_ORIGIN', value: origin }
   { name: 'PORT', value: '3000' }
 ]
+var small = { application: smallApplication, worker: smallWorker }
 var probes = [
   {
     type: 'Startup'
@@ -136,7 +181,7 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [for role in roles: {
         {
           name: role
           image: '${registry.properties.loginServer}/diraya/${role}@${role == 'application' ? applicationDigest : workerDigest}'
-          resources: { cpu: json('0.5'), memory: '1Gi' }
+          resources: small[role] ? { cpu: json('0.25'), memory: '0.5Gi' } : { cpu: json('0.5'), memory: '1Gi' }
           env: concat(sharedEnv, sharedSecrets, role == 'application' ? concat(appEnv, appSecrets) : workerSecrets)
           probes: role == 'application' ? probes : []
         }

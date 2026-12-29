@@ -1,12 +1,12 @@
 # Host Diraya on Azure Container Apps
 
-The pilot runs one organisation. The Next.js application receives personal and approved group chat messages and serves the admin page. A private worker polls selected SharePoint libraries and can refresh opted-in assignments. Both run the same reviewed Teams host and use the existing PostgreSQL database. The app and worker each have one restricted database pool. Neither image contains a tenant, login or model key.
+The default pilot runs one organisation. For several approved organisations see [shared hosting and directory isolation](tenants.md). The Next.js application receives personal and approved group chat messages and serves the admin page. A private worker polls selected SharePoint libraries and can refresh opted-in assignments. Both run the same reviewed Teams host and use the existing PostgreSQL database. The app and worker each have one restricted database pool. Neither image contains a tenant, login or model key.
 
 The [foundation](foundation.bicep) and [application](main.bicep) templates are optional deployment inputs. Compiling them does not contact your subscription. Creating a registry, running replicas, storing secrets, networking and AI use can incur charges. Review the plan and costs before provisioning. See the [Azure hosting verification](../../TEAM.md#azure-hosting-verification) for the pilot’s deployment status and remaining live checks.
 
 ## Check the release locally
 
-From the repository root on Linux with Docker, OpenSSL, Bash and the [Bicep CLI](https://learn.microsoft.com/azure/azure-resource-manager/bicep/install), build both images from the same tree.
+From the repository root on Linux with Node.js 24, Docker, OpenSSL, Bash and the [Bicep CLI](https://learn.microsoft.com/azure/azure-resource-manager/bicep/install), build both images from the same tree.
 
 ```sh
 bicep build deploy/azure/foundation.bicep --stdout >/dev/null
@@ -17,7 +17,7 @@ docker pull pgvector/pgvector:pg18
 bash deploy/azure/smoke.sh
 ```
 
-The [test](smoke.sh) uses a new internal Docker network, disposable TLS credentials and an empty PostgreSQL 18 database. It checks migrations twice, preflight failures, both entry points, health, denial of unsigned requests, the Entra redirect and clean shutdown. It removes its containers, database volume and network on exit. The database has no selected source. This check cannot send requests to a live tenant or model.
+The [test](smoke.sh) uses a new internal Docker network, disposable TLS credentials and an empty PostgreSQL 18 database. It checks migrations twice, preflight failures, both entry points, health, denial of unsigned requests, the Entra redirect and clean shutdown. It removes its containers, database volume and network on exit. A second pass uses two separate databases and restricted logins. It checks conflicting bindings, credential swaps, foreign writes, excessive CONNECT privileges, admin routing and both services under the optional smaller limits. The sync worker starts without selected sources. This check cannot send requests to a live tenant or model.
 
 ## Agree on the tenant before creating the bot
 
@@ -29,7 +29,22 @@ The [test](smoke.sh) uses a new internal Docker network, disposable TLS credenti
 
 Check **Subscriptions → your subscription → View all free services** before creating a registry. On eligible new accounts the [12-month Azure offer](https://azure.microsoft.com/en-gb/pricing/free-services/) includes one **Standard** registry. Choose `REGISTRY_SKU=Standard` only after checking the subscription. Basic has a different billing meter. The template requires an explicit choice and leaves log storage off. Other services such as Key Vault, network traffic and the AI provider have separate allowances or charges.
 
-With both replicas up, the current sizes total 1 vCPU and 2 GiB. Dividing the [monthly Container Apps grant](https://learn.microsoft.com/azure/container-apps/billing) by those sizes gives roughly 50 hours of simultaneous operation at full allocation. This is a planning estimate shared across the subscription. Other apps, overlapping revisions and startup time consume part of it. The grant is not a shutdown timer. Keep the trial spending limit enabled and check the actual meters and expiry in the portal. Running this setup around the clock can exceed the allowance.
+With both replicas up, the default sizes total 1 vCPU and 2 GiB. Dividing the [monthly Container Apps grant](https://learn.microsoft.com/azure/container-apps/billing) by those sizes gives roughly 50 hours of simultaneous operation at full allocation. This is a planning estimate shared across the subscription. Other apps, overlapping revisions and startup time consume part of it. The grant is not a shutdown timer. Keep the trial spending limit enabled and check the actual meters and expiry in the portal. Running this setup around the clock can exceed the allowance.
+
+Set `smallApplication` and `smallWorker` independently in [main.bicep](main.bicep) to trial [0.25 vCPU and 0.5 GiB](https://learn.microsoft.com/azure/container-apps/containers) per selected role. Both default to false. With both enabled, the same monthly grant covers about 100 hours of simultaneous operation if otherwise unused. Keep the worker at its original size if OCR or indexing falls behind. Validate peak memory, throttling, delivery latency and both queues under the intended load. See [the isolated checks](../../TEAM.md#multi-tenant-hosting).
+
+### Estimating the shared monthly cost
+
+These 30-day UAE North estimates use [Azure retail rates](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) checked on 29 December 2026. Each row covers one application and one worker running continuously. The endpoints represent idle and active CPU billing with the full [monthly Container Apps grants](https://azure.microsoft.com/pricing/details/container-apps/) available. Measure actual meters during the pilot.
+
+| vCPU and memory per role | Compute alone | With one paid B1ms server, 32 GB storage and Basic registry |
+|---|---:|---:|
+| 0.25 vCPU and 0.5 GiB | $10.04–33.48 | $33.86–57.29 |
+| 0.5 vCPU and 1 GiB | $21.71–72.36 | $45.52–96.17 |
+
+Use 2,592,000 seconds for each running replica. Subtract 180,000 vCPU-seconds and 360,000 GiB-seconds once across the subscription. Multiply remaining vCPU-seconds by $0.000003 idle or $0.000024 active, and GiB-seconds by $0.000003. The paid column adds 720 hours at $0.02, 32 GB at $0.138 and 30 days at $0.1666. A paid Standard registry adds $15 over Basic. Retain the Standard allowance while eligible.
+
+These figures exclude excess requests, add-on services, outbound traffic, additional backup storage, monitoring, taxes, support, model use and recovery capacity. Multiple databases on the same server share its finite storage, throughput and connections. Divide by active organisations only while measured demand fits this configuration.
 
 For short tests, wait for in-flight work to finish, then use **Stop** on both Container Apps. Verify each reports **Stopped**. The bot will be offline and sync will pause. The registry, vault and database remain provisioned. At the next agreed test window, start both, confirm readiness and sign in again. For a CLI session with the verified subscription and resource names below, these [stop](https://learn.microsoft.com/rest/api/resource-manager/containerapps/container-apps/stop?view=rest-resource-manager-containerapps-2025-07-01) and [start](https://learn.microsoft.com/rest/api/resource-manager/containerapps/container-apps/start?view=rest-resource-manager-containerapps-2025-07-01) operations are asynchronous.
 

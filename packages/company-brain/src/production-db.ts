@@ -1,7 +1,6 @@
 import { Pool } from "pg";
 import { postgres, type SQL } from "./db.ts";
-
-type Settings = Readonly<Record<string, string | undefined>>;
+import type { Settings } from "./tenants.ts";
 
 export function databasePool(env: Settings, purpose: "runtime" | "migration") {
   const key = purpose === "runtime" ? "DIRAYA_DATABASE_URL" : "DIRAYA_MIGRATION_DATABASE_URL";
@@ -78,10 +77,37 @@ export async function checkStorage(db: SQL) {
   if (rows.length) throw new Error("Missing database privileges");
 }
 
-export async function openProductionDatabase(env: Settings = process.env) {
+// A bound database stays protected even on a rollback to single-directory mode.
+async function checkBinding(db: SQL, tenant: string, required: boolean) {
+  if (!required) {
+    const result = await db.query("SELECT 1 WHERE to_regclass('diraya_tenant') IS NOT NULL");
+    if (!result.rows.length) return;
+  }
+  const { rows } = await db.query(
+    `WITH access AS (
+       SELECT d.datname, has_database_privilege(d.oid,'CONNECT') AS allowed,
+         EXISTS (SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
+           WHERE a.grantee=0 AND a.privilege_type='CONNECT') AS public_access
+       FROM pg_database d WHERE d.datallowconn AND NOT d.datistemplate
+     )
+     SELECT 1 FROM diraya_tenant
+     WHERE tenant=$1 AND runtime_role=current_user
+       AND NOT has_table_privilege('diraya_tenant','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+       AND NOT has_any_column_privilege('diraya_tenant','INSERT,UPDATE')
+       AND NOT pg_has_role((SELECT relowner FROM pg_class WHERE oid='diraya_tenant'::regclass),'MEMBER')
+       AND NOT EXISTS (SELECT 1 FROM access WHERE
+         (datname=current_database() AND public_access) OR
+         (datname<>current_database() AND NOT public_access AND allowed))`,
+    [tenant],
+  );
+  if (rows.length !== 1) throw new Error("Invalid directory binding");
+}
+
+export async function openProductionDatabase(env: Settings = process.env, tenant?: string, shared = false) {
   const pool = databasePool(env, "runtime");
   const db = postgres(pool);
   try {
+    await checkBinding(db, tenant ?? env.DIRAYA_TENANT_ID ?? "", shared);
     await checkStorage(db);
     // A migration URL pasted under the runtime name also passes the table checks.
     const { rows } = await db.query(`SELECT 1 FROM pg_roles WHERE rolname = current_user

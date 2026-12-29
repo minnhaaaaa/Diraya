@@ -42,6 +42,8 @@ Verify isolation, revocation, backup restoration, rollback, monitoring, spending
 
 ### 1. Deploy the hosted service and establish identity and persistent work
 
+The [shared hosting foundation](deploy/azure/tenants.md) supports operator registration and separate organisation databases. Before opening self-service enrolment, complete the [two-directory live checks](TEAM.md#multi-tenant-hosting), verify offboarding and measure resource use under concurrent work. The single-directory pilot can proceed independently.
+
 Map the selected host, directory, source and destination to their supported operations, permissions, formats, update mechanisms, limits and failure behaviour. Separate read, draft, write, send and approve. Configure central deployment, eligible groups, consent, [source controls](architecture.md#company-brain-sources) and the four [enterprise AI options](tech_stack.md#enterprise-ai-connections).
 
 Persist the organisation, assignment, work steps, evidence, decisions, approvals and action receipts under the applicable retention policy. Record the completion check when capturing the objective. Save progress before waiting for input.

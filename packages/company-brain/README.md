@@ -67,6 +67,8 @@ The [first hosted walkthrough](../../TEAM.md#production-configuration) still req
 
 ### Configure one organisation
 
+To host multiple organisations, repeat this profile per directory and follow [the shared hosting guide](../../deploy/azure/tenants.md). The [registry](src/tenants.ts) supplies separate settings and a bounded pool for every installation. Keep the migration login outside the application and worker.
+
 The host can also pass a trusted object matching [`ProductionProfile`](src/production.ts) from its configuration store. Resolve the tenant independently before loading it. Unknown fields, duplicate drives, unregistered links and invalid limits fail at startup.
 
 | Profile field | Value supplied by the organisation or operator |

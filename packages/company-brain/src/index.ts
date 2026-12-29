@@ -21,6 +21,7 @@ import {
 } from "./collaboration.ts";
 export type { CollaborationOptions, SharedChange, SharedRef, Roster } from "./collaboration.ts";
 export { openProductionDatabase } from "./production-db.ts";
+export type { Application } from "./application.ts";
 export type { CreateHost, Deployment, Delivery, Handled, ProcessRole, Received } from "./runtime.ts";
 export { productionMicrosoft365, readProductionProfile } from "./production.ts";
 export type { ProductionProfile, ProductionHost, WorkerEvent } from "./production.ts";

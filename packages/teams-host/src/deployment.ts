@@ -7,7 +7,7 @@ import type {
   ProductionProfile,
   TeamsIdentity,
 } from "@diraya/company-brain";
-import { readActivity, type Activity, type Address } from "./activity.ts";
+import { activityBody, readActivity, type Activity, type Address } from "./activity.ts";
 import { Forbidden, verifyCaller, type SigningKeys } from "./auth.ts";
 import type { Send } from "./connector.ts";
 import { deliveries } from "./deliveries.ts";
@@ -61,7 +61,6 @@ export type Settings = {
   close?: () => Promise<void>;
 };
 
-const maxBody = 256 * 1024;
 const maxQuestion = 2000;
 // Ask for a new sign-in early, so that access does not run out during an answer.
 const answerTime = 10 * 60_000;
@@ -162,15 +161,7 @@ export function teamsDeployment<Admin = Session>(
     let activity: Activity | null;
     try {
       const caller = await verifyCaller(request.headers.get("authorization"), appId, keys);
-      if (Number(request.headers.get("content-length")) > maxBody) throw new Forbidden("Oversized activity");
-      const raw = await request.text();
-      if (raw.length > maxBody) throw new Forbidden("Oversized activity");
-      let body: unknown;
-      try {
-        body = JSON.parse(raw);
-      } catch {
-        throw new Forbidden("Invalid activity");
-      }
+      const { body } = await activityBody(request);
       activity = readActivity(body, caller, tenant);
     } catch (error) {
       report("rejected", error);

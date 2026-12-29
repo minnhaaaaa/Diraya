@@ -16,11 +16,12 @@ type Attempt = { expectedState: string; expectedNonce: string; pkceCodeVerifier:
 export type AdminSession = { actor: string; subject: string; access: string; until: number };
 
 const graph = "https://graph.microsoft.com";
-const loginCookie = "__Host-diraya-login";
-const sessionCookie = "__Host-diraya-admin";
+export const loginCookie = "__Host-diraya-login";
+export const sessionCookie = "__Host-diraya-admin";
 
-function cookie(headers: Headers, name: string) {
-  return headers.get("cookie")?.split(/;\s*/).find((part) => part.startsWith(name + "="))?.slice(name.length + 1);
+export function cookie(headers: Headers, name: string) {
+  const values = headers.get("cookie")?.split(/;\s*/).filter((part) => part.startsWith(name + "="));
+  return values?.length === 1 ? values[0]!.slice(name.length + 1) : undefined;
 }
 
 // Both Entra and the service must still be able to see the same approved library.
@@ -79,7 +80,7 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
   async function adminSignIn(req: Request) {
     if (req.method === "GET") {
       if (attempts.size >= 256) return new Response(null, { status: 429 });
-      const key = oidc.randomState();
+      const key = tenant + "." + oidc.randomState();
       const attempt = {
         expectedState: oidc.randomState(),
         expectedNonce: oidc.randomNonce(),
@@ -122,7 +123,7 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
       if (!scopes.some((s) => s === "files.read.all" || s === graph + "/files.read.all")) return denied();
       const seconds = Math.min(tokens.expires_in ?? 0, claims.exp - Math.ceil(Date.now() / 1000), 3600);
       if (!(seconds > 0)) return denied();
-      const id = oidc.randomState();
+      const id = tenant + "." + oidc.randomState();
       for (const [old, session] of sessions) if (session.actor === actor) sessions.delete(old);
       sessions.set(id, { actor, subject: claims.sub, access: tokens.access_token, until: Date.now() + seconds * 1000 });
       setTimeout(() => sessions.delete(id), seconds * 1000).unref();

@@ -1,3 +1,4 @@
+import { tenantSettings, type Settings } from "./tenants.ts";
 import type { Database } from "./db.ts";
 import type { PrivateEvent, PrivateReply } from "./microsoft365.ts";
 import { checkPdfTools } from "./pdf.ts";
@@ -53,12 +54,12 @@ export type CreateHost<Session, Admin = Session> = (
 
 // Both images bundle the same read-only server module alongside package.json.
 // No request, profile field, working directory or URL selects executable code.
-async function loadHost(role: ProcessRole, db: Database): Promise<Deployment<unknown>> {
+async function loadHost(role: ProcessRole, db: Database, env: Settings): Promise<Deployment<unknown>> {
   const { createHost } = await import(new URL("../host.mjs", import.meta.url).href);
-  return createHost(role, db);
+  return createHost(role, db, env);
 }
 
-export async function openRuntime(role: ProcessRole) {
+async function openTenant(role: ProcessRole, env: Settings, shared: boolean) {
   let stage = "organisation profile";
   let storage: Awaited<ReturnType<typeof openProductionDatabase>> | undefined;
   let deployment: Deployment<unknown> | undefined;
@@ -70,19 +71,18 @@ export async function openRuntime(role: ProcessRole) {
     }
   }
   try {
-    const input = readProductionProfile();
+    const input = readProductionProfile(env.DIRAYA_ORGANISATION ?? "");
     const profile = productionProfile(input);
+    if (shared && profile.tenant !== env.DIRAYA_TENANT_ID) throw new Error("Tenant mismatch");
     if (role === "worker" && !profile.librariesMs && !profile.assignmentsMs)
       throw new Error("Missing worker settings");
     stage = "runtime credentials";
-    if (process.env.DIRAYA_MIGRATION_DATABASE_URL || !process.env.DIRAYA_DATABASE_URL)
+    if (env.DIRAYA_MIGRATION_DATABASE_URL || !env.DIRAYA_DATABASE_URL)
       throw new Error("Supply only the runtime credential");
-    stage = "PDF and OCR dependencies";
-    await checkPdfTools();
     stage = "runtime database";
-    storage = await openProductionDatabase();
+    storage = await openProductionDatabase(env, profile.tenant, shared);
     stage = "trusted host";
-    deployment = await loadHost(role, storage.db);
+    deployment = await loadHost(role, storage.db, env);
     if (role === "application") {
       if (typeof deployment.receive !== "function" || typeof deployment.deliverOnce !== "function")
         throw new Error("Missing delivery bindings");
@@ -90,10 +90,57 @@ export async function openRuntime(role: ProcessRole) {
     if (deployment.host.tenant !== profile.tenant) throw new Error("Tenant mismatch");
     stage = "service permissions and models";
     const service = await productionMicrosoft365(storage.db, input, deployment.host);
-    return { service, deployment, db: storage.db, close };
+    return { tenant: profile.tenant, service, deployment, db: storage.db, close };
   } catch {
     await close().catch(() => {});
     // Host and driver exceptions can contain documents, tokens or connection URLs.
     throw new Error("Diraya startup failed during " + stage);
+  }
+}
+
+type Tenant = Awaited<ReturnType<typeof openTenant>>;
+
+// Validate all installations before exposing a listener or starting any worker.
+export async function openRuntime(role: ProcessRole, env: Settings = process.env) {
+  const configs = tenantSettings(env);
+  const shared = env.DIRAYA_TENANTS !== undefined;
+  const tenants: Tenant[] = [];
+  async function close() {
+    const results = await Promise.allSettled(tenants.map((t) => t.close()));
+    if (results.some((result) => result.status === "rejected")) throw new Error("Diraya shutdown failed");
+  }
+  try {
+    for (const config of configs) tenants.push(await openTenant(role, config, shared));
+    await checkPdfTools().catch(() => {
+      throw new Error("Diraya startup failed during PDF and OCR dependencies");
+    });
+    return { tenants, shared, close };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+}
+
+// A supervisor exiting unexpectedly must not leave an apparently healthy worker
+// with some organisations no longer running. Drain siblings before releasing pools.
+export async function runTenantWorkers(
+  tenants: readonly {
+    deployment: Pick<Deployment<unknown>, "report">;
+    service: Pick<Tenant["service"], "runWorkers">;
+  }[],
+  shutdown: AbortSignal,
+) {
+  const stop = new AbortController();
+  const signal = AbortSignal.any([shutdown, stop.signal]);
+  const workers = tenants.map(async ({ deployment, service }) => {
+    if (!deployment.report) throw new Error("Missing worker reporting");
+    await service.runWorkers(signal, deployment.report);
+    if (!signal.aborted) throw new Error("Worker exited unexpectedly");
+  });
+  try {
+    await Promise.all(workers);
+  } finally {
+    stop.abort();
+    await Promise.allSettled(workers);
   }
 }
