@@ -8,6 +8,7 @@ import {
   gemini,
   openAI,
   claudeAnswers,
+  grokAnswers,
   type Library,
   type Models,
   type GraphModel,
@@ -65,13 +66,13 @@ const leadText = lead.subject + " works on " + lead.object + ".";
 const extract = { relationships: [lead] };
 const checks = { verdicts: [true] };
 
-test("the three answer adapters use the approved connection for structured extraction and verification", async () => {
+test("the four answer adapters use the approved connection for structured extraction and verification", async () => {
   const key = async () => "test-only";
   const calls: string[] = [];
   const fetcher: typeof fetch = async (url, init) => {
     const body = JSON.parse(String(init?.body));
-    const provider = String(url).includes("googleapis") ? "gemini" : body.messages ? "claude" : "openai";
-    const input = JSON.parse(body.input ?? body.messages?.[0].content ?? body.contents[0].parts[0].text);
+    const provider = String(url).includes("googleapis") ? "gemini" : body.messages ? "claude" : Array.isArray(body.input) ? "grok" : "openai";
+    const input = JSON.parse(body.input?.[1]?.content ?? body.input ?? body.messages?.[0].content ?? body.contents[0].parts[0].text);
     assert.equal(input.passage, leadText);
     const schema =
       body.text?.format.schema ??
@@ -96,6 +97,7 @@ test("the three answer adapters use the approved connection for structured extra
     gemini(key, "gemini-test", fetcher),
     openAI(key, "test", fetcher),
     claudeAnswers(key, "claude-test", fetcher),
+    grokAnswers(key, "grok-test", fetcher),
   ]) {
     assert.ok(graph);
     assert.deepEqual(await graph.extract(leadText), [lead]);
@@ -103,7 +105,7 @@ test("the three answer adapters use the approved connection for structured extra
   }
   assert.deepEqual(
     calls,
-    ["gemini", "openai", "claude"].flatMap((p) => [p + "/relationships", p + "/verdicts"]),
+    ["gemini", "openai", "claude", "grok"].flatMap((p) => [p + "/relationships", p + "/verdicts"]),
   );
 });
 

@@ -18,10 +18,11 @@ const admin = { tenant, actor, csrf: "browser-token", access: "delegated-secret"
 const options = { origin, appId, secret: "app-secret", defaults: { gemini: "gemini-test" }, defaultDays: "7" };
 type Row = NonNullable<Awaited<ReturnType<Registry["get"]>>>;
 const draft = (): Row => ({
+  installation: undefined,
   version: 0, organisation: "company.example", phase: "draft", app: false, worker: false, late: false, config: undefined,
 });
 
-function fixture(connected = true) {
+function fixture(connected = true, extra: Partial<Parameters<typeof createSetup>[0]> = {}) {
   const rows = new Map<string, Row>();
   if (connected) rows.set(tenant, draft());
   const data = {
@@ -40,6 +41,23 @@ function fixture(connected = true) {
       assert.equal(body.get("grant_type"), "client_credentials");
       assert.equal(body.get("scope"), "https://graph.microsoft.com/.default");
       return Response.json({ access_token: "app-token", expires_in: 3600 }, { status: data.grant ? 200 : 403 });
+    }
+    if (url === "https://api.anthropic.com/v1/models/claude-test") {
+      assert.equal(headers.get("anthropic-version"), "2023-06-01");
+      data.keys.push(headers.get("x-api-key")!);
+      return Response.json({ type: "model", id: "claude-test" });
+    }
+    if (url === "https://api.grok.com/v1/models/grok-test") {
+      data.keys.push(headers.get("authorization")!);
+      return Response.json({ object: "model", id: "grok-test" });
+    }
+    if (url === "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2") {
+      data.keys.push(headers.get("x-goog-api-key")!);
+      return Response.json({ name: "models/gemini-embedding-2", supportedGenerationMethods: ["embedContent"] });
+    }
+    if (url === "https://api.openai.com/v1/models/text-embedding-3-small") {
+      data.keys.push(headers.get("authorization")!);
+      return Response.json({ object: "model", id: "text-embedding-3-small" });
     }
     const google = url === "https://generativelanguage.googleapis.com/v1beta/models/gemini-test";
     if (google || url === "https://api.openai.com/v1/models/gpt-test") {
@@ -68,7 +86,8 @@ function fixture(connected = true) {
     assert.ok(path === "/sites/" + id + "/drive" || path === "/drives/" + data.drive);
     return Response.json({ id: data.drive, name: "Files", webUrl: site + "/Files", driveType: "documentLibrary" });
   };
-  const setup = createSetup(options, {
+  const setup = createSetup({ ...options, ...extra }, {
+    async retry(id, version) { return id === tenant && version === 1; },
     async get(key) { return structuredClone(rows.get(key)); },
     async register(key, organisation) {
       if (!rows.has(key)) rows.set(key, { ...draft(), organisation });
@@ -94,6 +113,7 @@ function fixture(connected = true) {
       action: "save", version: "0", csrf: admin.csrf, audience: "all", site, provider: "gemini",
       retentionDays: "7", apiKey: "provider-secret", ...overrides,
     });
+    if (overrides.provider === "cloudflare" && overrides.apiKey === undefined) body.delete("apiKey");
     return setup.settings(new Request(origin + "/setup/settings", { method: "POST", headers: { origin: source }, body }));
   }
   async function consentLink() {
@@ -218,4 +238,60 @@ test("two simultaneous saves of the same revision produce only one new configura
   assert.deepEqual(responses.map(r => new URL(r.headers.get("location")!).searchParams.get("result")).sort(), ["saved", "stale"]);
   assert.deepEqual(data.keys, ["Bearer provider-secret", "Bearer provider-secret"]);
   assert.equal(rows.get(tenant)?.version, 1);
+});
+
+test("Claude and Grok require distinct approved search credentials and never return them to the page", async () => {
+  for (const provider of ["claude", "grok"]) {
+    const { submit, view, data, rows } = fixture();
+    const embeddingProvider = provider === "claude" ? "openai" : "gemini";
+    const choices = { provider, model: provider + "-test", embeddingProvider };
+    result(await submit(choices), "embedding");
+    result(await submit({ ...choices, embeddingApiKey: "provider-secret" }), "embedding");
+    assert.deepEqual(data.keys, []);
+    result(await submit({ ...choices, embeddingApiKey: "vector-secret" }), "saved");
+    const saved = rows.get(tenant)!;
+    assert.equal(saved.config?.embeddingProvider, embeddingProvider);
+    const expected = provider === "claude" ? ["provider-secret","Bearer vector-secret"] : ["Bearer provider-secret","vector-secret"];
+    assert.deepEqual(data.keys, expected);
+    saved.phase = "active";
+    const change = { ...choices, version: "1", apiKey: "", embeddingApiKey: "" };
+    result(await submit({ ...change, embeddingProvider: provider === "claude" ? "gemini" : "openai" }), "embedding");
+    result(await submit(change), "saved");
+    assert.deepEqual(data.keys, [...expected, ...expected]);
+    assert.doesNotMatch(JSON.stringify(await view()), /secret|apiKey|embeddingApiKey/);
+  }
+});
+
+test("free option requires an enabled connection and explicit first approval, with no customer keys", async () => {
+  const choice = { provider: "cloudflare", approveFree: "yes" };
+  result(await fixture().submit(choice), "free");
+  const { submit, rows, data, view } = fixture(true, { freeAvailable: true });
+  result(await submit({ provider: "cloudflare" }), "free");
+  result(await submit({ ...choice, apiKey: "unexpected" }), "free");
+  result(await submit({ ...choice, model: "other" }), "free");
+  result(await submit(choice), "saved");
+  const row = rows.get(tenant)!;
+  assert.equal(row.config?.apiKey, "");
+  assert.equal(row.config?.provider, "cloudflare");
+  row.phase = "active";
+  result(await submit({ provider: "cloudflare", version: "1" }), "saved");
+  assert.deepEqual(data.keys, []);
+  assert.doesNotMatch(JSON.stringify(await view()), /secret|apiKey/);
+});
+
+test("installation approval and retry bind to the saved organisation, audience, package and revision", async () => {
+  const manifest = "55555555-5555-4555-8555-555555555555";
+  result(await fixture().submit({ install:"yes" }), "install");
+  const { submit, rows, view } = fixture(true,{ manifest });
+  assert.equal((await submit({ manifest })).status, 400);
+  result(await submit({ install:"yes", audience:"selected", employees:upn }), "saved");
+  const row = rows.get(tenant)!;
+  assert.deepEqual(row.config?.teams,{ manifest,appId });
+  assert.equal(row.config?.employees[0]?.id,employee);
+  assert.doesNotMatch(JSON.stringify(await view()), new RegExp(manifest));
+  result(await submit({ action:"retry",version:"0" }), "stale");
+  result(await submit({ action:"retry",version:"1" }), "saved");
+  row.phase = "active";
+  result(await submit({ version:"1" }),"saved");
+  assert.equal(rows.get(tenant)?.config?.teams,undefined);
 });

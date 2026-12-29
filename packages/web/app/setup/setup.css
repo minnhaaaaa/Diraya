@@ -145,6 +145,10 @@ body:has(.diraya-setup)::after { display: none; }
   border-bottom: 1px solid var(--line);
 }
 .setup-health dd { color: var(--action); font-weight: 700; }
+.setup-install { margin-block-start: 6px; }
+@media (min-width: 1024px) {
+  .setup-install { display: grid; grid-template-columns: 1.7fr 1fr; column-gap: 32px; }
+}
 .diraya-setup fieldset { min-width: 0; margin-block-start: 18px; }
 .diraya-setup legend { font: inherit; font-weight: 650; letter-spacing: normal; }
 .diraya-setup form p, .setup-advanced summary span {
@@ -185,6 +189,11 @@ body:has(.diraya-setup)::after { display: none; }
   font-weight: 500;
 }
 .setup-options { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+.setup-providers { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.setup-free { grid-column: 1 / -1; }
+@media (max-width: 1060px) {
+  .setup-providers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .setup-options label.setup-choice {
   justify-content: center;
   border: 1px solid #8796aa;

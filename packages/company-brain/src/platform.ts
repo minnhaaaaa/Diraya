@@ -51,6 +51,15 @@ export async function startPlatform(env: Settings) {
 
 export async function startPlatformWorker(env: Settings, signal: AbortSignal) {
   const runtime = await platform("worker", env);
-  try { await runtime.run(signal); }
+  try {
+    if (!env.DIRAYA_TEAMS_MANIFEST_ID) return await runtime.run(signal);
+    const { installationClients } = await import(new URL("../host.mjs", import.meta.url).href);
+    const client = installationClients(env.DIRAYA_TEAMS_MANIFEST_ID, env.DIRAYA_APP_ID, env.DIRAYA_APP_SECRET);
+    // Graph throttling and installation delays must not stall tenant heartbeats.
+    await Promise.all([
+      runtime.run(signal),
+      supervise(signal, () => runtime.registry.rolloutOne(client)),
+    ]);
+  }
   finally { await runtime.close(); }
 }

@@ -1,6 +1,12 @@
 import {
+  claudeAnswers,
+  cloudflareModel,
+  workersAI,
   gemini,
+  geminiEmbeddings,
+  grokAnswers,
   openAI,
+  openAIEmbeddings,
   readProductionProfile,
   type Database,
   type ProcessRole,
@@ -37,6 +43,22 @@ export function readSettings(env: Env) {
     admins: ids("DIRAYA_SOURCE_ADMINS"),
   } : null;
   const days = read("DIRAYA_RETENTION_DAYS", (value) => value === "none" || /^[1-9]\d{0,4}$/.test(value));
+  const provider = read("DIRAYA_MODEL_PROVIDER", value =>
+    ["gemini", "openai", "claude", "grok", "cloudflare"].includes(value));
+  const account = provider === "cloudflare"
+    ? read("DIRAYA_CLOUDFLARE_ACCOUNT_ID", value => /^[a-f0-9]{32}$/.test(value))
+    : undefined;
+  const validKey = (value: string) => /^[\x21-\x7e]{1,2048}$/u.test(value);
+  const modelKey = read("DIRAYA_MODEL_API_KEY", validKey);
+  let embeddings;
+  if (provider === "claude" || provider === "grok") {
+    embeddings = {
+      provider: read("DIRAYA_EMBEDDING_PROVIDER", value => value === "gemini" || value === "openai"),
+      key: read("DIRAYA_EMBEDDING_API_KEY", value => validKey(value) && value !== modelKey),
+    };
+  } else if (env.DIRAYA_EMBEDDING_PROVIDER !== undefined || env.DIRAYA_EMBEDDING_API_KEY !== undefined) {
+    throw new Error("Unexpected embedding credentials");
+  }
   return {
     // Entra object IDs are lowercase in tokens and Teams activities.
     tenant: read("DIRAYA_TENANT_ID", isGuid).toLowerCase(),
@@ -45,10 +67,21 @@ export function readSettings(env: Env) {
     secret: read("DIRAYA_APP_SECRET"),
     employees, administration,
     retentionDays: days === "none" ? null : Number(days),
-    provider: read("DIRAYA_MODEL_PROVIDER", (value) => ["gemini", "openai"].includes(value)),
-    model: read("DIRAYA_MODEL"),
-    modelKey: read("DIRAYA_MODEL_API_KEY"),
+    provider, modelKey, embeddings, account,
+    model: read("DIRAYA_MODEL", value => account ? value === cloudflareModel : !!value),
   };
+}
+
+function modelsFor({ provider, model, modelKey, embeddings, account }: ReturnType<typeof readSettings>) {
+  const key = async () => modelKey;
+  if (account) return workersAI(account, key);
+  if (provider === "gemini") return gemini(key, model);
+  if (provider === "openai") return openAI(key, model);
+  if (!embeddings) throw new Error("Missing embedding credentials");
+  const vectorKey = async () => embeddings.key;
+  const vectors = embeddings.provider === "gemini" ? geminiEmbeddings(vectorKey) : openAIEmbeddings(vectorKey);
+  const answers = provider === "claude" ? claudeAnswers(key, model) : grokAnswers(key, model);
+  return { ...vectors, ...answers };
 }
 
 export async function checkTables(db: Database) {
@@ -70,8 +103,7 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   if (profile.tenant !== tenant) throw new Error("Tenant mismatch");
   const drives = profile.libraries.map((library) => library.drive);
   const secret = async () => settings.secret;
-  const key = async () => settings.modelKey;
-  const models = settings.provider === "gemini" ? gemini(key, settings.model) : openAI(key, settings.model);
+  const models = modelsFor(settings);
   const policy = teamsPolicy(env.DIRAYA_TEAMS_POLICY, profile, employees);
   let backgroundGrants: Record<string, string> | undefined;
   if (role === "worker" && policy?.background) {

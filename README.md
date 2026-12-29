@@ -46,7 +46,7 @@ The example illustrates one possible assignment. The objective, available inform
 | Documents | Automatic PDF text extraction, OCR for scans and page citations |
 | Dynamic agent orchestration | Diraya handles simple requests directly, delegates independent steps when useful and revises the plan when facts change |
 | Multiplayer collaboration | Invitations, evidence, approvals, corrections, takeover and handoff on one persistent assignment |
-| AI providers | Customer-funded Claude, OpenAI, Grok or Gemini API access |
+| AI providers | Customer-funded Claude, OpenAI, Grok or Gemini, plus an optional shared free allowance for Llama 3.3 |
 
 ## Proposed option · Urgent email calls
 
@@ -68,13 +68,13 @@ Ask “What will you call me about?” to review your preferences, or “Undo th
 
 ## Commercial model
 
-One enterprise platform subscription per organisation. The company selects an authorised AI provider and pays it directly. Employees use their existing work identities. Each person keeps their own access rights.
+One enterprise platform subscription per organisation. The company connects its own authorised AI account or approves Diraya's [limited free option](deploy/azure/onboarding.md#ai-connections) where available. Employees use their existing work identities. Each person keeps their own access rights.
 
 ## Project status
 
 [Azure hosting guide](deploy/azure/README.md) · [Teams host](packages/teams-host/README.md) · [Integration evidence](TEAM.md#teams-host)
 
-[Self-service setup](deploy/azure/onboarding.md) starts at `/setup` in English or Arabic. A Microsoft Global Administrator approves access, selects a customer-funded Gemini or OpenAI connection and chooses a SharePoint site. Diraya provisions a separate database and discovers new organisations without redeployment. The source panel shares the setup session. IT still manages installation in Teams. [Acceptance checks](TEAM.md#self-service-onboarding) cover local verification and the remaining live tests. The [fixed directory registry](deploy/azure/tenants.md) remains available for operator-managed installations.
+[Self-service setup](deploy/azure/onboarding.md) starts at `/setup` in English or Arabic. A Microsoft Global Administrator approves access, chooses an AI connection, SharePoint site and audience, and can request [automatic Teams installation](deploy/azure/onboarding.md#automatic-teams-installation). Diraya provisions a separate database and discovers new organisations without redeployment. The source panel shares the setup session. The worker checks each installation in Microsoft Graph before counting it. [Acceptance checks](TEAM.md#self-service-onboarding) distinguish local verification from the remaining live tests. The [fixed directory registry](deploy/azure/tenants.md) remains available for operator-managed installations.
 
 Both Docker images include the Teams host. The manifest includes personal and group chats. A pilot administrator signs in at `/admin/sign-in` to select SharePoint libraries and, when enabled, personal Outlook and specific Teams chats. The running web and worker images passed an isolated PostgreSQL check. Azure hosting, the trial tenant and end-to-end Teams delivery still need verification.
 

@@ -4,7 +4,7 @@
 
 ## Decision register
 
-The [Company Brain package](packages/company-brain/README.md) is the first implementation. It includes Gemini and OpenAI adapters plus Claude answer generation and verification. Claude needs a separately approved embedding service. See the [test record](TEAM.md#company-brain-build-record) for verification status. Hosting, production identity and customer connections remain open.
+The [Company Brain package](packages/company-brain/README.md) supports Gemini, OpenAI, Claude, Grok and an optional Cloudflare Workers AI connection. See the [test record](TEAM.md#self-service-onboarding) for verification status. Hosting, production identity and customer connections remain open.
 
 | Area | Direction | Status |
 |---|---|---|
@@ -27,7 +27,7 @@ Choose the minimum infrastructure that passes the [release checks](plan.md#relea
 
 ## Enterprise AI connections
 
-Offer all four choices during central onboarding. A company needs only one approved connection. Employees continue using their own Microsoft identities and permissions in Teams. A consumer chat subscription alone does not establish API access.
+Each organisation chooses its answer model during [onboarding](deploy/azure/onboarding.md#ai-connections). Claude and Grok also require a separately approved Gemini or OpenAI key for embedding documents and queries. Employees continue using their own Microsoft identities and permissions in Teams. A consumer chat subscription alone does not establish API access.
 
 | Option | What the administrator connects |
 |---|---|
@@ -35,6 +35,7 @@ Offer all four choices during central onboarding. A company needs only one appro
 | [OpenAI](https://developers.openai.com/api/reference/overview) | An OpenAI API project with model access and billing. Retain [Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/managed-identity) as a separate connection path for customers with a Microsoft deployment. |
 | [Grok](https://docs.x.ai/developers/quickstart) | A customer-funded Grok API team with permission to use the selected model. |
 | [Gemini](https://ai.google.dev/gemini-api/docs/api-key) | A Google Cloud project with the Gemini API enabled, appropriate billing and authorised model access. |
+| [Cloudflare Workers Free](https://developers.cloudflare.com/workers-ai/platform/pricing/) | Consent to use Llama 3.3 and BGE-M3 through Diraya's dedicated free account. No customer key. The shared daily allowance can run out. |
 
 **Proposed connection behaviour**
 

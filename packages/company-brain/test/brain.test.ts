@@ -77,6 +77,25 @@ test("hybrid retrieval across real PostgreSQL, pgvector and PDF extraction", asy
   const brain = companyBrain(options);
   await brain.connect();
   await brain.syncPage();
+  await t.test("a shared quota pause preserves the PDF retry budget and resumes after reset", async () => {
+    let reset: number | undefined;
+    let attempts = 0;
+    const paused = companyBrain({ ...options, models: {
+      ...models, pausedUntil: () => reset,
+      async embed() {
+        attempts++;
+        reset = Date.now() + 60_000;
+        throw new Error("Daily AI allowance exhausted");
+      },
+    } });
+    assert.equal(await paused.indexNext(), "idle");
+    assert.equal(await paused.indexNext(), "idle");
+    assert.equal(attempts, 1);
+    const status = await db.query("SELECT attempts, retry_at>now() AS paused FROM brain_files ORDER BY item");
+    assert.deepEqual(status.rows, [true,false,false].map(paused => ({ attempts: 0, paused })));
+    // Advance the deferred lease without sleeping or changing the database clock.
+    await db.query("UPDATE brain_files SET retry_at=now() WHERE retry_at>now()");
+  });
   for (const item of docs.keys()) assert.equal(await brain.indexNext(), "indexed", item);
   await t.test(
     "English keyword and cosine results fuse by chunk. Arabic tokens survive SQL search",

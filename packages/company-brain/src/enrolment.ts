@@ -1,10 +1,14 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import type { Database } from "./db.ts";
-import type { SetupView } from "./setup-contract.ts";
+import type { EmbeddingProvider, Provider, SetupView } from "./setup-contract.ts";
+import { advance, begin, progress, retry as retryRollout, type Installer, type Rollout } from "./rollout.ts";
 
 export type Configuration = {
   actor: string;
-  provider: "openai" | "gemini";
+  provider: Provider;
+  embeddingProvider?: EmbeddingProvider;
+  embeddingApiKey?: string;
+  teams?: { manifest: string; appId: string };
   model: string;
   apiKey: string;
   site: string;
@@ -15,7 +19,7 @@ export type Configuration = {
   retentionDays: string;
   indexRequested: boolean;
 };
-type Installation = Configuration & { password: string; database?: string };
+type Installation = Configuration & { password: string; database?: string; rollout?: Rollout };
 type Phase = Extract<SetupView, { state: "admin" }>["phase"];
 type Row = {
   tenant: string; version: number; phase: Phase; organisation: string;
@@ -53,8 +57,11 @@ export function enrolments(db: Database, secret: string, capacity: number) {
     const row = rows[0];
     if (!row) return;
     const { version, organisation, phase, app, worker, late } = row;
-    return { version, organisation, phase, app, worker, late, config: version ? open(row) : undefined };
+    const config = version ? open(row) : undefined;
+    return { version, organisation, phase, app, worker, late, config,
+      installation: config?.rollout ? progress(config.rollout) : undefined };
   }
+  const online = `phase='active' AND app_seen > ${alive} AND worker_seen > ${alive}`;
   return {
     get,
     async register(tenant: string, organisation: string) {
@@ -72,15 +79,58 @@ export function enrolments(db: Database, secret: string, capacity: number) {
         if (!version && (await tx.query("SELECT count(*) FROM diraya_enrolments WHERE version>0 HAVING count(*) >= $1", [capacity])).rows.length)
           return "capacity";
         const old = version ? open(current) : undefined;
-        if (old && (old.provider !== config.provider || old.drive !== config.drive || old.host !== config.host)) return "invalid";
+        if (old && (old.provider !== config.provider || old.embeddingProvider !== config.embeddingProvider ||
+            old.drive !== config.drive || old.host !== config.host)) return "invalid";
         const data: Installation = {
           ...config, password: old?.password ?? randomBytes(32).toString("base64url"), database: old?.database,
+          rollout: begin(config, old),
         };
         await tx.query(`UPDATE diraya_enrolments SET envelope=$2, version=version+1, phase=$3,
+          install_ticket=NULL,install_after=CASE WHEN $4 THEN now() END,
           app_seen=NULL,worker_seen=NULL,changed_at=now() WHERE tenant=$1`,
-          [tenant, seal({ tenant, version: version + 1 }, data), data.database ? "active" : "queued"]);
+          [tenant, seal({ tenant, version: version + 1 }, data), data.database ? "active" : "queued",
+            data.rollout?.state === "pending" || data.rollout?.state === "running"]);
         return "saved";
       });
+    },
+    async retry(tenant: string, version: number) {
+      return db.transaction(async tx => {
+        const row = (await tx.query<Row>(`SELECT * FROM diraya_enrolments WHERE tenant=$1 AND version=$2
+          AND ${online} AND install_ticket IS NULL FOR UPDATE`, [tenant,version])).rows[0];
+        if (!row) return false;
+        const config = open(row);
+        if (!config.teams || config.rollout?.state !== "attention") return false;
+        retryRollout(config.rollout);
+        if (config.audience === "all") {
+          config.rollout.scanning = true;
+          delete config.rollout.next;
+        }
+        await tx.query("UPDATE diraya_enrolments SET envelope=$2,install_after=now() WHERE tenant=$1",
+          [tenant,seal(row,config)]);
+        return true;
+      });
+    },
+    async rolloutOne(client: (tenant: string, approval: NonNullable<Configuration["teams"]>) => Installer) {
+      const ticket = randomUUID();
+      const row = (await db.query<Row>(`UPDATE diraya_enrolments SET install_ticket=$1,
+        install_after=now()+interval '2 minutes' WHERE tenant=(
+          SELECT tenant FROM diraya_enrolments WHERE ${online} AND install_after<=now()
+          ORDER BY install_after LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [ticket])).rows[0];
+      if (!row) return false;
+      const config = open(row);
+      if (!config.rollout || !config.teams) throw new Error("Missing Teams approval");
+      const checkpoint = async () => {
+        const result = await db.query(`UPDATE diraya_enrolments SET envelope=$4
+          WHERE tenant=$1 AND version=$2 AND install_ticket=$3 AND ${online} RETURNING 1`,
+          [row.tenant,row.version,ticket,seal(row,config)]);
+        return result.rows.length === 1;
+      };
+      const installer = client(row.tenant, config.teams);
+      const delay = await advance(config.rollout, installer, checkpoint);
+      await db.query(`UPDATE diraya_enrolments SET install_ticket=NULL,envelope=$4,
+        install_after=now()+$5::int*interval '1 second' WHERE tenant=$1 AND version=$2 AND install_ticket=$3`,
+        [row.tenant,row.version,ticket,seal(row,config),delay]);
+      return true;
     },
     async provisionOne(create: Provision) {
       const lease = randomUUID();

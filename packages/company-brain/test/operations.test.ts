@@ -23,6 +23,7 @@ import {
   gemini,
   openAI,
   claudeAnswers,
+  grokAnswers,
 } from "../src/index.ts";
 import { validatedPlan } from "../src/planning.ts";
 import { pdf } from "./pdf.ts";
@@ -42,11 +43,11 @@ const proposal = {
   citations: [{ source: 1, quote: "constant of 60" }],
 };
 
-test("all three adapters keep delegated searches, draft and send proposals separate", async () => {
+test("all four adapters keep delegated searches, draft and send proposals separate", async () => {
   const requested = "Check RRF-60 and send an email";
   const http: typeof fetch = async (_, init) => {
     const b = JSON.parse(String(init!.body));
-    const input = JSON.parse(b.input ?? b.messages?.[0].content ?? b.contents[0].parts[0].text);
+    const input = JSON.parse(b.input?.[1]?.content ?? b.input ?? b.messages?.[0].content ?? b.contents[0].parts[0].text);
     const schema =
       b.text?.format.schema ?? b.output_config?.format.schema ?? b.generationConfig.responseJsonSchema;
     assert.equal(schema.additionalProperties, false);
@@ -95,6 +96,7 @@ test("all three adapters keep delegated searches, draft and send proposals separ
     openAI(key, "test", http),
     gemini(key, "gemini-test", http),
     claudeAnswers(key, "claude-test", http),
+    grokAnswers(key, "grok-test", http),
   ]) {
     const brief = { objective, constraints: [] };
     assert.deepEqual(await model.plan!(brief, ["outlook", "teams"], 2, undefined, false, true), [mail, chat]);

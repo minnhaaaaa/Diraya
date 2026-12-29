@@ -1,3 +1,14 @@
+export type Provider = "openai" | "gemini" | "claude" | "grok" | "cloudflare";
+export type EmbeddingProvider = "openai" | "gemini";
+export type InstallationProgress = {
+  state: "pending" | "running" | "complete" | "attention";
+  verified: number;
+  skipped: number;
+  failed: number;
+  pending: number;
+  total: number;
+};
+
 // The only customer settings that may reach the browser. Credentials never cross this interface.
 export type SetupView = { state: "signed-out" } | {
   state: "admin";
@@ -7,10 +18,15 @@ export type SetupView = { state: "signed-out" } | {
   version: number;
   consent: boolean;
   sites?: {site: string; label: string}[];
-  defaults?: {gemini?: string; openai?: string};
+  defaults?: Partial<Record<Provider, string>>;
   defaultDays?: string;
   indexRequested?: boolean;
-  provider?: "openai" | "gemini";
+  canInstall?: boolean;
+  freeAvailable?: boolean;
+  installRequested?: boolean;
+  installation?: InstallationProgress;
+  provider?: Provider;
+  embeddingProvider?: EmbeddingProvider;
   model?: string;
   site?: string;
   audience?: "all" | "selected";

@@ -21,6 +21,8 @@ export async function control(env: Settings) {
   }, "runtime");
   try {
     const db = postgres(pool);
+    // Check the registry upgrade before admitting administrators or claiming work.
+    await db.query("SELECT install_after, install_ticket FROM diraya_enrolments WHERE false");
     const registry = enrolments(db, env.DIRAYA_SETUP_KEY ?? "", Number(env.DIRAYA_MAX_ORGANISATIONS));
     const check = await db.query(`SELECT 1 FROM pg_roles r JOIN pg_database d ON d.datname=current_database()
       WHERE r.rolname=current_user AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls

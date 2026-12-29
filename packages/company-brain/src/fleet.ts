@@ -66,12 +66,20 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
 
   let directory: DirectorySessions | undefined;
   let setup: Setup | undefined;
+  const manifest = env.DIRAYA_TEAMS_MANIFEST_ID;
+  if (manifest !== undefined && !guid.test(manifest)) throw new Error("Check DIRAYA_TEAMS_MANIFEST_ID");
+  const free = env.DIRAYA_WORKERS_FREE_CONFIRMED === "true";
+  if (free && (!/^[a-f0-9]{32}$/.test(env.DIRAYA_CLOUDFLARE_ACCOUNT_ID ?? "") ||
+      !/^[\x21-\x7e]{1,2048}$/.test(env.DIRAYA_WORKERS_AI_TOKEN ?? "")))
+    throw new Error("Check the dedicated Workers Free connection");
   if (role === "application") {
     const { createSetup } = await import(new URL("../host.mjs", import.meta.url).href);
     // Keep the token resolver out of Next's public route bindings.
     const { admin, ...routes } = createSetup({
       appId: env.DIRAYA_APP_ID, secret: env.DIRAYA_APP_SECRET, origin: env.DIRAYA_ADMIN_ORIGIN,
-      defaults: { gemini: env.DIRAYA_DEFAULT_GEMINI_MODEL, openai: env.DIRAYA_DEFAULT_OPENAI_MODEL },
+      manifest, freeAvailable: free,
+      defaults: { gemini: env.DIRAYA_DEFAULT_GEMINI_MODEL, openai: env.DIRAYA_DEFAULT_OPENAI_MODEL,
+        claude: env.DIRAYA_DEFAULT_CLAUDE_MODEL, grok: env.DIRAYA_DEFAULT_GROK_MODEL },
       defaultDays: env.DIRAYA_DEFAULT_RETENTION_DAYS,
     }, registry);
     directory = admin;
@@ -84,6 +92,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
     const row = await registry.get(tenant);
     const c = row?.config;
     if (row?.version !== version || row.phase !== "active" || !c?.database) throw new Error();
+    if (c.provider === "cloudflare" && !free) throw new Error("Free tier unavailable");
     const current = () => registry.current(r).catch(() => false);
     const settings = {
       DIRAYA_TENANT_ID: tenant, DIRAYA_APP_ID: env.DIRAYA_APP_ID, DIRAYA_APP_SECRET: env.DIRAYA_APP_SECRET,
@@ -95,7 +104,10 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
       DIRAYA_MEMBER_ACCESS: c.audience,
       DIRAYA_EMPLOYEES: c.audience === "selected" ? c.employees.map(e => e.id).join(",") : c.actor,
       DIRAYA_RETENTION_DAYS: c.retentionDays, DIRAYA_MODEL_PROVIDER: c.provider,
-      DIRAYA_MODEL: c.model, DIRAYA_MODEL_API_KEY: c.apiKey,
+      DIRAYA_MODEL: c.model,
+      DIRAYA_MODEL_API_KEY: c.provider === "cloudflare" ? env.DIRAYA_WORKERS_AI_TOKEN : c.apiKey,
+      DIRAYA_CLOUDFLARE_ACCOUNT_ID: c.provider === "cloudflare" ? env.DIRAYA_CLOUDFLARE_ACCOUNT_ID : undefined,
+      DIRAYA_EMBEDDING_PROVIDER: c.embeddingProvider, DIRAYA_EMBEDDING_API_KEY: c.embeddingApiKey,
       DIRAYA_ORGANISATION: JSON.stringify({ ...template, tenant, primary: c.drive,
         libraries: [{ drive: c.drive, host: c.host }] }),
     };

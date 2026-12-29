@@ -7,7 +7,7 @@ export function RefreshProgress() {
   const router = useRouter();
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") router.refresh();
+      if (document.visibilityState === "visible" && !document.querySelector("#setup-edit[open]")) router.refresh();
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [router]);

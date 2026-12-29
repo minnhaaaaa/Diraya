@@ -4,10 +4,8 @@ import type { Models } from "./types.ts";
 const embedding = "gemini-embedding-2";
 const dimensions = 1536;
 
-export function gemini(apiKey: () => Promise<string>, model: string, request: typeof fetch = fetch): Models {
-  if (!/^gemini-[a-z0-9._-]+$/i.test(model)) throw new Error("Invalid Gemini model");
-
-  async function post(
+function transport(apiKey: () => Promise<string>, request: typeof fetch) {
+  return async function post(
     endpoint: string,
     body: object,
     operation: "embedding" | "generation" | "verification",
@@ -42,8 +40,14 @@ export function gemini(apiKey: () => Promise<string>, model: string, request: ty
         throw new Interrupted("Gemini " + operation + " timed out");
       throw error;
     }
-  }
+  };
+}
 
+export function geminiEmbeddings(
+  apiKey: () => Promise<string>,
+  request: typeof fetch = fetch,
+): Pick<Models, "space" | "dimensions" | "embed"> {
+  const post = transport(apiKey, request);
   return {
     // Prefixes affect the embedding space. A change requires rebuilding the index.
     space: embedding + ":qa-v1",
@@ -67,6 +71,15 @@ export function gemini(apiKey: () => Promise<string>, model: string, request: ty
       // Company Brain validates every vector before storage or search.
       return embeddings.map((item) => item?.values);
     },
+  };
+}
+
+export function gemini(apiKey: () => Promise<string>, model: string, request: typeof fetch = fetch): Models {
+  if (!/^gemini-[a-z0-9._-]+$/i.test(model)) throw new Error("Invalid Gemini model");
+
+  const post = transport(apiKey, request);
+  return {
+    ...geminiEmbeddings(apiKey, request),
     ...groundedAnswers(async (prompt, input, name, schema) => {
       const verifying = name === "check_evidence" || name === "check_relationships";
       const { candidates } = await post(

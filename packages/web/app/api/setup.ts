@@ -1,6 +1,6 @@
 import "server-only";
 import type { Setup } from "../../../company-brain/src/setup-contract";
-export type { SetupView } from "../../../company-brain/src/setup-contract";
+export type { SetupView, Provider } from "../../../company-brain/src/setup-contract";
 
 export function setup() {
   return (globalThis as typeof globalThis & { dirayaSetup?: Setup }).dirayaSetup;

@@ -2,3 +2,4 @@
 export { routeApplications } from "../teams-host/src/routing.ts";
 export { createHost } from "../teams-host/src/production.ts";
 export { createSetup } from "../teams-host/src/enrol.ts";
+export { installationClients } from "../teams-host/src/rollout.ts";

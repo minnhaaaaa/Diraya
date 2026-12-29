@@ -14,6 +14,7 @@ import {
   gemini,
   openAI,
   claudeAnswers,
+  grokAnswers,
   type OrchestrationLimits,
   type Models,
   type Library,
@@ -83,7 +84,7 @@ test("only an explicit evidence gap can request help, never refusal, malformed o
   assert.equal(gaps, 1);
 });
 
-test("three adapters isolate objective verification from planning and helper requests", async () => {
+test("four adapters isolate objective verification from planning and helper requests", async () => {
   const key = async () => "test-only";
   const objective = { objective: first, constraints: [] };
   const help = { tool: "search", question: first };
@@ -96,7 +97,7 @@ test("three adapters isolate objective verification from planning and helper req
   };
   const request: typeof fetch = async (_, init) => {
     const b = JSON.parse(String(init?.body));
-    const input = JSON.parse(b.input ?? b.messages?.[0].content ?? b.contents[0].parts[0].text);
+    const input = JSON.parse(b.input?.[1]?.content ?? b.input ?? b.messages?.[0].content ?? b.contents[0].parts[0].text);
     const shape =
       b.text?.format.schema ?? b.output_config?.format.schema ?? b.generationConfig.responseJsonSchema;
     if (shape.properties.checks) {
@@ -136,6 +137,7 @@ test("three adapters isolate objective verification from planning and helper req
     gemini(key, "gemini-test", request),
     openAI(key, "test", request),
     claudeAnswers(key, "claude-test", request),
+    grokAnswers(key, "grok-test", request),
   ]) {
     assert.deepEqual(await m.plan!(objective, ["search"], 2), [search(first)]);
     assert.deepEqual(await m.requestHelp!(objective, follow, [second], ["search"]), help);

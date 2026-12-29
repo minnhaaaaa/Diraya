@@ -4,6 +4,8 @@ Verifies Teams activities, connects employees to [Company Brain](../company-brai
 
 > **Integration status.** [Controlled checks](../../TEAM.md#production-orchestration-in-teams) exercise production code with simulated Microsoft and model replies. Live Microsoft 365 acceptance is pending.
 
+For [self-service installation](../../deploy/azure/onboarding.md#automatic-teams-installation), publish or approve the reviewed package first. Use the manifest's `TEAMS_APP_ID` for `teamsManifestId` and its `BOT_APP_ID` for the Microsoft application identity. IT can then request and verify personal installations from setup. The same page covers [provider credentials and the optional free account](../../deploy/azure/onboarding.md#ai-connections).
+
 ## Try it
 
 Use Node.js 24, pnpm 10 and Poppler. Install the Company Brain first, because this package links to its source.

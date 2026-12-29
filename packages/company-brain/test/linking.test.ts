@@ -10,6 +10,7 @@ import {
   gemini,
   openAI,
   claudeAnswers,
+  grokAnswers,
   sourceManagement,
   type Library,
   type Authority,
@@ -43,12 +44,12 @@ const lead = {
 const project = { kind: "project", id: "PRJ-17" } as const;
 const withheld = { status: "insufficient_evidence" };
 
-test("the three provider adapters send numbered pairs and receive no authority or source metadata", async () => {
+test("the four provider adapters send numbered pairs and receive no authority or source metadata", async () => {
   const key = async () => "test-only";
   const sources = [oldText, currentText];
   const fetcher: typeof fetch = async (_, init) => {
     const body = JSON.parse(String(init?.body));
-    const input = JSON.parse(body.input ?? body.messages?.[0].content ?? body.contents[0].parts[0].text);
+    const input = JSON.parse(body.input?.[1]?.content ?? body.input ?? body.messages?.[0].content ?? body.contents[0].parts[0].text);
     assert.deepEqual(input, { question, sources, pairs: [[1, 2]] });
     const schema =
       body.text?.format.schema ??
@@ -69,6 +70,7 @@ test("the three provider adapters send numbered pairs and receive no authority o
     gemini(key, "gemini-test", fetcher),
     openAI(key, "test", fetcher),
     claudeAnswers(key, "claude-test", fetcher),
+    grokAnswers(key, "grok-test", fetcher),
   ]) {
     assert.deepEqual(await adapter.compare!(question, sources, [[1, 2]]), ["conflict"]);
   }

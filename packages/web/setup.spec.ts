@@ -22,15 +22,20 @@ test("the public landing page opens setup without exposing a disconnected sign-i
   expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
 });
 
-test("admin setup uses server status, scoped defaults and explicit PDF consent", async ({ page }) => {
+async function serveSetup() {
   // Serve the production UI with a test-only view, without calling Microsoft or a model provider.
   const server = fork("./test/setup-server.mjs");
   const show = async (view: SetupView) => {
     server.send(view);
     await once(server, "message");
   };
+  const [setupUrl] = await once(server, "message");
+  return { server, setupUrl, show };
+}
+
+test("admin setup uses server status, scoped defaults and explicit PDF consent", async ({ page }) => {
+  const { server, setupUrl, show } = await serveSetup();
   try {
-    const [setupUrl] = await once(server, "message");
     await show({ state: "signed-out" });
     await page.goto(setupUrl + "?lang=en&result=connected");
     await expect(page.getByRole("link", { name: "Sign in with Microsoft" })).toHaveAttribute("href", "/setup/microsoft?lang=en");
@@ -47,6 +52,7 @@ test("admin setup uses server status, scoped defaults and explicit PDF consent",
     await expect(page.locator("[name=apiKey]")).toHaveCount(0);
     await show({ ...admin, consent: true });
     await page.goto(setupUrl);
+    await expect(page.locator("[name=install],[name=approveFree],[value=cloudflare]")).toHaveCount(0);
     const key = page.getByLabel("API key");
     await page.getByLabel("Gemini").check();
     await key.fill("test-token");
@@ -113,6 +119,126 @@ test("admin setup uses server status, scoped defaults and explicit PDF consent",
     expect(request.method()).toBe("POST");
     expect(await request.headerValue("origin")).toBe(new URL(setupUrl).origin);
     expect(Object.fromEntries(new URLSearchParams(request.postData()!))).toEqual(await data());
+  } finally {
+    server.disconnect();
+  }
+});
+
+const connected = {
+  state: "admin", tenant: "00000000-0000-0000-0000-000000000001", organisation: "Test",
+  version: 0, csrf: "test-csrf", consent: true, phase: "draft", appReady: false, workerReady: false,
+  canInstall: true, freeAvailable: true, defaultDays: "30",
+  defaults: { claude: "claude-test", grok: "grok-test" },
+} satisfies SetupView;
+
+test("Claude and Grok need approved search keys, the free tier needs explicit permission and no keys", async ({ page }) => {
+  const { server, setupUrl, show } = await serveSetup();
+  try {
+    await show(connected);
+    await page.goto(setupUrl);
+    const save = page.getByRole("button", { name: "Save and start setup" });
+    const valid = () => save.evaluate(el => el.closest("form")!.checkValidity());
+    const data = () => save.evaluate(el => Object.fromEntries(new FormData(el.closest("form")!)));
+    const key = page.getByLabel("API key", { exact: true });
+    const searchKey = page.getByLabel("Search API key");
+    const search = page.getByRole("group", { name: "Search provider" });
+    const install = page.locator("[name=install]");
+    await page.getByLabel("SharePoint site URL").fill("https://test.sharepoint.com/sites/a");
+    await expect(install).not.toBeChecked();
+    await install.check();
+    await page.locator(".setup-advanced summary").click();
+    await page.getByLabel("Selected employees").check();
+    await expect(install).not.toBeChecked();
+    await page.getByLabel("Microsoft work sign-in addresses").fill("one@example.test");
+    await install.check();
+    await page.getByLabel("All active members, excluding guests", { exact: true }).check();
+    await expect(install).not.toBeChecked();
+    for (const provider of ["Claude", "Grok"]) {
+      await page.getByLabel(provider, { exact: true }).check();
+      await expect(key).toHaveValue("");
+      await expect(searchKey).toBeDisabled();
+      await key.fill("answer-test");
+      expect(await valid()).toBe(false);
+      await search.getByLabel("Gemini").check();
+      await searchKey.fill("search-test");
+      await search.getByLabel("OpenAI").check();
+      await expect(searchKey).toHaveValue("");
+      await expect(key).toHaveValue("answer-test");
+      await searchKey.fill("search-test");
+      expect(await valid()).toBe(true);
+      expect(await data()).toMatchObject({
+        provider: provider.toLowerCase(), model: provider.toLowerCase() + "-test", apiKey: "answer-test",
+        embeddingProvider: "openai", embeddingApiKey: "search-test",
+      });
+    }
+    await page.getByLabel("Llama 3.3 · Free tier").check();
+    await expect(page.getByText(/shared daily limit/)).toBeVisible();
+    await expect(page.getByText(/No API key needed.*never switches to a paid model automatically/)).toBeVisible();
+    await expect(page.locator("[name=apiKey],[name=model],[name=embeddingProvider],[name=embeddingApiKey]")).toHaveCount(0);
+    expect(await valid()).toBe(false);
+    await page.getByLabel(/I approve sending/).check();
+    await install.check();
+    expect(await valid()).toBe(true);
+    expect(await data()).toEqual({
+      csrf: connected.csrf, version: "0", lang: "en", action: "save", provider: "cloudflare",
+      approveFree: "yes", install: "yes", audience: "all", retentionDays: "30", site: "https://test.sharepoint.com/sites/a",
+    });
+    await show({ ...connected, freeAvailable: false, provider: "cloudflare", phase: "failed", site: "https://test.sharepoint.com" });
+    await page.goto(setupUrl + "?lang=ar&result=free");
+    await expect(page.getByRole("alert").filter({ hasText: "الفئة المجانية" })).toBeVisible();
+    await expect(page.locator("[name=provider]")).toHaveValue("cloudflare");
+    await expect(page.locator("[name=approveFree],[name=apiKey],[name=model]")).toHaveCount(0);
+  } finally {
+    server.disconnect();
+  }
+});
+
+test("Teams rollout tracks only verified counts, pauses while editing and retries the saved revision", async ({ page }) => {
+  const { server, setupUrl, show } = await serveSetup();
+  try {
+    const running = {
+      ...connected, version: 2, phase: "active", appReady: true, workerReady: true, installRequested: true,
+      provider: "grok", embeddingProvider: "gemini", model: "grok-test", site: "https://test.sharepoint.com",
+      installation: { state: "running", verified: 2, pending: 2, skipped: 1, failed: 0, total: 5 },
+    } satisfies SetupView;
+    const attention = { ...running, installation: { ...running.installation, state: "attention", pending: 0, failed: 2 } } satisfies SetupView;
+    await show(running);
+    await page.clock.install();
+    await page.goto(setupUrl);
+    await page.waitForLoadState("networkidle");
+    await expect(page.getByText("2 of 5")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry installation" })).toHaveCount(0);
+    const edit = page.getByText("Review or edit settings");
+    await edit.click();
+    await expect(page.locator("[name=provider]")).toHaveAttribute("type", "hidden");
+    await expect(page.locator("[name=embeddingProvider]")).toHaveValue("gemini");
+    await expect(page.locator("[name=embeddingApiKey]")).toHaveValue("");
+    await expect(page.locator("[name=embeddingApiKey]")).toHaveJSProperty("required", false);
+    await expect(page.locator("[name=install]")).toBeChecked();
+    await page.locator("[name=install]").uncheck();
+    await show(attention);
+    await page.clock.fastForward(15_001);
+    await expect(page.getByText(/Installing and checking/)).toBeVisible();
+    await expect(page.locator("[name=install]")).not.toBeChecked();
+    await edit.click();
+    await page.clock.fastForward(15_001);
+    const retry = page.getByRole("button", { name: "Retry installation" });
+    await expect(retry).toBeVisible();
+    await page.route(setupUrl + "/settings", route => route.fulfill({ status: 204 }));
+    const submitted = page.waitForRequest(setupUrl + "/settings");
+    await retry.click();
+    const request = await submitted;
+    expect(request.method()).toBe("POST");
+    expect(Object.fromEntries(new URLSearchParams(request.postData()!))).toEqual({
+      csrf: connected.csrf, version: "2", action: "retry", lang: "en",
+    });
+    await page.setViewportSize({ width: 320, height: 800 });
+    await show({ ...running, installation: { ...running.installation, verified: 4, pending: 0, state: "complete" } });
+    await page.goto(setupUrl + "?lang=ar");
+    await expect(page.getByText("4 من 5")).toBeVisible();
+    await expect(page.getByText(/اكتمل التحقّق/)).toBeVisible();
+    await expect(page.locator("[name=action][value=retry]")).toHaveCount(0);
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
   } finally {
     server.disconnect();
   }

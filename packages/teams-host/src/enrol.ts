@@ -1,15 +1,19 @@
 import { randomBytes } from "node:crypto";
 import type { Registry, Configuration } from "../../company-brain/src/enrolment.ts";
-import type { Setup } from "../../company-brain/src/setup-contract.ts";
+import { cloudflareModel } from "@diraya/company-brain";
+import type { Setup, Provider, EmbeddingProvider } from "../../company-brain/src/setup-contract.ts";
 import { enrolAuth, type EnrolSession } from "./enrol-auth.ts";
 import { member, siteLibrary, suggestedSites } from "./enrol-graph.ts";
 import { entra, entraKeys } from "./entra.ts";
 
 type Options = {
   origin: string; appId: string; secret: string;
-  defaults?: { gemini?: string; openai?: string }; defaultDays?: string;
+  defaults?: Partial<Record<Provider, string>>; defaultDays?: string;
+  manifest?: string;
+  freeAvailable?: boolean;
 };
-const fields = new Set(["csrf","lang","action","version","model","provider","apiKey","site","audience","employees","retentionDays","index"]);
+const fields = new Set(["csrf","lang","action","version","model","provider","apiKey","site","audience","employees","retentionDays","index",
+  "install","embeddingProvider","embeddingApiKey","approveFree"]);
 const bodyLimit = 16_384;
 async function submission(req: Request) {
   if (!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers.get("content-type") ?? "") ||
@@ -25,28 +29,43 @@ async function submission(req: Request) {
   return params;
 }
 
-// Metadata only. Never forward the company's key to a URL supplied by the browser.
-async function available(provider: string, model: string, apiKey: string, request: typeof fetch) {
-  const google = provider === "gemini";
-  if (!/^[\x21-\x7e]{1,2048}$/.test(apiKey) || !/^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(model) ||
-      (google && !/^gemini-[a-z0-9._-]+$/i.test(model))) return false;
-  const base = google ? "https://generativelanguage.googleapis.com/v1beta/models/" : "https://api.openai.com/v1/models/";
-  const response = await request(base + model, {
-    headers: google ? { "x-goog-api-key": apiKey } : { Authorization: "Bearer " + apiKey },
-    signal: AbortSignal.timeout(10000), redirect: "error", cache: "no-store",
+const endpoints = {
+  gemini: "https://generativelanguage.googleapis.com/v1beta/models/",
+  openai: "https://api.openai.com/v1/models/",
+  claude: "https://api.anthropic.com/v1/models/",
+  grok: "https://api.grok.com/v1/models/",
+};
+type External = keyof typeof endpoints;
+function validModel(provider: External, model: string) {
+  return /^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(model) && (provider === "openai" ||
+    (provider === "claude" ? /^claude-[a-z0-9.-]+$/i.test(model) :
+      model.toLowerCase().startsWith(provider + "-") && model.length > provider.length + 1));
+}
+
+// Send each key only to its selected provider and only for metadata.
+async function available(provider: External, model: string, apiKey: string, request: typeof fetch, embedding = false) {
+  if (!/^[\x21-\x7e]{1,2048}$/.test(apiKey) || !validModel(provider, model)) return false;
+  const headers: Record<string,string> = provider === "gemini" ? { "x-goog-api-key": apiKey } :
+    provider === "claude" ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" } :
+    { Authorization: "Bearer " + apiKey };
+  const response = await request(endpoints[provider] + model, {
+    headers, signal: AbortSignal.timeout(10000), redirect: "error", cache: "no-store",
   });
   if (!response.ok) return false;
   const data = await response.json();
-  return google ? data.name === "models/" + model && data.supportedGenerationMethods?.includes("generateContent") === true
-    : data.id === model && data.object === "model";
+  if (provider === "gemini") return data.name === "models/" + model &&
+    data.supportedGenerationMethods?.includes(embedding ? "embedContent" : "generateContent") === true;
+  if (provider === "claude") return data.type === "model" && data.id === model &&
+    data.capabilities?.structured_outputs?.supported !== false;
+  return data.id === model && data.object === "model";
 }
 
-export function createSetup(options: Options, registry: Pick<Registry,"get"|"save"|"register">,
+export function createSetup(options: Options, registry: Pick<Registry,"get"|"save"|"register"|"retry">,
     request: typeof fetch = fetch, authenticate = enrolAuth): Setup & { admin: ReturnType<typeof enrolAuth>["admin"] } {
   const { origin, appId, secret, defaults, defaultDays } = options;
   if ((defaultDays !== undefined && !/^(none|[1-9]\d{0,4})$/.test(defaultDays)) ||
-      (defaults?.gemini !== undefined && !/^gemini-[a-z0-9_.-]{1,121}$/i.test(defaults.gemini)) ||
-      (defaults?.openai !== undefined && !/^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(defaults.openai)))
+      (options.manifest !== undefined && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(options.manifest)) ||
+      (Object.keys(endpoints) as External[]).some(p => defaults?.[p] !== undefined && !validModel(p,defaults[p])))
     throw new Error("Check the onboarding model and retention defaults");
   const attempts = new Map<string, { tenant: string; actor: string; csrf: string; lang: string; until: number }>();
   const redirect = (location: string) => new Response(null, { status: 303, headers: { location } });
@@ -78,11 +97,27 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
     if (String(record.version) !== value("version")) return "stale";
     const { config } = record;
     const provider = value("provider"), audience = value("audience"), retentionDays = value("retentionDays");
-    if ((provider !== "openai" && provider !== "gemini") || (config && provider !== config.provider) ||
+    if ((provider !== "openai" && provider !== "gemini" && provider !== "claude" &&
+          provider !== "grok" && provider !== "cloudflare") || (config && provider !== config.provider) ||
         (audience !== "all" && audience !== "selected") || !/^(none|[1-9]\d{0,4})$/.test(retentionDays) ||
         (form.has("index") && (value("index") !== "yes" || config))) return "invalid";
-    const model = value("model") || defaults?.[provider] || "";
-    const apiKey = value("apiKey") || config?.apiKey || "";
+    const install = form.has("install");
+    if (install && (value("install") !== "yes" || !options.manifest)) return "install";
+    const free = provider === "cloudflare";
+    if (free && (!options.freeAvailable || form.has("apiKey") || form.has("model") ||
+        (!config && value("approveFree") !== "yes"))) return "free";
+    if (!free && form.has("approveFree")) return "invalid";
+    const model = free ? cloudflareModel : value("model") || defaults?.[provider] || "";
+    const apiKey = free ? "" : value("apiKey") || config?.apiKey || "";
+    let embeddingProvider: EmbeddingProvider | undefined, embeddingApiKey: string | undefined;
+    if (provider === "claude" || provider === "grok") {
+      const selected = value("embeddingProvider");
+      if ((selected !== "openai" && selected !== "gemini") ||
+          (config && selected !== config.embeddingProvider)) return "embedding";
+      embeddingProvider = selected;
+      embeddingApiKey = value("embeddingApiKey") || config?.embeddingApiKey;
+      if (!embeddingApiKey || apiKey === embeddingApiKey) return "embedding";
+    } else if (form.has("embeddingProvider") || form.has("embeddingApiKey")) return "invalid";
     const upns = [...new Set(value("employees").toLowerCase().split(/[,\n]/).map(x => x.trim()).filter(Boolean))];
     if ((audience === "selected") !== (upns.length > 0) || upns.length > 25 ||
         upns.some(x => !/^[^\s@/\\?#]+@[a-z0-9.-]+$/i.test(x))) return "employees";
@@ -95,10 +130,15 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
       for (let i = 0; i < upns.length; i += 5)
         employees.push(...await Promise.all(upns.slice(i, i+5).map(upn => member(connection.token, upn, request))));
     } catch { return "employees"; }
-    if (!await available(provider, model, apiKey, request).catch(() => false)) return "provider";
+    if (!free && !await available(provider, model, apiKey, request).catch(() => false)) return "provider";
+    if (embeddingProvider && embeddingApiKey) {
+      const embedding = embeddingProvider === "gemini" ? "gemini-embedding-2" : "text-embedding-3-small";
+      if (!await available(embeddingProvider, embedding, embeddingApiKey, request, true).catch(() => false)) return "embedding";
+    }
     if ((await auth.session(headers))?.csrf !== session.csrf) return "auth";
     return registry.save(tenant, record.version, {
-      actor, provider, model, apiKey, ...library, audience, employees, retentionDays,
+      actor, provider, model, apiKey, embeddingProvider, embeddingApiKey, ...library, audience, employees, retentionDays,
+      teams: install && options.manifest ? { manifest: options.manifest, appId } : undefined,
       indexRequested: config?.indexRequested ?? form.has("index"),
     });
   }
@@ -120,6 +160,8 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
         reason: timeout ? "start" : row?.phase === "failed" ? "provision" : undefined,
         appReady: !!row?.app, workerReady: !!row?.worker, indexRequested: c?.indexRequested,
         sourcesUrl: ready ? "/admin/sources" : undefined,
+        canInstall: !!options.manifest, installRequested: !!c?.teams, installation: row?.installation,
+        freeAvailable: !!options.freeAvailable, embeddingProvider: c?.embeddingProvider,
         provider: c?.provider, model: c?.model, site: c?.site, audience: c?.audience,
         employees: c?.employees.map(e => e.upn).join("\n"), retentionDays: c?.retentionDays,
         sites: row && !c ? await suggestedSites(session.access, request).catch(() => []) : [],
@@ -157,6 +199,14 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
       const session = await auth.session(req.headers);
       if (!session || form.get("csrf") !== session.csrf) return back(lang, "auth");
       if (form.get("action") === "consent") return redirect(consentUrl(session, lang));
+      if (form.get("action") === "retry") {
+        const record = await registry.get(session.tenant);
+        const approved = record?.config?.teams;
+        if (!approved || !options.manifest || approved.manifest !== options.manifest || approved.appId !== appId ||
+            !record || form.get("version") !== String(record.version)) return back(lang,"stale");
+        if (!await service(session).catch(() => null)) return back(lang,"consent");
+        return back(lang, await registry.retry(session.tenant,record.version) ? "saved" : "stale");
+      }
       if (form.get("action") !== "save") return back(lang,"invalid");
       return back(lang, await save(session, form, req.headers).catch(() => "unavailable"));
     },

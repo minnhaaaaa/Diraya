@@ -55,6 +55,7 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO diraya_control_app;
 SET search_path = public;
 \i /tmp/enrolment.sql
+\i /tmp/enrolment.sql
 GRANT SELECT, INSERT, UPDATE ON public.diraya_enrolments TO diraya_control_app;
 GRANT CONNECT ON DATABASE diraya_control TO excessive;
 GRANT USAGE ON SCHEMA public TO excessive;
@@ -199,7 +200,7 @@ for (const cloned of [false, true]) {
 await maintenance.end();
 console.log("Provisioning passed TLS, concurrency, binding, restricted access, substitution and restart checks.");
 
-// The same web and worker processes must discover two new organisations. Use
+// The same web and worker processes must discover three new organisations. Use
 // empty database-backed profiles with indexing off and block all HTTP calls.
 let calls = 0;
 globalThis.fetch = async () => { calls++; throw new Error("Unexpected external request"); };
@@ -207,7 +208,9 @@ const { control: openRegistry, selfService } = await import("./src/control.ts");
 const { createFleet } = await import("./src/fleet.ts");
 const common = {
   DIRAYA_CONTROL_URL: controlUrl, DIRAYA_SETUP_KEY: secret(), DIRAYA_ADMIN_ORIGIN: "https://probe.example",
-  DIRAYA_DATABASE_CA: ca, DIRAYA_DATABASE_POOL_SIZE: "8", DIRAYA_MAX_ORGANISATIONS: "2",
+  DIRAYA_DATABASE_CA: ca, DIRAYA_DATABASE_POOL_SIZE: "8", DIRAYA_MAX_ORGANISATIONS: "3",
+  DIRAYA_TEAMS_MANIFEST_ID: randomUUID(), DIRAYA_CLOUDFLARE_ACCOUNT_ID: randomBytes(16).toString("hex"),
+  DIRAYA_WORKERS_FREE_CONFIRMED: "true", DIRAYA_WORKERS_AI_TOKEN: secret(),
   DIRAYA_APP_ID: randomUUID(), DIRAYA_APP_SECRET: secret(), DIRAYA_BOT_TENANT_ID: randomUUID(),
   DIRAYA_SETUP_PROFILE: JSON.stringify({
     operations: ["sync", "index", "read", "generate"], workers: { librariesMs: 60000 },
@@ -225,9 +228,13 @@ const registry = webDb.registry, installer = setupDb.registry;
 const web = await createFleet("application", common, registry);
 const worker = await createFleet("worker", common, workerDb.registry);
 const refresh = () => Promise.all([web.refresh(), worker.refresh()]);
-const ids = [randomUUID(), randomUUID()];
+const ids = [randomUUID(), randomUUID(), randomUUID()];
+const { cloudflareModel } = await import("./src/cloudflare.ts");
 const configs = ids.map((_, i) => ({
-  actor: randomUUID(), apiKey: secret(), provider: i ? "openai" : "gemini", model: i ? "gpt-probe" : "gemini-probe",
+  actor: randomUUID(), apiKey: i === 2 ? "" : secret(),
+  provider: ["claude", "grok", "cloudflare"][i], model: ["claude-probe", "grok-probe", cloudflareModel][i],
+  embeddingProvider: ["gemini", "openai"][i], embeddingApiKey: i === 2 ? undefined : secret(),
+  teams: i === 0 ? { manifest: common.DIRAYA_TEAMS_MANIFEST_ID, appId: common.DIRAYA_APP_ID } : undefined,
   site: "https://probe.sharepoint.com", host: "probe.sharepoint.com", drive: randomUUID(),
   audience: "selected", employees: [{ id: randomUUID(), upn: "probe@example.invalid" }],
   retentionDays: "1", indexRequested: false,
@@ -253,11 +260,25 @@ try {
   const failed = await registry.get(lost);
   assert.equal(failed.phase, "failed");
   assert.equal(await registry.save(lost, failed.version, configs[ids.indexOf(lost)]), "saved");
-  assert.deepEqual(await Promise.all([installer.provisionOne(install), installer.provisionOne(install)]), [true, true]);
+  assert.deepEqual(await Promise.all(ids.map(() => installer.provisionOne(install))), [true, true, true]);
   assert.equal(await installer.provisionOne(install), false);
   assert((await registry.get(lost)).config.database === recovered);
   await refresh();
-  assert.equal(web.apps.size, 2);
+  assert.equal(web.apps.size, 3);
+  let writes = 0;
+  const take = () => workerDb.registry.rolloutOne((tenant, approval) => ({
+    async install(actor, beforePost) {
+      assert.equal(tenant, ids[0]);
+      assert.deepEqual(approval, configs[0].teams);
+      assert.equal(actor, configs[0].employees[0].id);
+      assert(await beforePost());
+      writes++;
+      return "verified";
+    },
+  }));
+  assert.deepEqual((await Promise.all([take(),take()])).sort(), [false,true]);
+  assert.equal(writes,1);
+  assert.equal((await registry.get(ids[0])).installation.verified, 1);
   for (const id of ids) {
     const saved = await registry.get(id);
     assert(saved.phase === "active" && saved.app && saved.worker);
@@ -271,6 +292,7 @@ try {
   const changed = await registry.get(ids[0]);
   assert(changed.config.database === original.config.database && changed.version === original.version + 1);
   assert(changed.app && changed.worker && !await previous.ready());
+  assert.equal(await take(), false);
   assert(web.apps.get(ids[1]) === other && await other.ready());
 } finally {
   await Promise.all([web.close(), worker.close()]);
@@ -282,7 +304,8 @@ const restored = await createFleet("application", common, restart.registry);
 const resumed = await createFleet("worker", common, restart.registry);
 try {
   await Promise.all([restored.refresh(), resumed.refresh()]);
-  assert.equal(restored.apps.size, 2);
+  assert.equal(restored.apps.size, 3);
+  assert.equal((await restart.registry.get(ids[0])).installation.state, "complete");
   for (const id of ids) {
     const current = await restart.registry.get(id);
     assert(current.app && current.worker && await restored.apps.get(id).ready());
@@ -293,5 +316,5 @@ try {
   await control.end();
 }
 assert.equal(calls, 0);
-console.log("Control grants, lost-result retry, two-directory activation, refresh and restart passed without HTTP.");
+console.log("Three provider configurations, concurrent rollout claims, refresh and restart passed without HTTP.");
 JS

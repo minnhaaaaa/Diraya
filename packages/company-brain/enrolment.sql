@@ -15,3 +15,8 @@ CREATE TABLE IF NOT EXISTS diraya_enrolments (
   CHECK ((phase='provisioning') = (lease IS NOT NULL AND until_at IS NOT NULL))
 );
 REVOKE ALL ON diraya_enrolments FROM PUBLIC;
+
+-- Reapply to upgrade an existing registry. IDs, intent and paging tokens
+-- stay inside the encrypted organisation envelope.
+ALTER TABLE diraya_enrolments ADD COLUMN IF NOT EXISTS install_after timestamptz;
+ALTER TABLE diraya_enrolments ADD COLUMN IF NOT EXISTS install_ticket uuid;

@@ -12,6 +12,7 @@ import {
   gemini,
   openAI,
   claudeAnswers,
+  grokAnswers,
   type OrchestrationLimits,
   type Models,
   type Library,
@@ -87,11 +88,11 @@ test("only complete verbatim interpretations are accepted, including exceptions 
   assert.equal(interpretedBrief("شكراً", result("conversation")), null);
 });
 
-test("OpenAI, Gemini and Claude receive only the opening message and a closed schema", async () => {
+test("OpenAI, Gemini, Claude and Grok receive only the opening message and a closed schema", async () => {
   const key = async () => "test-only";
   const request: typeof fetch = async (_, init) => {
     const b = JSON.parse(String(init?.body));
-    const input = JSON.parse(b.input ?? b.messages?.[0].content ?? b.contents[0].parts[0].text);
+    const input = JSON.parse(b.input?.[1]?.content ?? b.input ?? b.messages?.[0].content ?? b.contents[0].parts[0].text);
     const schema =
       b.text?.format.schema ?? b.output_config?.format.schema ?? b.generationConfig.responseJsonSchema;
     assert.deepEqual(input, { message });
@@ -115,6 +116,7 @@ test("OpenAI, Gemini and Claude receive only the opening message and a closed sc
     gemini(key, "gemini-test", request),
     openAI(key, "test", request),
     claudeAnswers(key, "claude-test", request),
+    grokAnswers(key, "grok-test", request),
   ]) {
     assert.deepEqual(await model.interpret!(message), mixed);
   }

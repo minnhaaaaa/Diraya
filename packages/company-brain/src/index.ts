@@ -112,9 +112,11 @@ export { assignmentMemory } from "./assignments.ts";
 export type * from "./assignments.ts";
 export { runWorker, runBackgroundWorker } from "./worker.ts";
 export { sharePoint } from "./sharepoint.ts";
-export { gemini } from "./gemini.ts";
+export { gemini, geminiEmbeddings } from "./gemini.ts";
 export { claudeAnswers } from "./claude.ts";
-export { openAI } from "./openai.ts";
+export { cloudflareModel, workersAI } from "./cloudflare.ts";
+export { grokAnswers } from "./responses.ts";
+export { openAI, openAIEmbeddings } from "./openai.ts";
 export type { Database } from "./db.ts";
 export type * from "./types.ts";
 export type { EntityLookup, Relationship, GraphModel } from "./graph.ts";
@@ -319,15 +321,16 @@ export function companyBrain({
     await guard("index");
     const source = await current(db, scope, space);
     if (!source) throw new Error("Source disconnected");
+    if ((models.pausedUntil?.() ?? 0) > Date.now()) return "idle" as const;
     // Lease a revision without holding a database transaction across external calls.
-    const { rows } = await db.query<FileRow>(
+    const { rows } = await db.query<FileRow & { attempts: number }>(
       `
       UPDATE brain_files SET attempts=attempts+1, retry_at=now()+interval '5 minutes'
       WHERE revision=(SELECT revision FROM brain_files
         WHERE generation=$1 AND status='pending' AND retry_at<=now() AND attempts<3
           AND ($2::uuid IS NULL OR revision=$2)
         ORDER BY retry_at,item LIMIT 1 FOR UPDATE SKIP LOCKED)
-      RETURNING item,etag,revision`,
+      RETURNING item,etag,revision,attempts`,
       [source.generation, revision ?? null],
     );
     const file = rows[0];
@@ -359,7 +362,15 @@ export function companyBrain({
       await guard("index");
       if (!(await library.isCurrent(file)) || !(await pending(file))) return "stale" as const;
       const batch = chunks.slice(i, i + 32).map((chunk) => readableText(chunk.text));
-      const result = await models.embed(batch, "passage");
+      const result = await models.embed(batch, "passage").catch(async error => {
+        const reset = models.pausedUntil?.();
+        if (!reset || reset <= Date.now()) throw error;
+        // A quota pause isn't a failed PDF. Release only this attempt's lease.
+        await db.query(`UPDATE brain_files SET attempts=attempts-1, retry_at=$3
+          WHERE revision=$1 AND attempts=$2 AND status='pending'`, [file.revision, file.attempts, new Date(reset)]);
+        return null;
+      });
+      if (!result) return "idle" as const;
       validateVectors(result, models.dimensions, batch.length);
       vectors.push(...result);
     }

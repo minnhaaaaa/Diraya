@@ -40,6 +40,8 @@ export interface Models {
   // Stable embedding model + revision, never the provider credential.
   space: string;
   dimensions: number;
+  // Known quota reset, in epoch milliseconds. Keep source reconciliation running.
+  pausedUntil?(): number | undefined;
   embed(texts: string[], kind: "query" | "passage"): Promise<number[][]>;
   // Report an explicit evidence gap separately from refusals or invalid output.
   generate(question: string, evidence: Evidence[], onMissingEvidence?: () => void): Promise<Claim[]>;
