@@ -41,9 +41,10 @@ export function workersAI(account: string, key: () => Promise<string>, request: 
         throw new Error("Invalid embeddings");
       return data;
     },
-    ...groundedAnswers(async (prompt, input, _name, schema) => {
+    ...groundedAnswers(async (prompt, input, name, schema) => {
       const result = await run(cloudflareModel, {
         messages: [{ role: "system", content: prompt }, { role: "user", content: JSON.stringify(input) }],
+        ...(name === "cited_answer" || name === "check_evidence" ? { temperature: 0 } : {}),
         response_format: { type: "json_schema", json_schema: schema }, max_tokens: 2000,
       });
       const output = result.response;
@@ -51,6 +52,6 @@ export function workersAI(account: string, key: () => Promise<string>, request: 
         try { return JSON.parse(output); } catch { return null; }
       }
       return output && typeof output === "object" && !Array.isArray(output) ? output : null;
-    }),
+    }, { numberedSources: true }),
   };
 }

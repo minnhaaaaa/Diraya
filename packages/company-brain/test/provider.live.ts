@@ -1,10 +1,13 @@
+import { lstatSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { gemini, openAI } from "../src/index.ts";
+import { parseEnv } from "node:util";
+import { cloudflareModel, gemini, openAI, workersAI } from "../src/index.ts";
 import { checkProvider } from "./provider-cases.ts";
 
 const provider = process.argv[2];
-if (provider !== "gemini" && provider !== "openai") throw new Error("Select a test provider");
+if (provider !== "gemini" && provider !== "openai" && provider !== "cloudflare")
+  throw new Error("Select a test provider");
 
 const flag = process.argv[3];
 if (process.argv.length > 4 || (flag !== undefined && flag !== "--access" && flag !== "--arabic"))
@@ -12,9 +15,25 @@ if (process.argv.length > 4 || (flag !== undefined && flag !== "--access" && fla
 const scope = flag === "--access" ? "access" : flag === "--arabic" ? "arabic" : "all";
 const limit = { access: 8, arabic: 14, all: 20 }[scope];
 
+// Read the confirmed Free account as one unit without exporting its token to PDF subprocesses.
+function workersFree() {
+  const file = ".env.cloudflare.local";
+  const stat = lstatSync(file);
+  if (!stat.isFile() || (stat.mode & 0o077) || stat.uid !== process.getuid?.())
+    throw new Error("Use an owner-only Cloudflare settings file");
+  const settings = parseEnv(readFileSync(file, "utf8"));
+  const account = settings.DIRAYA_CLOUDFLARE_ACCOUNT_ID;
+  const token = settings.DIRAYA_WORKERS_AI_TOKEN;
+  if (settings.DIRAYA_WORKERS_FREE_CONFIRMED !== "true" ||
+      !account || !/^[a-f0-9]{32}$/.test(account) || !token || !/^[\x21-\x7e]{1,2048}$/.test(token))
+    throw new Error("Configure and confirm a dedicated Workers Free account first");
+  return { account, token, base: "https://api.cloudflare.com/client/v4/accounts/" + account + "/ai/run/" };
+}
+
 test(provider + " bilingual answers, citations and abstentions on public facts", async (t) => {
-  const key = process.env["DIRAYA_TEST_" + provider.toUpperCase() + "_KEY"]?.trim();
-  const model = process.env["DIRAYA_TEST_" + provider.toUpperCase() + "_MODEL"]?.trim();
+  const free = provider === "cloudflare" ? workersFree() : undefined;
+  const key = free?.token ?? process.env["DIRAYA_TEST_" + provider.toUpperCase() + "_KEY"]?.trim();
+  const model = free ? cloudflareModel : process.env["DIRAYA_TEST_" + provider.toUpperCase() + "_MODEL"]?.trim();
   if (!key || !model) throw new Error("Configure a dedicated test project and model first.");
   let calls = 0;
   let nextStart = 0;
@@ -30,14 +49,30 @@ test(provider + " bilingual answers, citations and abstentions on public facts",
   }
   const request: typeof fetch = async (url, init) => {
     if (calls >= limit) throw new Error("Provider test request limit reached");
+    if (free && (init?.method !== "POST" || init.redirect !== "error" ||
+        (url !== free.base + cloudflareModel && url !== free.base + "@cf/baai/bge-m3")))
+      throw new Error("Unexpected Workers AI test destination");
     const start = performance.now();
     if (provider === "gemini") nextStart = start + 6200;
     const n = ++calls;
     const body = JSON.parse(String(init?.body));
-    const schema = body.generationConfig?.responseJsonSchema ?? body.text?.format?.schema;
+    const schema = body.generationConfig?.responseJsonSchema ?? body.text?.format?.schema ??
+      body.response_format?.json_schema;
     const action = !schema ? "embed" : schema.properties?.verdicts ? "verify" : "generate";
     try {
       const response = await fetch(url, init);
+      if (free) {
+        const data = await response.clone().json().catch(() => null);
+        const neurons = data?.result?.usage?.neurons;
+        const used = Number.isFinite(neurons) ? `, ${neurons.toFixed(2)} Neurons` : "";
+        const ms = Math.round(performance.now() - start);
+        t.diagnostic(`${n} ${action} HTTP ${response.status} body in ${ms} ms${used}`);
+        if (action === "generate") {
+          const id = data?.result?.response?.source_id;
+          if (typeof id === "string" && /^\d{1,2}$/.test(id)) t.diagnostic("Selected source ID " + id);
+        }
+        return response;
+      }
       const elapsed = Math.round(performance.now() - start);
       t.diagnostic(`${n} ${action} HTTP ${response.status} headers in ${elapsed} ms`);
       return response;
@@ -49,6 +84,7 @@ test(provider + " bilingual answers, citations and abstentions on public facts",
   t.after(() =>
     t.diagnostic("Provider requests attempted: " + calls + ", test pacing: " + Math.round(pauseMs) + " ms"),
   );
-  const adapter = provider === "gemini" ? gemini : openAI;
-  await checkProvider(t, adapter(testKey, model, request), scope);
+  const models = free ? workersAI(free.account, testKey, request) :
+    (provider === "gemini" ? gemini : openAI)(testKey, model, request);
+  await checkProvider(t, models, scope);
 });

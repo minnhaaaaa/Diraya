@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { companyBrain, type Library, type Models, type Request } from "../src/index.ts";
+import { companyBrain, workersAI, type Library, type Models, type Request } from "../src/index.ts";
 import { GenerationUnavailable, VerificationUnavailable } from "../src/answers.ts";
 import { ExpiredCursor } from "../src/sharepoint.ts";
 import { terms } from "../src/ranking.ts";
@@ -189,6 +189,38 @@ test("hybrid retrieval across real PostgreSQL, pgvector and PDF extraction", asy
     assert.deepEqual(await brain.ask(group, "Alpha"), noAnswer);
     revoked = false;
     assert.equal(calls, before);
+  });
+
+  await t.test("numbered sources are local to permitted results and still require live access and support", async () => {
+    let id = "2", verdict = "supported", checks = 0;
+    const adapter = workersAI("a".repeat(32), async () => "test-only", async (_, init) => {
+      const { messages } = JSON.parse(String(init?.body));
+      const input = JSON.parse(messages[1].content);
+      if (input.claims) {
+        checks++;
+        assert.equal(input.claims[0].quote, "Alpha");
+        if (checks === 2) revoked = true;
+        return Response.json({ success: true, result: { response: { verdicts: [verdict] } } });
+      }
+      assert.deepEqual(input.sources, [{ id: "1", text: "Alpha" }]);
+      return Response.json({ success: true, result: { response: { source_id: id, answer: "The result is Alpha." } } });
+    });
+    const subject = companyBrain({
+      ...options, models: { ...models, generate: adapter.generate, verify: adapter.verify },
+    });
+    const ask = () => subject.ask(group, "What is the result?");
+    assert.deepEqual(await ask(), noAnswer);
+    assert.equal(checks, 0);
+    id = "1";
+    verdict = "unsupported";
+    assert.deepEqual(await ask(), noAnswer);
+    verdict = "supported";
+    assert.deepEqual(await ask(), noAnswer);
+    assert.equal(checks, 2);
+    revoked = false;
+    const result = await ask();
+    assert.equal(result.status, "answered");
+    assert.equal(result.claims[0]?.citation.quote, "Alpha");
   });
 
   await t.test("reject incomplete assignment or audience data before a model call", async () => {

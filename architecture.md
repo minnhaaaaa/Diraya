@@ -114,6 +114,8 @@ When only one side of a disagreement governs, the answer model receives the rema
 
 Diraya maps each cited excerpt to its original page, checks its text and runs a separate support assessment. It withholds an answer if any claim fails or access changes. Each question carries a fixed audience and an assignment revision. The host must check both against the live assignment on each authorisation and again at delivery. Shared citations use only the final title and URL that all readers have in common. Teams membership and the first PDF lookup need live tenant verification. Mixed-region OCR and coverage beyond the first delegated search page remain open.
 
+With Workers AI, [numbered source selection](packages/company-brain/src/answers.ts) gives Llama a temporary list of permitted passages in the final presentation order. It may select one number or explicitly decline. Diraya uses its own copy of the selected text, page and version for verification and citation. A number from another question has no persistent meaning. The other providers continue to identify evidence by a phrase copied from a single passage.
+
 ### Company Brain sources
 
 In **Company Brain → Sources**, an authorised company administrator can connect each source independently. **Configure** opens the approved resources and the **Disconnect** action. Only the selected company is affected. AI provider selection is independent of source selection.

@@ -110,6 +110,24 @@ The isolated run extracted 33 passages from the original 12-page PDF. It indexed
 
 **24 December 2026 · Company Brain, partial evidence for checks 02 and 05.** The Anthropic model list confirmed access to Claude Haiku 5.5 with structured outputs. The [adapter tests](packages/company-brain/test/claude.test.ts) check the generation and verification budgets, evidence matching, verdict counts, refusals and quota errors. The Haiku 5.5 requests disable adaptive thinking. Type checking and all 49 offline tests passed. This check sent no source content and measured no answer latency.
 
+### Workers AI free-tier test
+
+**29 December 2026 · Partial evidence for checks 02 and 12.** All 20 requests to Cloudflare Workers Free succeeded at the API level. The [public test cases](packages/company-brain/test/provider-cases.ts) used a controlled library with two PDFs, eight pages and the [live adapter](packages/company-brain/src/cloudflare.ts) at `f960520`. No customer data, Microsoft tenant or hosted employee session was involved.
+
+- The main test used eight BGE-M3 calls and seven Llama 3.3 calls. BGE-M3 returned 14 vectors with 1,024 dimensions. Hybrid retrieval found the expected pages for **4/4** answerable questions covering two facts in English and Arabic. The passages ranked 1, 1, 3 and 1.
+- **1/4** answers passed the application checks. The English response “each reader’s” cited the right page but was incomplete. Three drafts failed [citation matching](packages/company-brain/src/answers.ts) before verification. One invented a phrase and two added punctuation around the quoted evidence. Llama explicitly returned empty evidence and answers on **2/2** unsupported questions.
+- A separate five-call generation experiment supplied all eight numbered passages and changed the prompt. Llama chose the correct source ID **4/4** times and declined one unsupported English question. This bypassed retrieval and verification. See the [full pipeline retest](#numbered-source-retest).
+- The Workers Free dashboard showed 151.97 of 10,000 daily Neurons used, including 0.21 for BGE-M3 and 151.76 for Llama. The Llama responses summed to 158.36 Neurons (90.29 main run, 68.07 experiment). The counters differ. Both were well within the free allowance. No paid upgrade or alternate provider was used.
+
+### Numbered source retest
+
+**29 December 2026 · Partial evidence for checks 02, 05, 06 and 12.** The [Cloudflare adapter](packages/company-brain/src/cloudflare.ts) now asks Llama to select a numbered passage from the permitted results. [Diraya](packages/company-brain/src/answers.ts) attaches the original evidence, checks the answer against it and rechecks access before delivery. Only an explicit zero selection with an empty answer counts as a model refusal.
+
+- The [live test](packages/company-brain/test/provider.live.ts) used [two public facts in English and Arabic](packages/company-brain/test/provider-cases.ts). Each run extracted eight pages from two PDFs into a fresh PGlite library with pgvector. BGE-M3 and keyword search with reciprocal rank fusion placed the supporting passages at ranks 1, 1, 3 and 1 in the final run.
+- **4/4** final answers matched the expected fact, original text, document, page and version. Both unsupported questions received explicit refusals. One intermediate run withheld the English access answer at verification. After reducing randomness, both access questions passed a focused retest and the full run. The final English answer preserved “each reader” but used the less precise “eligibility” for access permission.
+- Workers Free returned HTTP 200 for all 80 requests across four full runs and one focused run, including 18 requests in the final run. The dashboard showed 478.11 of 10,000 daily Neurons at review. Llama response counts for the retests alone summed to 502.23 Neurons, excluding embeddings. These readings differ. No paid provider was used.
+- Type checks, 388 Company Brain tests and three Teams provider tests passed locally, including [invalid selections](packages/company-brain/test/cloudflare.test.ts) and [access changes](packages/company-brain/test/brain.test.ts). The models were live. The library and identities were controlled. Deployment and a live Microsoft tenant walkthrough remain untested.
+
 ### Before multiplayer
 
 **26 December 2026 · Company Brain, partial evidence for checks 04, 05, 06 and 07.** The server now requires an assignment revision alongside the audience. Type checking and 55 offline tests passed. Six [audience and citation tests](packages/company-brain/test/brain.test.ts) cover incomplete context, membership changes during a question, stale assignment versions, fresh retrieval after a join, access loss and different citation metadata between readers. The tests used controlled identities and provider replies. The live checks below remain open.

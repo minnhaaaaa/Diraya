@@ -5,7 +5,11 @@ import { cloudflareModel, workersAI } from "../src/cloudflare.ts";
 test("the free model uses one account for multilingual retrieval, grounded answers and verification", async () => {
   const account = "e".repeat(32);
   const base = "https://api.cloudflare.com/client/v4/accounts/" + account + "/ai/run/";
-  const text = "المشاركة تتطلب موافقة كل قارئ";
+  const text = "المشاركة تتطلب موافقة كل قارئ.";
+  const passages = [
+    { id: 357, text: "المشاركة تتطلب ملفًا." },
+    { id: 813, text: "\u200f" + text },
+  ];
   const model = workersAI(account, async () => "dedicated-token", async (url, init) => {
     assert.equal(init?.redirect,"error");
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer dedicated-token");
@@ -15,17 +19,86 @@ test("the free model uses one account for multilingual retrieval, grounded answe
       return Response.json({ success:true, result:{ data:[Array(1024).fill(1)] } });
     }
     assert.equal(url,base + cloudflareModel);
+    assert.equal(body.temperature, 0);
     assert.equal(body.response_format.type, "json_schema");
     assert.ok(body.messages[1].content.includes(text));
-    const verify = body.response_format.json_schema.properties.verdicts;
-    return Response.json({ success:true, result:{ response:verify ? { verdicts:["supported"] } :
-      JSON.stringify({ evidence: "كل قارئ", answer:text }) } });
+    const schema = body.response_format.json_schema;
+    const input = JSON.parse(body.messages[1].content);
+    if (schema.properties.verdicts) {
+      assert.deepEqual(input.claims, [{ statement: text, quote: text }]);
+      return Response.json({ success: true, result: { response: { verdicts: ["supported"] } } });
+    }
+    assert.equal(input.language, "Arabic");
+    assert.deepEqual(input.sources, [{ id: "1", text: passages[0]!.text }, { id: "2", text }]);
+    assert.doesNotMatch(body.messages[1].content, /357|813/);
+    assert.equal(schema.additionalProperties, false);
+    assert.equal(schema.properties.source_id.type, "string");
+    assert.deepEqual(schema.properties.source_id.enum, ["0", "1", "2"]);
+    return Response.json({ success: true, result: { response: JSON.stringify({ source_id: "2", answer: text }) } });
   });
   assert.equal((await model.embed([text],"query"))[0]?.length,model.dimensions);
-  const claims = await model.generate("من يجب أن يوافق؟", [{ id:5, text }]);
-  assert.equal(claims[0]?.evidence,5);
+  const claims = await model.generate("من يجب أن يوافق؟", passages);
+  assert.deepEqual(claims, [{ evidence: 813, quote: passages[1]!.text, statement: text }]);
   assert.deepEqual(await model.verify("من يجب أن يوافق؟",claims),[true]);
   assert.ok(model.interpret && model.plan && model.verifyObjective);
+});
+
+test("mixed-language terminology comes from the question and evidence, never the system prompt", async () => {
+  const model = workersAI("a".repeat(32), async () => "test-only", async (_, init) => {
+    const { messages } = JSON.parse(String(init?.body));
+    assert.doesNotMatch(messages[0].content, /Data Sync|Unknown Product/i);
+    const input = JSON.parse(messages[1].content);
+    assert.equal(input.language, "Arabic");
+    assert.deepEqual(input.originalTerms, ["Data Sync"]);
+    return Response.json({ success: true, result: { response: { source_id: "1", answer: "تعمل خدمة Data Sync يوميًا." } } });
+  });
+  const text = "The data sync service runs every day.";
+  const claims = await model.generate("متى تعمل خدمة Data Sync مقارنةً بخدمة Unknown Product؟", [{ id: 10, text }]);
+  assert.equal(claims[0]?.quote, text);
+});
+
+test("only an explicit numbered abstention signals missing evidence", async () => {
+  let calls = 0, gaps = 0;
+  let response: unknown;
+  const model = workersAI("c".repeat(32), async () => "test-only", async () => {
+    calls++;
+    return Response.json({ success: true, result: { response } });
+  });
+  const answer = "Every reader must approve.";
+  const passages = [{ id: 42, text: answer }];
+  const gap = () => { gaps++; };
+  const generate = () => model.generate("Who must approve?", passages, gap);
+  assert.deepEqual(await model.generate("Who must approve?", [], gap), []);
+  assert.equal(calls, 0);
+  for (response of [
+    null, "malformed", [], { answer }, { evidence: "reader", answer },
+    { source_id: "1", answer, quote: "fabricated" },
+    { source_id: "1", answer: " " }, { source_id: "1", answer: 123 },
+    { source_id: "0", answer: " " }, { source_id: "0", answer: "", extra: true },
+    ...[0, 1, "0", "2", "42", "01", "1.0", "+1", " 1", "١"].map(source_id => ({ source_id, answer })),
+  ]) assert.deepEqual(await generate(), [], JSON.stringify(response));
+  assert.equal(gaps, 0);
+  response = { source_id: "0", answer: "" };
+  assert.deepEqual(await generate(), []);
+  assert.equal(gaps, 1);
+  response = { source_id: "1", answer };
+  assert.deepEqual(await generate(), [{ evidence: 42, quote: answer, statement: answer }]);
+  assert.equal(gaps, 1);
+});
+
+test("short sentences are valid but reader fragments in either language cannot trigger a lookup", async () => {
+  for (const [question, sentence, fragments] of [
+    ["Who can read it?", "Everyone can.", ["each reader’s", "each reader's", "Each reader."]],
+    ["من يستطيع قراءته؟", "يستطيع الجميع.", ["كل قارئ", "كل قارئ."]],
+  ] as const) {
+    let answer: string = sentence;
+    const model = workersAI("b".repeat(32), async () => "test-only", async () =>
+      Response.json({ success: true, result: { response: { source_id: "1", answer } } }));
+    const quote = "Every reader has access";
+    const generate = () => model.generate(question, [{ id: 7, text: quote }], () => assert.fail("unexpected lookup"));
+    assert.deepEqual(await generate(), [{ evidence: 7, quote, statement: sentence }]);
+    for (answer of fragments) assert.deepEqual(await generate(), [], answer);
+  }
 });
 
 test("daily quota stops all clients on that account until UTC reset, with no paid fallback", async t => {

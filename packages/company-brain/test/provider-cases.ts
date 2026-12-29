@@ -58,6 +58,7 @@ export async function checkProvider(
   t.after(() => db.close());
   await db.exec(await readFile(new URL("../schema.sql", import.meta.url), "utf8"));
   let retrieved: string[] = [];
+  let explicitGap = false;
   let stage = "indexing";
   const brain = companyBrain({
     db,
@@ -66,14 +67,21 @@ export async function checkProvider(
     retryVerification: scope !== "access",
     models: {
       ...models,
-      async generate(question, passages) {
+      async generate(question, passages, onMissingEvidence) {
         stage = "answer generation";
         retrieved = passages.map((p) => readableText(p.text));
-        return models.generate(question, passages);
+        return models.generate(question, passages, () => {
+          explicitGap = true;
+          onMissingEvidence?.();
+        });
       },
       async verify(question, claims) {
         stage = "answer verification";
-        return models.verify(question, claims);
+        const verdicts = await models.verify(question, claims);
+        // Public fixtures only. Keep a rejected translation available for review.
+        for (const [i, claim] of claims.entries())
+          if (verdicts[i] !== true) t.diagnostic("Withheld draft: " + claim.statement);
+        return verdicts;
       },
     },
     library: {
@@ -106,6 +114,7 @@ export async function checkProvider(
     if (scope === "access" && fact !== access) continue;
     if (scope === "arabic" && !arabic) continue;
     retrieved = [];
+    explicitGap = false;
     stage = "retrieval";
     const result = await brain.ask(context, question).catch((error) => {
       t.diagnostic("Interrupted during " + stage + " for " + question);
@@ -116,7 +125,11 @@ export async function checkProvider(
     await t.test(question, (sample) => {
       if (result instanceof Error) throw result;
       assert.equal(retrieved.length, 6);
-      if (!fact) return assert.equal(result.status, "insufficient_evidence");
+      if (!fact) {
+        assert.equal(result.status, "insufficient_evidence");
+        assert.ok(explicitGap, "Invalid output or a rejected answer is not an explicit abstention");
+        return;
+      }
       const position = retrieved.indexOf(fact) + 1;
       assert.ok(position, "Expected passage missing from RRF shortlist");
       sample.diagnostic("Supporting passage at rank " + position);
@@ -129,12 +142,18 @@ export async function checkProvider(
       assert.equal(citation.title, fact === ranking ? "retrieval" : "permissions");
       assert.equal(citation.page, fact === ranking ? 2 : 3);
       assert.equal(citation.version, "v1");
+      sample.diagnostic(`Verified ${citation.title} page ${citation.page}, version ${citation.version}`);
       assert.match(statement, arabic ? /\p{Script=Arabic}/u : /\p{Script=Latin}/u);
       if (fact === ranking) assert.ok(terms(statement).includes("60"));
       else if (arabic) {
         assert.match(terms(statement).join(" "), /(?:^| )[لوفب]?(?:كل|جميع|كافة|الجميع)(?: |$)/u);
         assert.match(statement, /قارئ|قراء|ملف/u);
-      } else assert.match(statement, /\b(every\w*|all|each)\b/i);
+        assert.match(statement, /صلاحية|صلاحي[ات]|وصول|فتح|إذن|اذن|قراءة|اطّ?لاع/u);
+      } else {
+        assert.match(statement, /\b(every\w*|all|each)\b/i);
+        assert.match(statement, /\b(?:access|open|read|permission|permissions|authori[sz]ed)\b/i);
+        assert.doesNotMatch(statement, /\bvalidity of (?:each|every|all) (?:reader|person|user)/i);
+      }
     });
   }
 }
