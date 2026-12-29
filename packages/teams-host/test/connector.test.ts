@@ -89,3 +89,12 @@ test("lay out Arabic cards right to left and refuse unsafe links", () => {
   assert.ok(!card.includes('"type":"TextBlock"'));
   assert.throws(() => answerReply(answer("javascript:alert(1)"), "en"), /Invalid source link/);
 });
+
+test("group updates target the confirmed bot message and accept an empty update receipt",async () => {
+  const {calls,send} = network(() => new Response(null,{status:204}));
+  assert.equal(await send(to,reply,"bot/board"),"bot/board");
+  const {url,init}=calls[1]!;
+  assert.equal(init.method,"PUT");
+  assert.ok(url.endsWith("/activities/bot%2Fboard"));
+  assert.equal(JSON.parse(String(init.body)).replyToId,undefined);
+});

@@ -26,6 +26,10 @@ param retentionDays string
 @minValue(1)
 @maxValue(100)
 param poolSize int = 5
+@description('Bind the same approved Teams policy to both processes.')
+param enableTeamsPolicy bool = false
+@description('Separate existing worker identity for delegated refresh grants. Leave empty for library sync only.')
+param backgroundIdentityName string = ''
 
 resource hosting 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: environmentName
@@ -42,13 +46,23 @@ resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' 
 
 var origin = 'https://${name}.${hosting.properties.defaultDomain}'
 var roles = ['application', 'worker']
-var sharedSecrets = [
+var enableBackgroundGrants = !empty(backgroundIdentityName) && toLower(backgroundIdentityName) != toLower(identityName)
+var roleIdentities = {
+  application: identity.id
+  worker: enableBackgroundGrants ? resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', backgroundIdentityName) : identity.id
+}
+var workerSecrets = enableBackgroundGrants ? [
+  { name: 'DIRAYA_BACKGROUND_GRANTS', secretRef: 'diraya-background-grants' }
+] : []
+var sharedSecrets = concat([
   { name: 'DIRAYA_DATABASE_URL', secretRef: 'diraya-database-url' }
   { name: 'DIRAYA_ORGANISATION', secretRef: 'diraya-organisation' }
   { name: 'DIRAYA_APP_SECRET', secretRef: 'diraya-app-secret' }
   { name: 'DIRAYA_MODEL_API_KEY', secretRef: 'diraya-model-api-key' }
   { name: 'DIRAYA_EMPLOYEES', secretRef: 'diraya-employees' }
-]
+], (enableTeamsPolicy || enableBackgroundGrants) ? [
+  { name: 'DIRAYA_TEAMS_POLICY', secretRef: 'diraya-teams-policy' }
+] : [])
 var appSecrets = [
   { name: 'DIRAYA_SOURCE_ADMINS', secretRef: 'diraya-source-admins' }
 ]
@@ -92,7 +106,7 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [for role in roles: {
   identity: {
     type: 'UserAssigned'
     userAssignedIdentities: {
-      '${identity.id}': {}
+      '${roleIdentities[role]}': {}
     }
   }
   properties: {
@@ -106,12 +120,12 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [for role in roles: {
         transport: 'auto'
       } : null
       registries: [
-        { server: registry.properties.loginServer, identity: identity.id }
+        { server: registry.properties.loginServer, identity: roleIdentities[role] }
       ]
-      secrets: [for item in concat(sharedSecrets, role == 'application' ? appSecrets : []): {
+      secrets: [for item in concat(sharedSecrets, role == 'application' ? appSecrets : workerSecrets): {
         name: item.secretRef
         keyVaultUrl: '${vault.properties.vaultUri}secrets/${item.secretRef}'
-        identity: identity.id
+        identity: roleIdentities[role]
       }]
     }
     template: {
@@ -123,7 +137,7 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [for role in roles: {
           name: role
           image: '${registry.properties.loginServer}/diraya/${role}@${role == 'application' ? applicationDigest : workerDigest}'
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(sharedEnv, sharedSecrets, role == 'application' ? concat(appEnv, appSecrets) : [])
+          env: concat(sharedEnv, sharedSecrets, role == 'application' ? concat(appEnv, appSecrets) : workerSecrets)
           probes: role == 'application' ? probes : []
         }
       ]

@@ -57,7 +57,10 @@ try {
     console.log("Organisation settings, PostgreSQL, pgvector, Poppler and Arabic/English OCR checks passed");
   } else if (process.argv[2] === "check-host") {
     // Validate both entry points, including the Teams schema. No listeners or sync jobs.
+    const selected = process.argv[3];
+    if (selected && !["application", "worker"].includes(selected)) throw new Error("Unknown host role");
     for (const role of ["application", "worker"] as const) {
+      if (selected && selected !== role) continue;
       const runtime = await openRuntime(role);
       await runtime.close();
       console.log("Diraya " + role + " host check passed");

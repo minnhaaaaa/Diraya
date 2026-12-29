@@ -202,6 +202,24 @@ test("the production host persists a permitted selection, hides credentials and 
     admin: panel.admin, command: { action: "disconnect", source: "sharepoint", revision: row.revision },
   }), null);
   assert.deepEqual((await db.query("SELECT drive FROM brain_sources")).rows, [{ drive: "approved" }]);
+  const policy = {revision:"pilot",outlook:true,chats:[{id:"room",label:"Permitted chat"}]};
+  const configured = await createHost("application", db, {...settings,DIRAYA_TEAMS_POLICY:JSON.stringify(policy)});
+  const connectors = configured.host.admin!.connectors;
+  const admin = {tenant,actor};
+  assert.deepEqual(await connectors.teams!.inspect(admin),{state:"restricted"});
+  app.state.user = "subject";
+  const second = await (await app.begin(configured.adminSignIn!))();
+  assert.equal(second.status,303);
+  assert.deepEqual(await connectors.teams!.inspect(admin), {state:"granted",options:policy.chats});
+  assert.deepEqual(await connectors.outlook!.inspect(admin), {state:"granted",
+    options:[{id:"me",label:"Each employee’s own mailbox"}]});
+  const offline = {...settings,DIRAYA_ORGANISATION:JSON.stringify({...profile,
+    limits:{...profile.limits,maxReplans:1},workers:{assignmentsMs:1000}}),
+    DIRAYA_TEAMS_POLICY:JSON.stringify({...policy,background:{actors:[actor],until:"2027-01-20T10:00:00Z"}})};
+  await assert.rejects(createHost("worker",db,offline),/DIRAYA_BACKGROUND_GRANTS/);
+  const granted = {...offline,DIRAYA_BACKGROUND_GRANTS:JSON.stringify({[actor]:"offline"})};
+  await assert.rejects(createHost("application",db,granted),/Unexpected worker credentials/);
+  assert.ok((await createHost("worker",db,granted)).host.teams.authorizeBackground);
   const worker = await createHost("worker", db, settings);
   assert.equal(worker.adminSession, undefined);
   assert.equal(worker.host.admin, undefined);

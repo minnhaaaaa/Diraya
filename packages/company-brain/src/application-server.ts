@@ -1,14 +1,15 @@
 import type { Database } from "./db.ts";
 import type { productionMicrosoft365 } from "./production.ts";
 import type { Application } from "./application.ts";
-import type { Deployment, Received } from "./runtime.ts";
+import type { Deployment, Interactions, Received } from "./runtime.ts";
 
 export function application<Session, Admin>(
   db: Database,
   service: Pick<
     Awaited<ReturnType<typeof productionMicrosoft365<Session, Admin>>>,
     "personal" | "sourceRequest"
-  >,
+  > &
+    Partial<Interactions<Session, Admin>>,
   deployment: Deployment<Session, Admin>,
   close: () => Promise<void>,
 ) {
@@ -25,6 +26,13 @@ export function application<Session, Admin>(
   }
 
   const answer = async ({ session, event }: Received<Session>) => {
+    if (deployment.interact) {
+      const { collaboration, watches } = service;
+      if (!collaboration || !watches) return 503;
+      const handled = await deployment.interact({ session, event }, { collaboration, watches });
+      if (typeof handled === "number") return handled;
+      if (handled) event = handled;
+    }
     const result = await service.personal(session, event);
     if (!("card" in result)) {
       if (result.status !== "in_progress") await deployment.undelivered?.(session, result.status);

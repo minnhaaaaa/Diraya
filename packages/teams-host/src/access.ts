@@ -1,0 +1,198 @@
+import { selectedResources, type ProcessRole, type ProductionHost } from "@diraya/company-brain";
+import type { Session, Settings } from "./deployment.ts";
+import { destination, mailbox } from "./permissions.ts";
+
+type Host = ProductionHost<Session>;
+export function access(role: ProcessRole, settings: Settings) {
+  const { db, tenant, drives, accounts, policy, limits, request } = settings;
+  const enabled = (actor: string) => settings.eligible(tenant, actor);
+  const group = (id: string) => policy?.groups?.some((g) => g.id === id) === true;
+  const background = (actor: string) =>
+    !!policy?.background &&
+    policy.background.actors.includes(actor) &&
+    Date.parse(policy.background.until) > Date.now();
+  const pending = new Map<string, ReturnType<typeof accounts.background>>();
+  async function reader(actor: string) {
+    if ((await enabled(actor)) !== true) return null;
+    if (role === "application") return accounts.employee(actor);
+    const grant = settings.backgroundGrants?.[actor];
+    if (!background(actor) || !grant) return null;
+    let task = pending.get(actor);
+    if (task && (await task).until <= Date.now() + 30_000) {
+      if (pending.get(actor) === task) pending.delete(actor);
+      task = pending.get(actor);
+    }
+    if (!task) {
+      task = accounts.background(actor, grant, !!policy?.groups?.length);
+      pending.set(actor, task);
+    }
+    try {
+      const result = await task;
+      if (result.until > Date.now() + 30_000) return result.token;
+    } catch (error) {
+      pending.delete(actor);
+      throw error;
+    }
+    pending.delete(actor);
+    return null;
+  }
+  const authorize: Host["brain"]["authorize"] = async (scope, action, q) => {
+    if (scope.tenant !== tenant || !drives.includes(scope.drive)) return false;
+    if (!q) return role === "worker" && ["connect", "sync", "index", "extract"].includes(action);
+    if (!["read", "generate", "compare"].includes(action) || !q.audience.includes(q.actor)) return false;
+    if (role === "worker" && !background(q.actor)) return false;
+    if (!/^[0-9a-f-]{36}$/i.test(q.assignment) || !/^[1-9]\d*$/.test(q.assignmentRevision)) return false;
+    if (!(await Promise.all(q.audience.map(enabled))).every((v) => v === true)) return false;
+    const {
+      rows: [assignment],
+    } = await db.query<{ owner_id: string; destination: string; audience: string[] }>(
+      `SELECT a.owner_id,g.destination,g.audience FROM assignments a LEFT JOIN assignment_groups g
+       ON g.tenant=a.tenant AND g.assignment=a.id AND g.revision=a.revision AND g.status='active'
+       WHERE a.tenant=$1 AND a.id=$2 AND a.revision=$3
+       AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())`,
+      [tenant, q.assignment, q.assignmentRevision],
+    );
+    if (!assignment) return false;
+    if (q.audience.length === 1 && assignment.owner_id === q.actor) return true;
+    if (!group(assignment.destination) || !assignment.audience.includes(q.actor)) return false;
+    // A single contributor may preview evidence privately. Shared reads require
+    // the exact saved audience, independently rechecked against Graph by the core.
+    return (
+      q.audience.length === 1 ||
+      JSON.stringify([...q.audience].sort()) === JSON.stringify([...assignment.audience].sort())
+    );
+  };
+  const orchestration: Host["brain"]["orchestration"] = async (scope, q) => {
+    if (
+      scope.tenant !== tenant ||
+      !drives.includes(scope.drive) ||
+      !(await enabled(q.actor)) ||
+      (role === "worker" && !background(q.actor))
+    )
+      return null;
+    const personal = q.audience.length === 1 && q.audience[0] === q.actor;
+    let backup: string | undefined;
+    if (!personal && policy?.groups?.some((g) => g.backup)) {
+      const {
+        rows: [row],
+      } = await db.query<{ destination: string }>(
+        "SELECT destination FROM assignment_groups WHERE tenant=$1 AND assignment=$2 AND revision=$3 AND status='active'",
+        [tenant, q.assignment, q.assignmentRevision],
+      );
+      const approved = policy.groups.find((g) => g.id === row?.destination)?.backup;
+      if (approved && approved !== q.actor && q.audience.includes(approved)) backup = approved;
+    }
+    const route = personal ? destination(policy, q.actor, q.purpose) : undefined;
+    if (personal && q.purpose.startsWith("Approved assignment ") && (!route || role !== "application"))
+      return null;
+    return {
+      ...limits,
+      revision: JSON.stringify([limits.revision, policy?.revision]),
+      tools: limits.tools.filter((tool) => {
+        if (tool === "outlook") return personal && policy?.outlook === true;
+        if (tool === "teams") return personal && !!policy?.chats?.length;
+        return ["search", "procedure", "review"].includes(tool);
+      }),
+      ...(limits.maxReplans
+        ? { humanInput: { responder: q.actor, ...(backup ? { escalateTo: backup } : {}) } }
+        : {}),
+      objectiveVerification:
+        route?.mail?.action === "outlook_send"
+          ? { outlookSendIntent: route.key }
+          : route?.mail
+            ? { outlookDraftIntent: route.key }
+            : route
+              ? "destination"
+              : "research",
+      ...(route?.documents?.length
+        ? { documentIntents: route.documents.map((_, i) => route.key + "-" + i) }
+        : {}),
+    };
+  };
+  const microsoftMessages: Host["brain"]["microsoftMessages"] =
+    policy && role === "application" && (policy.outlook || policy.chats?.length)
+      ? {
+          request,
+          async delegated(org, source, q) {
+            if (
+              tenant !== org ||
+              q.audience.length !== 1 ||
+              q.audience[0] !== q.actor ||
+              !limits.tools.includes(source)
+            )
+              return null;
+            const token = await reader(q.actor);
+            if (!token) return null;
+            const resources = (await selectedResources(db, tenant, source)).filter((id) =>
+              source === "teams"
+                ? policy.chats?.some((chat) => chat.id === id)
+                : policy.outlook && id === mailbox,
+            );
+            return resources.length
+              ? { tenant, actor: q.actor, revision: policy.revision, resources, token }
+              : null;
+          },
+        }
+      : undefined;
+  const collaboration: Host["teams"]["collaboration"] = policy?.groups?.length
+    ? {
+        request,
+        async rosterGrant(org, actor) {
+          const token = org === tenant ? await reader(actor) : null;
+          return token ? { tenant, actor, token } : null;
+        },
+        async authorize({ chat, destination, audience, action, lead }) {
+          if (
+            chat.tenant !== tenant ||
+            !group(destination) ||
+            !audience.includes(chat.actor) ||
+            (chat.kind === "group" && chat.conversation !== destination)
+          )
+            return false;
+          if (["pause", "resume", "handoff", "cancel"].includes(action) && chat.actor !== lead) return false;
+          const backup = policy.groups?.find((g) => g.id === destination)?.backup;
+          if (action === "redirect" && chat.actor !== lead && chat.actor !== backup) return false;
+          if (action === "takeover" && backup !== chat.actor) return false;
+          return (await Promise.all(audience.map(enabled))).every((v) => v === true);
+        },
+        allowText: (_, text) => settings.allowText(text),
+        async authorizeMailbox({ chat, audience, destination }, { contributor, source, phase, excerpt }) {
+          return (
+            !!policy.shareMail &&
+            group(destination) &&
+            source === "outlook" &&
+            audience.includes(contributor) &&
+            (phase !== "search" || (chat.kind === "personal" && chat.actor === contributor)) &&
+            !!(await reader(contributor)) &&
+            (await selectedResources(db, tenant, source)).includes(mailbox) &&
+            (excerpt === undefined || (await settings.allowText(excerpt)))
+          );
+        },
+      }
+    : undefined;
+  const authorizeBackground: Host["teams"]["authorizeBackground"] = policy?.background
+    ? async (target, action) => {
+        if (target.tenant !== tenant || !drives.includes(target.drive) || !(await enabled(target.actor)))
+          return false;
+        if (action === "stop") return role === "application";
+        if (
+          (action === "resume") !== (role === "worker") ||
+          !background(target.actor) ||
+          (target.kind === "group" && !group(target.conversation))
+        )
+          return false;
+        const { rows } = await db.query(
+          `SELECT 1 FROM assignments a JOIN assignment_revisions r
+         ON r.tenant=a.tenant AND r.assignment=a.id AND r.revision=a.revision
+         LEFT JOIN assignment_groups g ON g.tenant=a.tenant AND g.assignment=a.id AND g.revision=a.revision
+         WHERE a.tenant=$1 AND a.id=$2 AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())
+         AND r.purpose NOT LIKE 'Approved assignment %' AND
+           (($5='personal' AND a.owner_id=$3 AND a.conversation=$4) OR
+            ($5='group' AND g.destination=$4 AND $3=ANY(g.audience) AND g.status='active'))`,
+          [tenant, target.assignment, target.actor, target.conversation, target.kind],
+        );
+        return rows.length === 1 && !!(await reader(target.actor));
+      }
+    : undefined;
+  return { authorize, orchestration, microsoftMessages, collaboration, authorizeBackground, reader, group };
+}

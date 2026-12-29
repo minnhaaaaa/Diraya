@@ -1,6 +1,6 @@
 # Host Diraya on Azure Container Apps
 
-The pilot runs one organisation. The Next.js application receives personal Teams messages and serves the admin page. A private worker polls selected SharePoint libraries. Both run the same reviewed Teams host and use the existing PostgreSQL database. The app and worker each have one restricted database pool. Neither image contains a tenant, login or model key.
+The pilot runs one organisation. The Next.js application receives personal and approved group chat messages and serves the admin page. A private worker polls selected SharePoint libraries and can refresh opted-in assignments. Both run the same reviewed Teams host and use the existing PostgreSQL database. The app and worker each have one restricted database pool. Neither image contains a tenant, login or model key.
 
 The [foundation](foundation.bicep) and [application](main.bicep) templates are optional deployment inputs. Compiling them does not contact your subscription. Creating a registry, running replicas, storing secrets, networking and AI use can incur charges. Review the plan and costs before provisioning. See the [Azure hosting verification](../../TEAM.md#azure-hosting-verification) for the pilot’s deployment status and remaining live checks.
 
@@ -77,8 +77,12 @@ Store the following values directly in Key Vault. The template uses managed iden
 | `diraya-model-api-key` | `DIRAYA_MODEL_API_KEY` | Organisation-approved provider API key |
 | `diraya-employees` | `DIRAYA_EMPLOYEES` | Comma-separated employee object IDs |
 | `diraya-source-admins` | `DIRAYA_SOURCE_ADMINS` | Separately authorised administrator object IDs, application only |
+| `diraya-teams-policy` | `DIRAYA_TEAMS_POLICY` | Optional [Teams policy](../../packages/teams-host/README.md#teams-assignments), enabled for both roles by `enableTeamsPolicy=true` |
+| `diraya-background-grants` | `DIRAYA_BACKGROUND_GRANTS` | Delegated refresh grants, worker only. Supply a distinct existing `backgroundIdentityName` to enable both policy and grants |
 
-Use the real tenant GUID in lowercase and actual Graph drive IDs and SharePoint hosts. Enable `sync`, `index`, `read`, `generate`, the `search` tool, `allowIntake` and an approved `workers.librariesMs` interval for the first PDF question. Leave `assignmentsMs` unset because this host has no background employee grant. The worker waits for an administrator's selection.
+Use the real tenant GUID in lowercase and actual Graph drive IDs and SharePoint hosts. Enable `sync`, `index`, `read`, `generate`, the `search` tool, `allowIntake` and an approved `workers.librariesMs` interval for the first PDF question. Leave `assignmentsMs` unset until delegated worker consent is configured. The worker waits for an administrator's selection.
+
+**Optional assignment worker.** Provide a distinct managed identity for the worker and grant only the image pull and specific runtime secrets it needs. Scope the application identity to its own secrets. A vault-wide reader could still obtain worker grants. Review and remove any such access before adding delegated secrets. The template binds existing identities and creates no role assignments. Set `workers.assignmentsMs`, positive `limits.maxReplans`, the matching policy and worker grants together. Use `enableTeamsPolicy=true` alone for group and message features without background work.
 
 Other parameters supply the Entra directory and application IDs, approved model name, `gemini` or `openai`, and the agreed assignment retention in days or `none`. The template sets `DIRAYA_ADMIN_ORIGIN` and `PORT`. The proposed pool limit is five connections per process. Allow for overlapping revisions during updates. Both replicas stay running because employee tokens and admin sessions are process-local and the worker polls. Restarting the app requires signing in again.
 
@@ -97,7 +101,7 @@ Run [runtime-grants.sql](runtime-grants.sql) with psql as the table owner using 
 psql -X "service=$MIGRATION_SERVICE" -v runtime_role="$RUNTIME_ROLE" -f deploy/azure/runtime-grants.sql
 ```
 
-In a separate job using the worker image, set the application runtime inputs above including the admin origin. Remove the migration credential. Run `node src/production-cli.ts check-host`. It opens and closes both roles without starting HTTP listeners or background work. Check the profile, TLS and restricted login if the runtime database fails. Check both Teams tables, grants, IDs, provider settings and the administrator pair if the trusted host fails.
+In a separate job using the worker image, set the application runtime inputs above including the admin origin. Remove the migration credential. Run `node src/production-cli.ts check-host`. It opens and closes both roles without starting HTTP listeners or background work. With delegated worker grants, instead run `node src/production-cli.ts check-host application` with application settings, then `node src/production-cli.ts check-host worker` with worker settings. The application rejects worker credentials. Check the profile, TLS and restricted login if the runtime database fails. Check all three Teams tables, grants, IDs, provider settings and the administrator pair if the trusted host fails.
 
 ## Publish the reviewed images and preview the release
 
@@ -128,4 +132,4 @@ Check the identity, secret references, image digests, single-revision strategy a
 1. Check both revisions in Azure. Only the web app should expose ingress. Its [readiness probe](https://learn.microsoft.com/azure/container-apps/health-probes) must return 204. An unsigned POST to the Teams route must return 401. These checks establish neither consent nor delivery.
 2. Sign in at `/admin/sign-in`. Verify the approved library, select it at `/admin/sources`, and confirm an actual PDF and its indexed version. Check that an employee cannot administer sources.
 3. Configure the [Azure Bot and Microsoft Teams channel](https://learn.microsoft.com/microsoftteams/platform/concepts/build-and-test/manage-azure-bots) with the matching app ID and deployment output. Build the [Teams ZIP](../../packages/teams-host/README.md#app-package) with real IDs and public policy URLs. Install it for the two test users in the trial tenant.
-4. Ask about the same restricted PDF in English and Arabic from separate personal chats. Open the citation as the permitted reader. Verify that the other reader learns nothing about the restricted document. Revoke access, repeat, restart the application, sign in again and check duplicate delivery. Record redacted outcomes in [TEAM.md](../../TEAM.md#teams-host). Group chat deployment remains separate.
+4. Ask about the same restricted PDF in English and Arabic from separate personal chats. Open the citation as the permitted reader. Verify that the other reader learns nothing about the restricted document. Revoke access, repeat, restart the application, sign in again and check duplicate delivery. Record redacted outcomes in [TEAM.md](../../TEAM.md#teams-host). Install the updated personal and group manifest and follow the [two-person checks](../../TEAM.md#production-orchestration-in-teams).

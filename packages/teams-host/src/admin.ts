@@ -1,3 +1,4 @@
+import { mailbox, type TeamsPolicy } from "./permissions.ts";
 import * as oidc from "openid-client";
 import type { Microsoft365Options, ProductionProfile } from "@diraya/company-brain";
 
@@ -7,6 +8,7 @@ type Settings = {
   secret: string;
   origin: string;
   admins: ReadonlySet<string>;
+  policy?: TeamsPolicy;
   libraries: ProductionProfile["libraries"];
   service: () => Promise<string>;
 };
@@ -157,6 +159,18 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
     } : null,
     authorize: async (who) => who.tenant === tenant && !!active(who.actor),
     connectors: {
+      // Register only approved units. The administrator never reads an employee's
+      // messages. Their own Graph grant is checked separately on every lookup.
+      ...(settings.policy?.outlook ? { outlook: {
+        inspect: async who => who.tenant === tenant && active(who.actor)
+          ? { state: "granted" as const, options: [{ id: mailbox, label: "Each employee’s own mailbox" }] }
+          : { state:"restricted" as const },
+      } } : {}),
+      ...(settings.policy?.chats?.length ? { teams: {
+        inspect: async who => who.tenant === tenant && active(who.actor)
+          ? { state: "granted" as const, options: settings.policy!.chats!.map(({ id, label }) => ({ id, label })) }
+          : { state:"restricted" as const },
+      } } : {}),
       sharepoint: {
         async inspect(who) {
           const current = active(who.actor);

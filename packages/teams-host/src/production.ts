@@ -11,6 +11,7 @@ import { connectorKeys } from "./auth.ts";
 import { connector } from "./connector.ts";
 import { teamsDeployment } from "./deployment.ts";
 import { entra, entraKeys } from "./entra.ts";
+import { teamsPolicy } from "./permissions.ts";
 import { withoutCredentials } from "./policy.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -50,7 +51,7 @@ export function readSettings(env: Env) {
 
 export async function checkTables(db: Database) {
   const { rows } = await db.query(
-    `SELECT 1 FROM (VALUES ('teams_sign_ins'),('teams_deliveries')) AS t(name)
+    `SELECT 1 FROM (VALUES ('teams_sign_ins'),('teams_deliveries'),('teams_boards')) AS t(name)
       CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE')) AS p(privilege)
       WHERE NOT has_table_privilege(t.name, p.privilege) LIMIT 1`,
     [],
@@ -68,13 +69,25 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   const secret = async () => settings.secret;
   const key = async () => settings.modelKey;
   const models = settings.provider === "gemini" ? gemini(key, settings.model) : openAI(key, settings.model);
-  const accounts = entra({ appId, tenant, secret, keys: entraKeys(tenant) });
+  const policy = teamsPolicy(env.DIRAYA_TEAMS_POLICY, profile, employees);
+  let backgroundGrants: Record<string, string> | undefined;
+  if (role === "worker" && policy?.background) {
+    try {
+      const grants = JSON.parse(env.DIRAYA_BACKGROUND_GRANTS ?? "");
+      const actors = policy.background.actors;
+      if (!grants || Object.getPrototypeOf(grants) !== Object.prototype ||
+          Object.keys(grants).length !== actors.length ||
+          actors.some(id => typeof grants[id] !== "string" || !grants[id].trim())) throw new Error();
+      backgroundGrants = grants;
+    } catch { throw new Error("Check DIRAYA_BACKGROUND_GRANTS"); }
+  } else if (env.DIRAYA_BACKGROUND_GRANTS) throw new Error("Unexpected worker credentials");
+  const accounts = entra({ appId, tenant, secret, keys: entraKeys(tenant), policy });
   // Status names and numbers only. Error details can contain links or identities.
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ source: "teams", ...entry }));
   await checkTables(db);
   const deployment = teamsDeployment<AdminSession>(role, {
     appId, tenant, drives, db, accounts, models, retentionDays,
-    limits: profile.limits,
+    acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants,
     keys: connectorKeys(),
     send: connector({ appId, tenant, secret }),
     eligible: async (organisation, actor) => organisation === tenant && employees.has(actor),
@@ -93,7 +106,7 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   if (!settings.administration) return deployment;
   const { admin, adminSession, adminSignIn } = sourceAdmin({
     tenant, appId, secret: settings.secret, ...settings.administration,
-    libraries: profile.libraries, service: accounts.service,
+    policy, libraries: profile.libraries, service: accounts.service,
   });
   return { ...deployment, host: { ...deployment.host, admin }, adminSession, adminSignIn };
 }

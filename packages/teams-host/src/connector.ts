@@ -2,7 +2,7 @@ import type { Message } from "./activity.ts";
 import type { Reply } from "./replies.ts";
 
 // Resolves to the ID Teams gave the delivered message.
-export type Send = (to: Omit<Message, "text">, reply: Reply) => Promise<string>;
+export type Send = (to: Omit<Message, "text">, reply: Reply, updateId?: string) => Promise<string>;
 
 // Thrown only when Teams certainly did not show the message. Any other error
 // leaves the outcome unknown.
@@ -45,15 +45,15 @@ export function connector({ appId, tenant, secret }: Credentials, request: typeo
   }
 
   // A lost response is not retried: Teams may already have shown the message.
-  return async (to, reply) => {
+  return async (to, reply, updateId) => {
     const bearer = await token().catch((cause: unknown) => {
       throw new NotSent("Bot sign-in unavailable", true, { cause });
     });
     const url =
       to.serviceUrl.replace(/\/+$/, "") +
-      `/v3/conversations/${encodeURIComponent(to.conversation)}/activities/${encodeURIComponent(to.id)}`;
+      `/v3/conversations/${encodeURIComponent(to.conversation)}/activities/${encodeURIComponent(updateId ?? to.id)}`;
     const response = await request(url, {
-      method: "POST",
+      method: updateId ? "PUT" : "POST",
       redirect: "error",
       signal: AbortSignal.timeout(15_000),
       headers: { Authorization: "Bearer " + bearer, "Content-Type": "application/json" },
@@ -62,7 +62,7 @@ export function connector({ appId, tenant, secret }: Credentials, request: typeo
         from: to.bot,
         recipient: to.from,
         conversation: { id: to.conversation },
-        replyToId: to.id,
+        ...(updateId ? { id: updateId } : { replyToId: to.id }),
         ...reply,
       }),
     });
@@ -71,6 +71,7 @@ export function connector({ appId, tenant, secret }: Credentials, request: typeo
     if (status >= 400 && status < 500 && status !== 408)
       throw new NotSent("Teams delivery refused: " + status, status === 401 || status === 429);
     if (!response.ok) throw new Error("Teams delivery failed: " + status);
+    if (updateId) return updateId;
     const { id } = await response.json();
     if (typeof id !== "string" || !id) throw new Error("Teams delivery unconfirmed");
     return id;

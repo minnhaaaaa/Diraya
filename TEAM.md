@@ -429,6 +429,18 @@ Before the walkthrough, Minha and her teammate review the authorised library IDs
 
 **Next joint check** — In the test tenant, install the app for two employees with different SharePoint access. Confirm silent sign-in on desktop, web and mobile, then run [checkpoint 1](#1-start-work-and-connect-a-source-01-06-10-12). Live acceptance remains open.
 
+### Production orchestration in Teams
+
+**29 December 2026 · Controlled checks for 01–10 and 12.** The [Teams host](packages/teams-host/README.md#teams-assignments) binds the planner to signed personal and approved group activities, private action routes, delegated message retrieval and watched assignments. These results use disposable data and controlled Microsoft and model responses. No live release checkbox was closed.
+
+- Frozen installs and type checks passed. Company Brain passed 371/371 offline tests. Teams host passed 65/65 including [signed assignment scenarios](packages/teams-host/test/signin.test.ts), [administration](packages/teams-host/test/admin.test.ts) and [card replacement](packages/teams-host/test/connector.test.ts). The web production build and [both preview checks](packages/web/startup.spec.ts) passed. A disposable ZIP passed archive validation with both scopes and matching bot IDs. It was never uploaded.
+- The first two-person run tried to run the overall goal after an employee added a work item. The coordinator correctly refused to bypass the work list. The host now resolves the sole item or accepts a board number. The rerun passed. The test also checked a group sign-in replayed privately, a repeated board edit, a forged group approval and a roster change before model access.
+- Private readers checked a selected Outlook mailbox and chat, skipped an excluded chat and stopped searching after deselection. A separately approved excerpt appeared on refresh without the subject, sender or message link. Withdrawal and source removal suppressed it on subsequent reads.
+- A restarted worker recovered an expired lease and refreshed the changed PDF once with a separate employee grant. A different employee returned by Graph was refused. Graceful shutdown waited for the active turn. A private draft approval replay wrote once. A two-approval run reopened the generated Word file, simulated a lost Outlook response, then verified Sent Items with one upload and one send.
+- The [Azure application template](deploy/azure/main.bicep) compiled. Both Docker images passed the [isolated smoke check](deploy/azure/smoke.sh) with TLS, PostgreSQL 18 and pgvector. Both migrations ran twice. Missing board privileges and absent worker credentials blocked preflight. Separate application and worker checks, readiness, refusal of unsigned activities, admin boundaries and shutdown passed.
+
+**Live checks still open.** Apply the reviewed migrations and grants, configure both identities, install the updated manifest and connect the tenant's approved model. With two authorised employees, verify delegated access to different records, bilingual answers, an explicit share and group work item, removal of a reader, and a separately approved test action. Close Teams, change a cited PDF, restart the worker, verify the same assignment and inspect the destination independently. Record the real receipts and failures under the checkpoints below. Do not count HTTP acknowledgement or a model response as delivery.
+
 ## Checkpoints
 
 Numbers in parentheses refer to the [12 release checks](plan.md#release-evidence). Each checkbox needs a recorded live result. The example assignments are test journeys, never hard-coded product workflows.

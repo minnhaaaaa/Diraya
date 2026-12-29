@@ -67,3 +67,15 @@ CREATE TABLE IF NOT EXISTS teams_deliveries (
   CHECK ((state = 'delivered') = (message_id IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS teams_deliveries_age ON teams_deliveries (created_at);
+
+-- Prevent a group sign-in exchange from being replayed in a personal scope.
+ALTER TABLE teams_sign_ins ADD COLUMN IF NOT EXISTS group_chat boolean NOT NULL DEFAULT false;
+
+-- Only a Bot Connector response may supply the message to update. No card
+-- contents, tokens or mailbox text survive in this delivery record.
+CREATE TABLE IF NOT EXISTS teams_boards (
+  tenant text NOT NULL, assignment uuid NOT NULL, conversation text NOT NULL,
+  message_id text, version bigint NOT NULL, lease uuid, lease_until timestamptz,
+  PRIMARY KEY (tenant,assignment,conversation),
+  FOREIGN KEY (tenant,assignment) REFERENCES assignments(tenant,id) ON DELETE CASCADE
+);

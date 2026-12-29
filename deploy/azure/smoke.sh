@@ -42,13 +42,14 @@ SQL
 
 # No real tenant or document. The selected library list is empty throughout.
 tenant=$(cat /proc/sys/kernel/random/uuid)
+employee=$(cat /proc/sys/kernel/random/uuid)
 profile='{"tenant":"'$tenant'","primary":"probe","libraries":[{"drive":"probe","host":"probe.sharepoint.com"}],
   "operations":["sync","index","read","generate"],"workers":{"librariesMs":1000},
-  "limits":{"revision":"probe","tools":["search"],"maxSteps":3,"parallelism":1,"maxModelCalls":12,"allowIntake":true}}'
+  "limits":{"revision":"probe","maxReplans":1,"tools":["search"],"maxSteps":3,"parallelism":1,"maxModelCalls":12,"allowIntake":true}}'
 dburl=postgresql://diraya_app:$runtime@db/diraya
 common=(-e "DIRAYA_DATABASE_CA=$ca" -e "DIRAYA_DATABASE_URL=$dburl" -e DIRAYA_DATABASE_POOL_SIZE=3
   -e "DIRAYA_TENANT_ID=$tenant" -e "DIRAYA_APP_ID=$(cat /proc/sys/kernel/random/uuid)"
-  -e "DIRAYA_APP_SECRET=$(openssl rand -hex 20)" -e "DIRAYA_EMPLOYEES=$(cat /proc/sys/kernel/random/uuid)"
+  -e "DIRAYA_APP_SECRET=$(openssl rand -hex 20)" -e "DIRAYA_EMPLOYEES=$employee"
   -e "DIRAYA_ORGANISATION=$profile" -e DIRAYA_RETENTION_DAYS=1
   -e DIRAYA_MODEL_PROVIDER=gemini -e DIRAYA_MODEL=gemini-offline -e "DIRAYA_MODEL_API_KEY=$(openssl rand -hex 20)")
 admin=(-e DIRAYA_ADMIN_ORIGIN=https://probe.example -e "DIRAYA_SOURCE_ADMINS=$(cat /proc/sys/kernel/random/uuid)")
@@ -68,10 +69,21 @@ migrate
 deny # Runtime grants are still missing.
 "${sql[@]}" -U diraya_migrator -v runtime_role=diraya_app < runtime-grants.sql
 check
+# Exercise policy binding for both roles without calling Microsoft.
+offline=${profile/"\"librariesMs\":1000"/"\"librariesMs\":1000,\"assignmentsMs\":1000"}
+policy='{"revision":"probe","background":{"actors":["'$employee'"],"until":"2099-01-01T00:00:00Z"}}'
+inputs=(-e "DIRAYA_ORGANISATION=$offline" -e "DIRAYA_TEAMS_POLICY=$policy")
+deny "${inputs[@]}"
+"${run[@]}" --rm "${common[@]}" "${admin[@]}" "${inputs[@]}" "$worker_image" node src/production-cli.ts check-host application
+"${run[@]}" --rm "${common[@]}" "${inputs[@]}" -e "DIRAYA_BACKGROUND_GRANTS={\"$employee\":\"offline-probe\"}" \
+  "$worker_image" node src/production-cli.ts check-host worker
 deny -e DIRAYA_MIGRATION_DATABASE_URL=forbidden
 deny -e DIRAYA_TENANT_ID="$(cat /proc/sys/kernel/random/uuid)"
 deny -e DIRAYA_DATABASE_CA=untrusted
 deny -e DIRAYA_ADMIN_ORIGIN=http://insecure.example
+"${sql[@]}" -U diraya_migrator -c 'REVOKE UPDATE ON teams_boards FROM diraya_app'
+deny
+"${sql[@]}" -U diraya_migrator -v runtime_role=diraya_app < runtime-grants.sql
 "${sql[@]}" -U diraya_migrator -c 'REVOKE UPDATE ON teams_deliveries FROM diraya_app'
 deny
 "${sql[@]}" -U diraya_migrator -v runtime_role=diraya_app < runtime-grants.sql

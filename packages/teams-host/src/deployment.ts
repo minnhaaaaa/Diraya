@@ -1,10 +1,22 @@
-import type { Database, Deployment, Models, PrivateEvent, ProcessRole, ProductionProfile, TeamsIdentity } from "@diraya/company-brain";
+import type {
+  Database,
+  Deployment,
+  Models,
+  PrivateEvent,
+  ProcessRole,
+  ProductionProfile,
+  TeamsIdentity,
+} from "@diraya/company-brain";
 import { readActivity, type Activity, type Address } from "./activity.ts";
 import { Forbidden, verifyCaller, type SigningKeys } from "./auth.ts";
 import type { Send } from "./connector.ts";
 import { deliveries } from "./deliveries.ts";
 import { SignInRefused, type entra } from "./entra.ts";
-import { questionPolicy, type Eligible } from "./policy.ts";
+import type { Eligible } from "./policy.ts";
+import { access } from "./access.ts";
+import { execution } from "./actions.ts";
+import { purpose, type TeamsPolicy } from "./permissions.ts";
+import { interactions, watchCard } from "./interactions.ts";
 import { notice, signInCard, type Locale, type Notice } from "./replies.ts";
 import { signIns } from "./signins.ts";
 
@@ -21,9 +33,15 @@ export type DeploymentEvent =
   | "delivery_failed";
 
 // Only `receive` creates sessions, after checking the whole request.
-export type Session = Readonly<{ to: Address; locale: Locale; timeZone?: string }>;
+export type Session = Readonly<{ to: Address; locale: Locale; timeZone?: string; purpose?: string }>;
 
-type Settings = {
+export type Settings = {
+  policy?: TeamsPolicy;
+  // The production server tracks long turns while returning the connector acknowledgement.
+  acknowledgeEarly?: boolean;
+  libraries?: ProductionProfile["libraries"];
+  backgroundGrants?: Readonly<Record<string, string>>;
+  request?: typeof fetch;
   appId: string;
   tenant: string;
   drives: readonly string[];
@@ -49,7 +67,10 @@ const maxQuestion = 2000;
 const answerTime = 10 * 60_000;
 
 // Connects verified Teams chats and each employee's own Microsoft access to the Company Brain.
-export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Settings): Deployment<Session, Admin> {
+export function teamsDeployment<Admin = Session>(
+  role: ProcessRole,
+  settings: Settings,
+): Deployment<Session, Admin> {
   const { appId, tenant, drives, db, keys, accounts, models, eligible, retentionDays } = settings;
   if (!appId || !tenant || !drives.length) throw new Error("Invalid Teams deployment");
   if (retentionDays !== null && !(retentionDays > 0)) throw new Error("Invalid retention period");
@@ -59,7 +80,7 @@ export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Se
   const sessions = new WeakSet<Session>();
   const enabled = async (actor: string) => (await eligible(tenant, actor)) === true;
   const allowText = async (text: string) => (await settings.allowText(text)) === true;
-  const questions = questionPolicy(db, { tenant, drive: drives }, eligible);
+  const permissions = access(role, settings);
 
   async function tell(to: Address, kind: Notice, locale: Locale) {
     try {
@@ -70,7 +91,17 @@ export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Se
   }
 
   function open({ to, event, locale, timeZone }: Extract<Activity, { kind: "event" }>) {
-    const session: Session = Object.freeze({ to, locale, ...(timeZone ? { timeZone } : {}) });
+    const command = !to.group && event.type === "message" && /^\/do\s+(\S+)\s+([\s\S]+)$/i.exec(event.text);
+    const policy = settings.policy;
+    const route =
+      command && policy?.actions?.find((a) => a.key === command[1] && a.actors.includes(to.actor));
+    if (route && command) event = { type: "message", text: command[2]!.trim() };
+    const session: Session = Object.freeze({
+      to,
+      locale,
+      ...(timeZone ? { timeZone } : {}),
+      ...(policy && route ? { purpose: purpose(policy, route) } : {}),
+    });
     sessions.add(session);
     return { session, event };
   }
@@ -90,7 +121,10 @@ export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Se
       await tell(to, refusal, locale);
       return done;
     }
-    if (accounts.employee(to.actor, answerTime)) return open(activity);
+    if (accounts.employee(to.actor, answerTime)) {
+      const verified = open(activity);
+      return settings.acknowledgeEarly ? ({ status: 200, resume: verified } as const) : verified;
+    }
     // Save the question before asking Teams to sign the employee in.
     const id = await waiting.hold(activity);
     if (!id) return done;
@@ -148,6 +182,7 @@ export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Se
       return { status: 200 } as const;
     }
     const { to } = activity;
+    if (to.group && !permissions.group(to.conversation)) return { status: 200 } as const;
     if (!(await enabled(to.actor))) {
       accounts.forget(to.actor);
       report("not_enabled");
@@ -162,11 +197,24 @@ export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Se
     return { status: 200 } as const;
   }
 
-  const application: Pick<Deployment<Session, Admin>, "receive" | "deliverOnce" | "undelivered"> = {
+  const application: Pick<
+    Deployment<Session, Admin>,
+    "receive" | "deliverOnce" | "undelivered" | "interact"
+  > = {
     receive,
-    async deliverOnce({ to }, { card }) {
+    interact: interactions(settings, sessions, deliver),
+    async deliverOnce({ to, locale, purpose }, { card, reference, planRevision, privateEvidence }) {
       try {
-        const messageId = await deliver(to, "reply", { attachments: [card] });
+        const background = settings.policy?.background;
+        const watch =
+          !purpose &&
+          !privateEvidence &&
+          background &&
+          Date.parse(background.until) > Date.now() &&
+          background.actors.includes(to.actor) &&
+          planRevision;
+        const reply = watch ? watchCard(card, locale, reference, watch) : card;
+        const messageId = await deliver(to, "reply", { attachments: [reply] });
         report(messageId ? "delivered" : "unconfirmed");
         return messageId ? { activity: to.id, messageId } : null;
       } catch (error) {
@@ -184,37 +232,24 @@ export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Se
       brain: {
         models,
         allowText: async (_, text) => allowText(text),
-        // The worker keeps the index current. Only the application reads and answers.
-        authorize: async (scope, action, request) =>
-          role === "worker"
-            ? !request &&
-              scope.tenant === tenant &&
-              drives.includes(scope.drive) &&
-              ["connect", "sync", "index"].includes(action)
-            : questions(scope, action, request),
-        orchestration: async (scope, request) =>
-          role === "application" && scope.tenant === tenant && (await enabled(request.actor))
-            ? {
-                ...settings.limits,
-                // This integration only provides private search, even if another host can do more.
-                tools: settings.limits.tools.filter((tool) => tool === "search"),
-                allowSpecialistHelp: false,
-                objectiveVerification: "research",
-                humanInput: { responder: request.actor },
-              }
-            : null,
+        authorize: permissions.authorize,
+        orchestration: permissions.orchestration,
+        microsoftMessages: permissions.microsoftMessages,
       },
       sharePoint: {
+        request: settings.request,
         async grant(access) {
           if (access.tenant !== tenant || !drives.includes(access.drive)) return null;
           if (access.actor === null)
             return role === "worker" ? { ...access, token: await accounts.service() } : null;
-          if (role !== "application" || !(await enabled(access.actor))) return null;
-          const token = accounts.employee(access.actor);
+          const token = await permissions.reader(access.actor);
           return token ? { ...access, token } : null;
         },
       },
       teams: {
+        execution: role === "application" ? execution(settings) : undefined,
+        collaboration: permissions.collaboration,
+        authorizeBackground: permissions.authorizeBackground,
         async verify(session) {
           if (!sessions.has(session)) return null;
           const { to, locale, timeZone } = session;
@@ -223,7 +258,7 @@ export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Se
             actor: to.actor,
             conversation: to.conversation,
             activity: to.id,
-            kind: "personal",
+            kind: to.group ? "group" : "personal",
             locale,
             ...(timeZone ? { timeZone } : {}),
           };
@@ -232,8 +267,8 @@ export function teamsDeployment<Admin = Session>(role: ProcessRole, settings: Se
             current: async () => !!accounts.employee(to.actor) && (await enabled(to.actor)),
           };
         },
-        opening: async () => ({
-          purpose: "Answer an employee question from approved company sources",
+        opening: async (_, session) => ({
+          purpose: session.purpose ?? "Answer an employee question from approved company sources",
           expiresAt: retentionDays === null ? null : new Date(Date.now() + retentionDays * 86_400_000),
         }),
         memory: {

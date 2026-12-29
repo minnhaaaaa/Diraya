@@ -82,6 +82,7 @@ export function answerReply(answer: Answer, locale: Locale): Reply {
     inlines: [{ type: "TextRun", text, ...style }],
   });
   function source(page: Citation) {
+    if (page.sharedExcerpt) return line(ar ? "مقتطف تمت مشاركته" : "Shared excerpt");
     const url = new URL(page.url);
     if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
     const label = [page.title, (ar ? "صفحة " : "Page ") + page.page];

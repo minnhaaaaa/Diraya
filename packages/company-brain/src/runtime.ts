@@ -20,7 +20,16 @@ export type Handled<Session> = { status: 200 | 412 | 503; resume?: Received<Sess
 
 // The trusted host authenticates the whole activity, including its text or card.
 // Only the delivery adapter can post, recheck the audience and verify a Teams receipt.
+export type Interactions<Session, Admin> = Pick<
+  Awaited<ReturnType<typeof productionMicrosoft365<Session, Admin>>>,
+  "collaboration" | "watches"
+>;
 export type Deployment<Session, Admin = Session> = {
+  // A null result is reserved for ordinary private turns.
+  interact?: (
+    activity: Received<Session>,
+    service: Interactions<Session, Admin>,
+  ) => Promise<200 | 202 | 403 | 503 | Extract<PrivateEvent, { type: "resume" }> | null>;
   host: ProductionHost<Session, Admin>;
   // Resolve the host's authenticated browser session afresh on every page load and action.
   adminSession?: (headers: Headers) => Promise<{ session: Admin; language: "en" | "ar" } | null>;
@@ -37,7 +46,10 @@ export type Deployment<Session, Admin = Session> = {
   close?: () => Promise<void>;
 };
 
-export type CreateHost<Session, Admin = Session> = (role: ProcessRole, db: Database) => Promise<Deployment<Session, Admin>>;
+export type CreateHost<Session, Admin = Session> = (
+  role: ProcessRole,
+  db: Database,
+) => Promise<Deployment<Session, Admin>>;
 
 // Both images bundle the same read-only server module alongside package.json.
 // No request, profile field, working directory or URL selects executable code.

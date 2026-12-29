@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { scopes, type TeamsPolicy } from "./permissions.ts";
 import { Forbidden } from "./auth.ts";
 
 const login = "https://login.microsoftonline.com/";
@@ -13,12 +14,19 @@ export function entraKeys(tenant: string): EntraKeys {
 // only Microsoft's numeric error code, never its description.
 export class SignInRefused extends Error {}
 
-type App = Readonly<{ appId: string; tenant: string; secret: () => Promise<string>; keys: EntraKeys }>;
+type App = Readonly<{
+  appId: string;
+  tenant: string;
+  secret: () => Promise<string>;
+  keys: EntraKeys;
+  policy?: TeamsPolicy;
+}>;
 
 // Exchanges the token that Teams supplies for one that reads SharePoint as that
 // employee. https://learn.microsoft.com/entra/identity-platform/v2-oauth2-on-behalf-of-flow
 // Tokens live in memory only. After a restart or expiry Teams signs in silently again.
-export function entra({ appId, tenant, secret, keys }: App, request: typeof fetch = fetch) {
+export function entra({ appId, tenant, secret, keys, policy }: App, request: typeof fetch = fetch) {
+  const refreshed = new Map<string, string>();
   const employees = new Map<string, { token: string; until: number }>();
 
   async function acquire(fields: Record<string, string>) {
@@ -40,9 +48,25 @@ export function entra({ appId, tenant, secret, keys }: App, request: typeof fetc
     const { access_token: token, expires_in: seconds, scope } = body ?? {};
     if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token) || !(Number(seconds) > 0))
       throw new Error("Invalid Microsoft token response");
-    return { token, until: Date.now() + Number(seconds) * 1000, scope: String(scope ?? "") };
+    return {
+      token,
+      until: Date.now() + Number(seconds) * 1000,
+      scope: String(scope ?? ""),
+      next: typeof body.refresh_token === "string" ? body.refresh_token : undefined,
+    };
   }
 
+  function checked(grant: Awaited<ReturnType<typeof acquire>>, needed: string[]) {
+    const got = new Set(
+      grant.scope
+        .toLowerCase()
+        .split(" ")
+        .map((s) => s.replace(graph, "")),
+    );
+    for (const name of needed) {
+      if (!got.has(name.toLowerCase())) throw new SignInRefused("Microsoft sign-in refused: missing " + name);
+    }
+  }
   return {
     async signIn(actor: string, assertion: string) {
       const { payload } = await jwtVerify(assertion, keys, {
@@ -61,18 +85,19 @@ export function entra({ appId, tenant, secret, keys }: App, request: typeof fetc
       if (
         payload.tid !== tenant ||
         payload.oid !== actor ||
-        !String(payload.scp ?? "").split(" ").includes("access_as_user")
+        !String(payload.scp ?? "")
+          .split(" ")
+          .includes("access_as_user")
       )
         throw new Forbidden("Employee token does not match the message");
+      const needed = scopes(policy, actor);
       const granted = await acquire({
         grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
         requested_token_use: "on_behalf_of",
         assertion,
-        scope: graph + "Files.Read.All",
+        scope: needed.map((name) => graph + name).join(" "),
       });
-      const scopes = granted.scope.toLowerCase().split(" ");
-      if (!scopes.some((s) => s === "files.read.all" || s === graph + "files.read.all"))
-        throw new SignInRefused("Microsoft sign-in refused: missing Files.Read.All");
+      checked(granted, needed);
       const now = Date.now();
       for (const [id, saved] of employees) if (saved.until <= now) employees.delete(id);
       employees.set(actor, { token: granted.token, until: granted.until });
@@ -80,6 +105,27 @@ export function entra({ appId, tenant, secret, keys }: App, request: typeof fetc
     employee(actor: string, remainingMs = 0) {
       const saved = employees.get(actor);
       return saved && saved.until - remainingMs > Date.now() ? saved.token : null;
+    },
+    // Separate, operator-provisioned offline consent for worker processes.
+    // No chat assertion, service credential or message access may replace it.
+    async background(actor: string, refresh: string, roster: boolean) {
+      const needed = ["User.Read", "Files.Read.All", ...(roster ? ["Chat.ReadBasic"] : [])];
+      const grant = await acquire({
+        grant_type: "refresh_token",
+        refresh_token: refreshed.get(actor) ?? refresh,
+        scope: needed.map((name) => graph + name).join(" "),
+      });
+      checked(grant, needed);
+      const response = await request(graph + "v1.0/me?$select=id", {
+        headers: { Authorization: "Bearer " + grant.token },
+        redirect: "error",
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok || (await response.json()).id !== actor)
+        throw new SignInRefused("Worker identity mismatch");
+      if (grant.next) refreshed.set(actor, grant.next);
+      return { token: grant.token, until: grant.until };
     },
     forget: (actor: string) => void employees.delete(actor),
     // The app's own access, for the sync worker. It never stands in for an employee.

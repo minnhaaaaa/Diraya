@@ -56,7 +56,12 @@ const employeeClaims = (actor: string) => ({
   scp: "access_as_user",
 });
 
-async function world() {
+const room = "19:operations@thread.v2";
+async function world(policy?: import("../src/permissions.ts").TeamsPolicy, acknowledgeEarly = false) {
+  const config: ProductionProfile = policy ? {
+    ...profile, limits:{...profile.limits, tools:["search","review","teams","outlook"]},
+    workers:{librariesMs:1000,...(policy.background ? {assignmentsMs:1000} : {})},
+  } : profile;
   const db = new PGlite({ extensions: { vector } });
   after(() => db.close());
   for (const file of ["../../company-brain/schema.sql", "../../company-brain/assignments.sql", "../schema.sql"])
@@ -64,8 +69,14 @@ async function world() {
   const state = {
     enabled: new Set([sara, omar]),
     readers: new Set([sara]),
+    destination: undefined as undefined | ((path: string, init?: RequestInit) => Response | undefined),
+    drafts: [] as object[],
+    members: [sara,omar],
+    workerId: sara,
+    tool: "search" as "search" | "teams" | "outlook",
     lifetime: 3600,
-    scope: "https://graph.microsoft.com/Files.Read.All",
+    scope: policy ? "Files.Read.All Mail.Read Mail.ReadWrite Mail.Send Chat.Read Chat.ReadBasic User.Read Files.ReadWrite.All" :
+      "https://graph.microsoft.com/Files.Read.All",
     refuse: null as { status: number; error: string; code: number } | null,
     sendError: null as Error | null,
     hold: null as Promise<void> | null,
@@ -78,6 +89,10 @@ async function world() {
   let closed = 0;
 
   const microsoft: typeof fetch = async (url, init) => {
+    if (String(url) === "https://graph.microsoft.com/v1.0/me?$select=id") {
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer delegated-worker");
+      return Response.json({id:state.workerId});
+    }
     assert.equal(String(url), `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`);
     const form = init?.body as URLSearchParams;
     exchanges.push(form);
@@ -87,6 +102,10 @@ async function world() {
     }
     if (form.get("grant_type") === "client_credentials")
       return Response.json({ access_token: "service", expires_in: 3600 });
+    if (form.get("grant_type") === "refresh_token") {
+      assert.equal(form.get("refresh_token"), "separate-worker-consent");
+      return Response.json({access_token:"delegated-worker",expires_in:3600,scope:state.scope});
+    }
     const oid = JSON.parse(Buffer.from(form.get("assertion")!.split(".")[1]!, "base64url").toString()).oid;
     return Response.json({ access_token: "graph-" + oid, expires_in: state.lifetime, scope: state.scope });
   };
@@ -102,8 +121,36 @@ async function world() {
     const { origin, pathname } = new URL(String(url));
     const bearer = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
     graphCalls.push({ bearer, path: pathname });
-    const allowed = bearer === "service" || [...state.readers].some((id) => bearer === "graph-" + id);
+    const root = "/v1.0/chats/" + encodeURIComponent(room);
+    if (pathname === root) return Response.json({id:room,chatType:"group",tenantId:tenant});
+    if (pathname === root + "/members") return Response.json({value:state.members.map(userId => ({
+      "@odata.type":"#microsoft.graph.aadUserConversationMember",userId,tenantId:tenant,
+    }))});
+    const destination = state.destination?.(pathname, init);
+    if (destination) return destination;
+    const allowed = bearer === "service" || bearer === "delegated-worker" || [...state.readers].some((id) => bearer === "graph-" + id);
     if (!allowed) return new Response(null, { status: 403 });
+    const date = "2026-12-01T00:00:00Z";
+    const body = {contentType:"text",content:"Delivery. " + fact};
+    if (pathname === "/v1.0/me") return Response.json({id:sara,mail:"sara@example.com"});
+    if (pathname === "/v1.0/me/messages" && init?.method === "POST") {
+      state.drafts.push(JSON.parse(String(init.body)));
+      return Response.json({id:"draft"},{status:201});
+    }
+    if (pathname === "/v1.0/me/messages" && new URL(String(url)).searchParams.has("$filter"))
+      return Response.json({value:state.drafts.map(() => ({id:"draft",changeKey:"v1"}))});
+    if (pathname === "/v1.0/me/messages/draft/attachments") return Response.json({value:[]});
+    if (pathname === "/v1.0/me/messages/draft") return Response.json({
+      ...state.drafts[0],id:"draft",changeKey:"v1",ccRecipients:[],bccRecipients:[],replyTo:[],isDraft:true,hasAttachments:false,
+    });
+    if (pathname === "/v1.0/me/messages") return Response.json({value:[{id:"mail"}]});
+    if (pathname === "/v1.0/me/messages/mail") return Response.json({id:"mail",subject:"Review",body,
+      changeKey:"v1", isDraft:false, receivedDateTime:date,webLink:"https://outlook.office.com/mail/mail",hasAttachments:false});
+    if (pathname === "/v1.0/search/query") return Response.json({value:[{hitsContainers:[{hits:[
+      {resource:{id:"chat",chatId:room}},{resource:{id:"skip",chatId:"outside"}}
+    ]}]}]});
+    if (pathname === root + "/messages/chat") return Response.json({chatId:room,id:"chat",etag:"v1",
+      messageType:"message",createdDateTime:date,body,attachments:[]});
     if (pathname.endsWith("/root/delta"))
       return Response.json({ value: [file], "@odata.deltaLink": origin + pathname + "?token=next" });
     if (pathname.endsWith("/content")) return new Response(new Uint8Array(pdf(fact)));
@@ -114,8 +161,10 @@ async function world() {
     dimensions: 2,
     embed: async (texts) => texts.map(() => [1, 0]),
     interpret: async (text) =>
-      text === "Hello" ? { intent: "conversation", parts: [] } : { intent: "question", parts: [{ role: "objective", text }] },
-    plan: async (brief) => [{ tool: "search", question: brief.objective, dependencies: [] }],
+      text === "Hello" ? { intent: "conversation", parts: [] } : { intent: policy?.actions?.length ? "action" : "question", parts: [{ role: "objective", text }] },
+    planDraft: async (_,__,operation) => ({operation,subject:"Review",body:fact,citations:[{source:1,quote:fact}]}),
+    plan: async (brief) => [{ tool: state.tool, question: brief.objective, dependencies: [],
+      ...(state.tool !== "search" ? {query:"Delivery"} : {}) }],
     async generate(_, evidence) {
       modelInput.push(...evidence.map((e) => e.text));
       await state.hold;
@@ -124,7 +173,8 @@ async function world() {
     },
     verify: async (_, claims) => claims.map(() => true),
     verifyObjective: async (requirements) => ({
-      checks: requirements.map((_, i) => ({
+      checks: requirements.map((requirement, i) => policy?.actions?.length ?
+        { requirement:i+1, verdict:"destination_required", gap:requirement.text,evidence:[] } : ({
         requirement: i + 1,
         verdict: "supported",
         gap: "",
@@ -132,20 +182,23 @@ async function world() {
       })),
     }),
   };
-  const send: Send = async (to, reply) => {
+  const replacements:string[] = [];
+  const send: Send = async (to, reply, updateId) => {
+    if (updateId) replacements.push(updateId);
     if (state.sendError) throw state.sendError;
     sent.push({ actor: to.actor, activity: to.id, reply });
-    return "message-" + sent.length;
+    return updateId ?? "message-" + sent.length;
   };
   async function start(role: "application" | "worker") {
     const deployment = teamsDeployment(role, {
       appId,
       tenant,
       drives: [drive],
-      limits: profile.limits,
+      limits: config.limits, policy, request:graph, libraries:config.libraries, acknowledgeEarly,
+      backgroundGrants: role === "worker" && policy?.background ? {[sara]:"separate-worker-consent"} : undefined,
       db,
       keys,
-      accounts: entra({ appId, tenant, secret: async () => "simulated", keys }, microsoft),
+      accounts: entra({ appId, tenant, secret: async () => "simulated", keys, policy }, microsoft),
       send,
       models,
       eligible: async (t, actor) => t === tenant && state.enabled.has(actor),
@@ -155,7 +208,7 @@ async function world() {
       close: async () => void closed++,
     });
     const options = { ...deployment.host, sharePoint: { ...deployment.host.sharePoint, request: graph } };
-    return { deployment, service: await productionMicrosoft365(db, profile, options) };
+    return { deployment, service: await productionMicrosoft365(db, config, options) };
   }
 
   // An administrator's saved library choice, then one real pass of the sync worker.
@@ -226,7 +279,7 @@ async function world() {
   }
   const text = (index = -1) => JSON.stringify(sent.at(index)?.reply);
   return {
-    db, state, exchanges, graphCalls, sent, events, modelInput, envelope, post, ask, answerCard, card, settle, text,
+    start, file, replacements, db, state, exchanges, graphCalls, sent, events, modelInput, envelope, post, ask, answerCard, card, settle, text,
     app: () => app,
     restart: async () => void (app = await launch()),
     closed: () => closed,
@@ -478,4 +531,377 @@ test("settings are checked without printing their values", async () => {
   await checkTables(w.db);
   const { createHost } = await import("../../company-brain/host.mjs" as string);
   assert.equal(typeof createHost, "function");
+});
+
+type World = Awaited<ReturnType<typeof world>>;
+async function signed(w: World, text = question) {
+  assert.equal(await w.ask(sara, "open", text), 200);
+  assert.equal(await w.answerCard(sara, w.card().id), 200);
+  await w.settle(2);
+}
+function button(w: World, action: string) {
+  const reply = w.sent.at(-1)!.reply;
+  assert.ok("attachments" in reply, w.text());
+  const content = reply.attachments[0]!.content as { actions?: { data?: { action: string } }[] };
+  const result = content.actions?.find((x) => x.data?.action === action)?.data;
+  assert.ok(result, w.text());
+  return result;
+}
+async function select(w: World, source: string, resources: string[]) {
+  await w.db.query("INSERT INTO brain_source_changes(tenant,actor,source,resources) VALUES ($1,$2,$3,$4)", [
+    tenant,
+    sara,
+    source,
+    resources,
+  ]);
+}
+const groups = [{ id: room, key: "ops", label: "Operations" }];
+test("integration with Teams group SSO, preview, second employee, updates, shared run and changed roster", async () => {
+  const w = await world({
+    revision: "pilot",
+    groups,
+    people: [
+      { id: sara, label: "Sara" },
+      { id: omar, label: "Omar" },
+    ],
+  });
+  w.state.readers.add(omar);
+  const chat = (id: string, actor = sara) => ({
+    ...w.envelope(actor, id),
+    conversation: { id: room, conversationType: "groupChat", tenantId: tenant },
+    type: "message",
+  });
+  await signed(w);
+  await w.ask(sara, "share", "/share ops");
+  assert.match(w.text(), /Review before sharing/);
+  const confirm = button(w, "confirm");
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_groups")).rows.length, 0);
+  await w.post({ ...w.envelope(sara, "accept"), type: "message", value: confirm });
+  assert.match(w.text(), /Shared/);
+  const mention = "<at>Diraya</at>";
+  await w.post({
+    ...chat("open-board", omar),
+    text: mention + " /work",
+    entities: [{ type: "mention", text: mention, mentioned: { id: "28:" + appId } }],
+  });
+  const token = w.card().id;
+  assert.equal(await w.answerCard(omar, token), 412);
+  assert.equal(
+    await w.post({
+      ...chat("exchange", omar),
+      type: "invoke",
+      name: "signin/tokenExchange",
+      value: { id: token, token: await sign(employeeClaims(omar)) },
+    }),
+    200,
+  );
+  await w.settle(6);
+  assert.match(w.text(), /In progress/);
+  assert.match(w.text(), /Omar/);
+  const {
+    rows: [current],
+  } = await w.db.query<{ id: string; version: string; revision: string }>(
+    "SELECT assignment AS id,version::text,revision::text FROM assignment_groups",
+  );
+  assert.ok(current);
+  const add = { ...chat("edit", omar), value: { action: "add", ...current, task: "Confirm dates" } };
+  await w.post(add);
+  assert.match(w.text(), /Confirm dates/);
+  assert.deepEqual(w.replacements, ["message-6"]);
+  await w.post(add);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_work")).rows.length, 1);
+  await w.post({ ...chat("run"), text: "/run" });
+  assert.match(w.text(), /14 March/);
+  await w.post({ ...chat("forged"), value: { action: "approveSend", operation: "unknown" } });
+  assert.doesNotMatch(w.text(), /14 March|Confirm dates/);
+  const count = w.modelInput.length;
+  w.state.members.push("new-user");
+  await w.post({ ...chat("revoked"), text: "/run" });
+  assert.match(w.text(), /Unable to confirm/);
+  assert.equal(w.modelInput.length, count);
+  assert.equal((await w.db.query("SELECT 1 FROM assignments")).rows.length, 1);
+});
+
+test("integration with independently selected Outlook and Teams resources and live delegated readback", async () => {
+  const w = await world({ revision: "pilot", outlook: true, chats: [{ id: room, label: "Ops" }] });
+  await select(w, "outlook", ["me"]);
+  await select(w, "teams", [room]);
+  w.state.tool = "outlook";
+  await signed(w, "Check Delivery in my Outlook mail.");
+  assert.match(w.text(), /outlook.office.com/);
+  w.state.tool = "teams";
+  await w.ask(sara, "chat", "Check Delivery in my Teams messages.");
+  assert.match(w.text(), /teams.microsoft.com/);
+  assert.ok(w.graphCalls.some((c) => c.path.endsWith("/messages/mail")));
+  assert.ok(w.graphCalls.some((c) => c.path.endsWith("/messages/chat")));
+  assert.ok(w.graphCalls.every((c) => c.bearer === "graph-" + sara && !c.path.includes("outside")));
+  await select(w, "teams", []);
+  w.graphCalls.length = 0;
+  await w.ask(sara, "after", "Check Delivery in my Teams messages.");
+  assert.ok(w.graphCalls.every((c) => !c.path.includes("/search/query") && !c.path.includes("/chats/")));
+  assert.doesNotMatch(w.text(), /teams.microsoft.com/);
+});
+
+test("integration with a restarted worker, stale lease, separate delegated identity and stop", async () => {
+  const w = await world({
+    revision: "pilot",
+    background: { actors: [sara], until: new Date(Date.now() + 3600000).toISOString() },
+  });
+  await signed(w);
+  const watch = button(w, "watch");
+  await w.post({ ...w.envelope(sara, "watch"), type: "message", value: watch });
+  assert.match(w.text(), /Watching this assignment/);
+  const stop = button(w, "unwatch");
+  const before = w.modelInput.length;
+  await w.app().stop();
+  await w.db.query(
+    "UPDATE assignment_watches SET attempt=gen_random_uuid(),available_at=now()-interval '1 minute'",
+  );
+  w.file.eTag = "v2";
+  const { service } = await w.start("worker");
+  const controller = new AbortController();
+  const events: string[] = [];
+  await service.runWorkers(AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]), (event) => {
+    if (event.kind === "assignment") {
+      events.push(event.status);
+      controller.abort();
+    }
+  });
+  assert.deepEqual(events, ["refreshed"]);
+  assert.ok(w.modelInput.length > before);
+  assert.ok(w.graphCalls.some((c) => c.bearer === "delegated-worker"));
+  assert.equal(w.exchanges.filter((x) => x.get("grant_type") === "refresh_token").length, 1);
+  assert.deepEqual((await w.db.query("SELECT attempt FROM assignment_watches")).rows, [{ attempt: null }]);
+  await w.restart();
+  await w.ask(sara, "recover", "/resume");
+  await w.answerCard(sara, w.card().id);
+  await w.settle(5);
+  assert.match(w.text(), /14 March/);
+  await w.post({ ...w.envelope(sara, "stop"), type: "message", value: stop });
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_watches")).rows.length, 0);
+  assert.equal((await w.db.query("SELECT 1 FROM assignments")).rows.length, 1);
+});
+
+test("integration with an approved Outlook draft route, exact recipients and one write after replay", async () => {
+  const w = await world({
+    revision: "pilot",
+    outlook: true,
+    actions: [
+      {
+        key: "review",
+        actors: [sara],
+        minutes: 10,
+        mail: { action: "outlook_draft", to: ["buyer@example.com"] },
+      },
+    ],
+  });
+  await select(w, "outlook", ["me"]);
+  await signed(w, "/do review Check the supplier agreement and draft a delivery update.");
+  const approval = button(w, "approveDraft");
+  assert.match(w.text(), /buyer@example.com/);
+  assert.equal(w.state.drafts.length, 0);
+  const submit = { ...w.envelope(sara, "approve"), type: "message", value: approval };
+  await w.post({ ...submit, id: "changed", value: { ...approval, to: ["forged@example.com"] } });
+  assert.equal(w.state.drafts.length, 0);
+  await w.post(submit);
+  assert.match(w.text(), /Draft verified in Outlook/);
+  await w.post(submit);
+  assert.equal(w.state.drafts.length, 1);
+  assert.match(JSON.stringify(w.state.drafts), /buyer@example.com/);
+  assert.ok(w.graphCalls.every((c) => !c.path.endsWith("sendMail")));
+  await w.ask(sara, "unapproved", "/do other a different destination");
+  assert.match(w.text(), /Choose an approved action/);
+});
+
+test("integration with a private Outlook excerpt, an approved group, withdrawal and loss of consent", async () => {
+  const w = await world({ revision: "pilot", outlook: true, shareMail: true, groups });
+  await select(w, "outlook", ["me"]);
+  await signed(w);
+  await w.ask(sara, "preview", "/share ops");
+  const submit = (id: string, action: string) =>
+    w.post({ ...w.envelope(sara, id), type: "message", value: button(w, action) });
+  await submit("confirm", "confirm");
+  const board = (id: string, text = "/work") =>
+    w.post({
+      ...w.envelope(sara, id),
+      type: "message",
+      conversation: { id: room, conversationType: "groupChat", tenantId: tenant },
+      text,
+    });
+  await w.ask(sara, "contribute", "/mail ops Delivery | 14 March");
+  const approval = button(w, "publish");
+  assert.match(w.text(), /14 March/);
+  assert.doesNotMatch(w.text(), /outlook.office.com|Review|Delivery\. The supplier/);
+  await board("not-yet");
+  assert.doesNotMatch(w.text(), /14 March/);
+  await w.post({ ...w.envelope(sara, "publish"), type: "message", value: approval });
+  await board("shared");
+  assert.match(w.text(), /14 March/);
+  assert.doesNotMatch(w.text(), /outlook.office.com|Review|Delivery\. The supplier/);
+  await board("withdraw", "/withdraw 1");
+  assert.doesNotMatch(w.text(), /14 March/);
+  await w.ask(sara, "again", "/mail ops Delivery | 14 March");
+  await submit("again-confirm", "publish");
+  await select(w, "outlook", []);
+  await board("removed");
+  assert.match(w.text(), /In progress/);
+  assert.doesNotMatch(w.text(), /14 March/);
+  assert.ok(w.replacements.length >= 3);
+});
+
+test("integration with a mismatched offline identity never uses the service account to read for a user", async () => {
+  const w = await world({
+    revision: "pilot",
+    background: { actors: [sara], until: new Date(Date.now() + 3600000).toISOString() },
+  });
+  const { deployment } = await w.start("worker");
+  w.state.workerId = omar;
+  const { grant } = deployment.host.sharePoint;
+  await assert.rejects(grant({ tenant, drive, actor: sara }), /identity mismatch/);
+  assert.equal(await grant({ tenant, drive, actor: omar }), null);
+  assert.equal(w.exchanges.length, 1);
+  assert.equal(w.exchanges[0]!.get("grant_type"), "refresh_token");
+  assert.equal(deployment.host.brain.microsoftMessages, undefined);
+  assert.equal(deployment.host.teams.execution, undefined);
+  assert.equal(deployment.receive, undefined);
+});
+
+test("production policy rejects unregistered actors, ambiguous routes and missing background consent", async () => {
+  const { teamsPolicy, scopes } = await import("../src/permissions.ts");
+  const employees = new Set([sara, omar]);
+  const a = {
+    key: "ask",
+    minutes: 10,
+    actors: [sara],
+    mail: { action: "outlook_send", to: ["buyer@example.com"] },
+  };
+  const input = { revision: "trial", outlook: true, groups, actions: [a] };
+  const parse = (change: object) => teamsPolicy(JSON.stringify({ ...input, ...change }), profile, employees);
+  const config = parse({});
+  assert.ok(scopes(config, sara).includes("Mail.Send"));
+  assert.ok(!scopes(config, omar).includes("Mail.Send"));
+  assert.ok(!scopes(config, sara).includes("Chat.Read"));
+  for (const change of [
+    { actions: [a, a] },
+    { actions: [{ ...a, actors: ["unregistered"] }] },
+    { outlook: false },
+    { actions: [{ ...a, mail: { ...a.mail, cc: ["BUYER@example.com"] } }] },
+    { groups: [...groups, ...groups] },
+    { groups: [{ ...groups[0], backup: "unknown" }] },
+    { unknown: true },
+  ])
+    assert.throws(() => parse(change), /DIRAYA_TEAMS_POLICY/);
+  assert.throws(
+    () => teamsPolicy(undefined, { ...profile, workers: { assignmentsMs: 1000 } }, employees),
+    /background/,
+  );
+});
+
+test("integration with early connector acknowledgement drains the active assignment on shutdown", async () => {
+  const w = await world(undefined, true);
+  await signed(w);
+  let release!: () => void;
+  w.state.hold = new Promise<void>((resolve) => { release = resolve; });
+  const next = w.ask(sara, "long");
+  const timer = setTimeout(() => release(), 8000);
+  try {
+    assert.equal(await next, 200);
+    assert.equal(w.sent.length, 2);
+    const drain = w.app().stop();
+    assert.equal(w.closed(), 0);
+    release();
+    await drain;
+    assert.equal(w.closed(), 1);
+    assert.equal(w.sent.length, 3);
+    assert.match(w.text(), /14 March/);
+  } finally {
+    clearTimeout(timer);
+    release();
+  }
+});
+
+test("integration with two private approvals, Word readback and a lost send response", async () => {
+  const w = await world({
+    revision: "pilot",
+    outlook: true,
+    actions: [
+      {
+        key: "deliver",
+        actors: [sara],
+        minutes: 10,
+        documents: [{ drive, folder: "reports", name: "Review.docx", title: "Delivery report" }],
+        mail: { action: "outlook_send", to: ["buyer@example.com"], cc: ["reviewer@example.com"] },
+      },
+    ],
+  });
+  await select(w, "outlook", ["me"]);
+  const uploads: Uint8Array[] = [];
+  const sent: object[] = [];
+  const url = "https://" + host + "/Review.docx";
+  const folder = "/v1.0/drives/" + drive + "/items/reports:/Review.docx";
+  const sentItems = "/v1.0/me/mailFolders/sentitems/messages";
+  w.state.destination = (path, init) => {
+    if (path === folder)
+      return uploads.length
+        ? Response.json({
+            id: "word",
+            name: "Review.docx",
+            parentReference: { id: "reports", driveId: drive },
+            file: {},
+            eTag: "v1",
+            webUrl: url,
+            size: uploads[0]!.length,
+          })
+        : new Response(null, { status: 404 });
+    if (path === folder + ":/createUploadSession")
+      return Response.json({
+        uploadUrl: "https://" + host + "/upload",
+        expirationDateTime: new Date(Date.now() + 600000).toISOString(),
+      });
+    if (path === "/upload") {
+      assert.equal(init?.method, "PUT");
+      assert.equal(new Headers(init.headers).has("authorization"), false);
+      uploads.push(init.body as Uint8Array);
+      return new Response(null, { status: 201 });
+    }
+    if (path.endsWith("/word/content")) return new Response(Uint8Array.from(uploads[0]!));
+    if (path === "/v1.0/me/sendMail") {
+      const { message } = JSON.parse(String(init?.body));
+      const sender = { emailAddress: { address: "sara@example.com" } };
+      sent.push({
+        ...message,
+        id: "sent",
+        changeKey: "v1",
+        isDraft: false,
+        from: sender,
+        sender,
+        sentDateTime: new Date().toISOString(),
+        replyTo: [],
+        hasAttachments: false,
+        bccRecipients: [],
+      });
+      throw new Error("Simulated connection loss after Microsoft accepted the message");
+    }
+    if (path === sentItems) return Response.json({ value: sent });
+    if (path === sentItems + "/sent") return Response.json(sent[0]);
+    if (path === "/v1.0/me/messages/sent/attachments") return Response.json({ value: [] });
+  };
+  await signed(w, "/do deliver Write a report on the delivery date and email the link.");
+  const approve = (id: string, value: object) => w.post({ ...w.envelope(sara, id), type: "message", value });
+  const document = button(w, "approveDocument");
+  assert.equal(uploads.length, 0);
+  await approve("document", document);
+  assert.equal(uploads.length, 1);
+  const mail = button(w, "approveSend");
+  assert.ok(w.text().includes(url));
+  assert.equal(sent.length, 0);
+  await approve("mail", mail);
+  if (!w.text().includes("Outlook confirmed")) await w.ask(sara, "recheck", "/resume");
+  assert.match(w.text(), /Outlook confirmed/);
+  await approve("repeated", mail);
+  assert.equal(uploads.length, 1);
+  assert.equal(sent.length, 1);
+  assert.ok(JSON.stringify(sent).includes(url));
+  assert.ok(w.graphCalls.some((c) => c.path.endsWith("/word/content")));
+  assert.ok(w.graphCalls.some((c) => c.path.endsWith("/sentitems/messages/sent")));
 });

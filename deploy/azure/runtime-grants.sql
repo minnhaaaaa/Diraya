@@ -13,5 +13,5 @@ GRANT UPDATE ON brain_sources, brain_files, brain_chunks, brain_source_reviews,
 GRANT DELETE ON brain_sources, brain_files, brain_source_reviews, assignments,
   assignment_invitations, assignment_findings, assignment_work, assignment_watches TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION brain_record_ids(text), brain_run_drives(text,jsonb) TO :"runtime_role";
-GRANT SELECT, INSERT, UPDATE, DELETE ON teams_sign_ins, teams_deliveries TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE, DELETE ON teams_sign_ins, teams_deliveries, teams_boards TO :"runtime_role";
 COMMIT;

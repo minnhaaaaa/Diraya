@@ -5,6 +5,7 @@ import type { CollaborationOptions } from "./collaboration.ts";
 import { embeddingSpace, prioritizeFile, type Database } from "./db.ts";
 import { parseDecision, type ExecutionOptions, type ExecutionResult } from "./execution.ts";
 import { companyBrain } from "./index.ts";
+import { isMessage } from "./messages.ts";
 import { executionLimits } from "./orchestration.ts";
 import { permittedText } from "./reading.ts";
 import { sharePoint } from "./sharepoint.ts";
@@ -53,7 +54,10 @@ export type Microsoft365Options<Session, AdminSession = Session> = {
     // tenant, employee and conversation whenever current() is called.
     verify: (session: Session) => Promise<Checked<TeamsIdentity> | null>;
     memory: Pick<MemorySettings, "authorize" | "allowText">;
-    opening: (identity: TeamsIdentity) => Promise<{ purpose: string; expiresAt: Date | null } | null>;
+    opening: (
+      identity: TeamsIdentity,
+      session: Session,
+    ) => Promise<{ purpose: string; expiresAt: Date | null } | null>;
     execution?: ExecutionOptions;
     authorizeBackground?: BackgroundOptions["authorize"];
     collaboration?: Omit<CollaborationOptions, "chat" | "members"> & {
@@ -77,6 +81,7 @@ export type PrivateReply =
       target: Target;
       reference: AssignmentRef;
       planRevision?: number;
+      privateEvidence?: true;
       card: ReturnType<ReturnType<typeof collaborationCards>["execution"]>;
     };
 type Check = () => Promise<void>;
@@ -378,7 +383,7 @@ export function microsoft365<Session, AdminSession = Session>(
         ref = action.ref;
       } else if (event.type === "message") {
         requireAccess(exact(event, "text,type") && typeof event.text === "string" && event.text.trim());
-        const metadata = await teams.opening(identity);
+        const metadata = await teams.opening(identity, session);
         requireAccess(metadata);
         const intake = await brain.intake(memory, {
           activity,
@@ -446,7 +451,12 @@ export function microsoft365<Session, AdminSession = Session>(
         reference: result.reference,
         card,
         ...(result.status === "verified" && result.report
-          ? { planRevision: result.report.planRevision }
+          ? {
+              planRevision: result.report.planRevision,
+              ...(result.report.steps.some((s) => isMessage(s.tool))
+                ? { privateEvidence: true as const }
+                : {}),
+            }
           : {}),
       };
     } catch {

@@ -11,6 +11,7 @@ export type Message = Readonly<{
   actor: string;
   conversation: string;
   text: string;
+  group?: true;
   from: Account;
   bot: Account;
 }>;
@@ -24,7 +25,7 @@ function account(value: unknown): Account | null {
   return filled(id) ? { id, ...(filled(name) ? { name } : {}) } : null;
 }
 
-// Where a private reply goes. Every field comes from the verified envelope.
+// Where the verified activity originated. Every field comes from the verified envelope.
 export type Address = Omit<Message, "text">;
 export type Activity =
   | { kind: "event"; to: Address; event: PrivateEvent; locale: Locale; timeZone?: string }
@@ -67,23 +68,32 @@ export function readMessage(body: unknown, caller: Caller, tenant: string): Mess
 // Also reads card buttons and the sign-in messages that the Teams client sends by itself.
 export function readActivity(body: unknown, caller: Caller, tenant: string): Activity | null {
   const { activity, chat } = envelope(body, caller, tenant);
-  if (chat.conversationType !== "personal") return null;
+  const group = chat.conversationType === "groupChat" || chat.conversationType === "groupchat";
+  if (!group && chat.conversationType !== "personal") return null;
+  if (activity.type !== "invoke" && activity.type !== "message") return null;
+  const to: Address = { ...address(activity, caller, tenant), ...(group ? { group: true } : {}) };
   if (activity.type === "invoke") {
     if (activity.name === "signin/failure")
-      return { kind: "sign_in_failure", to: address(activity, caller, tenant) };
+      return { kind: "sign_in_failure", to };
     if (activity.name !== "signin/tokenExchange") return null;
     const { id, token } = record(activity.value);
     if (!filled(id) || !filled(token)) throw new Forbidden("Incomplete sign-in");
-    return { kind: "exchange", to: address(activity, caller, tenant), id, token };
+    return { kind: "exchange", to, id, token };
   }
   if (activity.type !== "message") return null;
-  const text = typeof activity.text === "string" ? activity.text.trim() : "";
+  let text = typeof activity.text === "string" ? activity.text.trim() : "";
+  // Only remove the leading mention of this bot. Preserve all employee text.
+  if (group && Array.isArray(activity.entities)) {
+    const mention = activity.entities.find((entity) => entity?.type === "mention" &&
+      entity.mentioned?.id === to.bot.id && typeof entity.text === "string" && text.startsWith(entity.text));
+    if (mention) text = text.slice(mention.text.length).trim();
+  }
   const { value, locale, localTimezone } = activity;
   // Teams sends an Action.Submit as a message with a value and no text.
   const submitted = !text && value !== null && typeof value === "object";
   return {
     kind: "event",
-    to: address(activity, caller, tenant),
+    to,
     event: submitted ? { type: "submit", data: value } : { type: "message", text },
     locale: text ? localeOf(text) : typeof locale === "string" && /^ar\b/i.test(locale) ? "ar" : "en",
     ...(filled(localTimezone) ? { timeZone: localTimezone } : {}),

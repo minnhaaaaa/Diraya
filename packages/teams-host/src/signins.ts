@@ -11,19 +11,20 @@ type Row = {
   locale: Locale;
   time_zone: string | null;
   event: PrivateEvent;
+  group_chat: boolean;
 };
 
 // Questions held while Teams signs the employee in.
 export function signIns(db: Database, tenant: string) {
-  const own = "id=$1 AND tenant=$2 AND actor=$3 AND conversation=$4";
-  const key = (id: string, to: Address) => [id, tenant, to.actor, to.conversation];
+  const own = "id=$1 AND tenant=$2 AND actor=$3 AND conversation=$4 AND group_chat=$5";
+  const key = (id: string, to: Address) => [id, tenant, to.actor, to.conversation, !!to.group];
   return {
     // Null means that this activity already asked for a sign-in.
     async hold({ to, event, locale, timeZone }: Waiting): Promise<string | null> {
       await db.query("DELETE FROM teams_sign_ins WHERE expires_at<=clock_timestamp()", []);
       const { rows } = await db.query<{ id: string }>(
-        `INSERT INTO teams_sign_ins (tenant,actor,conversation,activity,service_url,sender,bot,locale,time_zone,event)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::jsonb) ON CONFLICT DO NOTHING RETURNING id`,
+        `INSERT INTO teams_sign_ins (tenant,actor,conversation,activity,service_url,sender,bot,locale,time_zone,event,group_chat)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::jsonb,$11) ON CONFLICT DO NOTHING RETURNING id`,
         [
           tenant,
           to.actor,
@@ -35,6 +36,7 @@ export function signIns(db: Database, tenant: string) {
           locale,
           timeZone ?? null,
           JSON.stringify(event),
+          !!to.group,
         ],
       );
       return rows[0]?.id ?? null;
@@ -63,7 +65,7 @@ export function signIns(db: Database, tenant: string) {
       const { rows } = await db.query<Row>(
         `WITH held AS MATERIALIZED (SELECT * FROM teams_sign_ins WHERE ${own} AND state='exchanging' FOR UPDATE)
           UPDATE teams_sign_ins s SET state='done',event=NULL FROM held WHERE s.id=held.id
-          RETURNING held.activity,held.service_url,held.sender,held.bot,held.locale,held.time_zone,held.event`,
+          RETURNING held.activity,held.service_url,held.sender,held.bot,held.locale,held.time_zone,held.event,held.group_chat`,
         key(id, to),
       );
       const row = rows[0];
@@ -72,6 +74,7 @@ export function signIns(db: Database, tenant: string) {
         kind: "event",
         to: {
           id: row.activity,
+          ...(row.group_chat ? { group: true } : {}),
           serviceUrl: row.service_url,
           tenant,
           actor: to.actor,
@@ -88,10 +91,10 @@ export function signIns(db: Database, tenant: string) {
     async fail(to: Address, id?: string): Promise<Locale | null> {
       const { rows } = await db.query<{ locale: Locale }>(
         `UPDATE teams_sign_ins SET state='failed',event=NULL
-          WHERE tenant=$1 AND actor=$2 AND conversation=$3
+          WHERE tenant=$1 AND actor=$2 AND conversation=$3 AND group_chat=$5
             AND CASE WHEN $4::uuid IS NULL THEN state='waiting' ELSE id=$4 AND state='exchanging' END
           RETURNING locale`,
-        [tenant, to.actor, to.conversation, id ?? null],
+        [tenant, to.actor, to.conversation, id ?? null, !!to.group],
       );
       return rows[0]?.locale ?? null;
     },
