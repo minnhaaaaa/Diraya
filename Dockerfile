@@ -20,7 +20,7 @@ FROM dependencies AS build
 WORKDIR /srv/diraya/packages/web
 COPY packages/web/package.json packages/web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --prod=false
-COPY packages/company-brain/src/application.ts packages/company-brain/src/source-contract.ts ../company-brain/src/
+COPY packages/company-brain/src/application.ts packages/company-brain/src/source-contract.ts packages/company-brain/src/setup-contract.ts ../company-brain/src/
 COPY packages/web/next.config.mjs packages/web/postcss.config.mjs packages/web/tsconfig.json ./
 COPY packages/web/walkthrough/story.json ./walkthrough/story.json
 COPY packages/web/app/ ./app/
@@ -35,6 +35,7 @@ COPY --from=host-dependencies /srv/diraya/packages/teams-host/node_modules ../te
 COPY packages/teams-host/package.json packages/teams-host/schema.sql ../teams-host/
 COPY packages/teams-host/src/ ../teams-host/src/
 COPY packages/company-brain/src/ ./src/
+COPY deploy/azure/runtime-grants.sql deploy/azure/bind-tenant.sql /srv/diraya/deploy/azure/
 USER node
 RUN node --input-type=module -e "import { checkPdfTools } from './src/pdf.ts'; import { createHost } from './host.mjs'; await checkPdfTools()"
 CMD ["node", "src/worker-start.ts"]

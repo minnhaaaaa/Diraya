@@ -74,7 +74,7 @@ One enterprise platform subscription per organisation. The company selects an au
 
 [Azure hosting guide](deploy/azure/README.md) · [Teams host](packages/teams-host/README.md) · [Integration evidence](TEAM.md#teams-host)
 
-[Multi-tenant hosting](deploy/azure/tenants.md) can share one Next.js service and one worker across registered organisations. Each has its own database, restricted login, source permissions and customer-funded model configuration. An operator registers each organisation before its administrator can sign in and manage sources. [Two-directory checks](TEAM.md#multi-tenant-hosting) ran offline. Self-service enrolment and live cross-directory testing remain open.
+[Self-service setup](deploy/azure/onboarding.md) starts at `/setup` in English or Arabic. A Microsoft Global Administrator approves access, selects a customer-funded Gemini or OpenAI connection and chooses a SharePoint site. Diraya provisions a separate database and discovers new organisations without redeployment. The source panel shares the setup session. IT still manages installation in Teams. [Acceptance checks](TEAM.md#self-service-onboarding) cover local verification and the remaining live tests. The [fixed directory registry](deploy/azure/tenants.md) remains available for operator-managed installations.
 
 Both Docker images include the Teams host. The manifest includes personal and group chats. A pilot administrator signs in at `/admin/sign-in` to select SharePoint libraries and, when enabled, personal Outlook and specific Teams chats. The running web and worker images passed an isolated PostgreSQL check. Azure hosting, the trial tenant and end-to-end Teams delivery still need verification.
 

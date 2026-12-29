@@ -1,7 +1,9 @@
 import { application } from "./application-server.ts";
 import { openRuntime } from "./runtime.ts";
+import { selfService } from "./control.ts";
 
 export async function startApplication() {
+  if (selfService(process.env)) return (await import("./platform.ts")).startPlatform(process.env);
   const runtime = await openRuntime("application");
   try {
     const handlers = new Map(

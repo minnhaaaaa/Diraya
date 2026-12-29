@@ -128,8 +128,12 @@
 .gallery .menu-toggle {
   margin-right: -8px;
 }
-.gallery .enterprise {
-  display: none;
+@media (max-width: 480px) {
+  .gallery .setup-link {
+    padding-inline: 14px;
+    gap: 6px;
+    font-size: 13px;
+  }
 }
 .gallery nav {
   display: none;

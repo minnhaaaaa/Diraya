@@ -8,6 +8,8 @@ type Settings = {
   secret: string;
   origin: string;
   admins: ReadonlySet<string>;
+  directory?: import("../../company-brain/src/runtime.ts").DirectorySessions;
+  directoryAdmin?: (actor: string) => Promise<boolean>;
   policy?: TeamsPolicy;
   libraries: ProductionProfile["libraries"];
   service: () => Promise<string>;
@@ -26,7 +28,7 @@ export function cookie(headers: Headers, name: string) {
 
 // Both Entra and the service must still be able to see the same approved library.
 // Do not enumerate the tenant or follow redirects with either token.
-async function library(
+export async function library(
   request: typeof fetch,
   { drive, host }: ProductionProfile["libraries"][number],
   user: string,
@@ -78,6 +80,8 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
   const attempts = new Map<string, Attempt>();
   const sessions = new Map<string, AdminSession>();
   async function adminSignIn(req: Request) {
+    if (settings.directoryAdmin)
+      return new Response(null, { status: 303, headers: { Location: origin + "/setup" } });
     if (req.method === "GET") {
       if (attempts.size >= 256) return new Response(null, { status: 429 });
       const key = tenant + "." + oidc.randomState();
@@ -138,6 +142,7 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
   }
 
   function active(actor: string) {
+    if (settings.directoryAdmin) return settings.directory?.active(tenant, actor);
     if (!admins.has(actor)) return;
     return [...sessions.values()].find((s) => s.actor === actor && s.until > Date.now());
   }
@@ -145,12 +150,16 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
   async function adminSession(headers: Headers) {
     const originHeader = headers.get("origin");
     if (originHeader && originHeader !== origin) return null;
+    const language = /^ar\b/i.test(headers.get("accept-language") ?? "") ? "ar" : "en";
+    if (settings.directoryAdmin) {
+      const session = await settings.directory?.resolve(headers);
+      return session?.tenant === tenant && active(session.actor) === session ? { session, language } as const : null;
+    }
     const id = cookie(headers, sessionCookie);
     const session = id && sessions.get(id);
     if (!session || active(session.actor) !== session) return null;
     // Check the delegated identity once per page or server action. Never accept identity headers.
     await oidc.fetchUserInfo(client, session.access, session.subject);
-    const language = /^ar\b/i.test(headers.get("accept-language") ?? "") ? "ar" : "en";
     return { session, language } as const;
   }
 
@@ -158,7 +167,8 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
     verify: async (session) => active(session.actor) === session ? {
       tenant, actor: session.actor, current: async () => active(session.actor) === session,
     } : null,
-    authorize: async (who) => who.tenant === tenant && !!active(who.actor),
+    authorize: async (who) => who.tenant === tenant && !!active(who.actor) &&
+      (!settings.directoryAdmin || await settings.directoryAdmin(who.actor)),
     connectors: {
       // Register only approved units. The administrator never reads an employee's
       // messages. Their own Graph grant is checked separately on every lookup.

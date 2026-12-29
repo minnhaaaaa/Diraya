@@ -502,18 +502,11 @@ export default function Experience({
             alert={alert}
             active={callActive && phase !== "opening" && !menu}
           />
-          <a
-            className="pill enterprise"
-            onClick={() => {
-              close();
-              (
-                document.getElementById("enterprise") as HTMLDetailsElement
-              ).open = true;
-            }}
-            href="#enterprise"
-          >
-            Enterprise <ArrowUpRight />
-          </a>
+          {!folio && (
+            <a className="pill setup-link" href="/setup" onClick={close}>
+              Set up Diraya <ArrowUpRight aria-hidden="true" />
+            </a>
+          )}
           <button
             ref={menuButton}
             className={

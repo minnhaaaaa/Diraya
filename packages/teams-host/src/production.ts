@@ -8,6 +8,7 @@ import {
 } from "@diraya/company-brain";
 import { sourceAdmin, type AdminSession } from "./admin.ts";
 import { connectorKeys } from "./auth.ts";
+import { member } from "./enrol-graph.ts";
 import { connector } from "./connector.ts";
 import { teamsDeployment } from "./deployment.ts";
 import { entra, entraKeys } from "./entra.ts";
@@ -61,7 +62,8 @@ export async function checkTables(db: Database) {
 }
 
 // Teams and Company Brain share the restricted pool opened and closed by the runtime.
-export async function createHost(role: ProcessRole, db: Database, env: Env = process.env) {
+export async function createHost(role: ProcessRole, db: Database, env: Env = process.env,
+    current?: () => Promise<boolean>, directory?: import("../../company-brain/src/runtime.ts").DirectorySessions) {
   const settings = readSettings(env);
   const { tenant, appId, employees, retentionDays } = settings;
   const profile = readProductionProfile(env.DIRAYA_ORGANISATION) as ProductionProfile;
@@ -83,6 +85,11 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
     } catch { throw new Error("Check DIRAYA_BACKGROUND_GRANTS"); }
   } else if (env.DIRAYA_BACKGROUND_GRANTS) throw new Error("Unexpected worker credentials");
   const accounts = entra({ appId, tenant, secret, keys: entraKeys(tenant), policy });
+  const checkMember = async (actor: string) => {
+    try {
+      return !!current && await current() && (await member(await accounts.service(), actor)).id === actor;
+    } catch { return false; }
+  };
   // Status names and numbers only. Error details can contain links or identities.
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ source: "teams", ...entry }));
   await checkTables(db);
@@ -93,7 +100,9 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
     // Only Bot Connector delivery can use a different registration home.
     // Entra, Graph, employee sign-in and admin consent always use this customer.
     send: connector({ appId, tenant: settings.botTenant ?? tenant, secret }),
-    eligible: async (organisation, actor) => organisation === tenant && employees.has(actor),
+    eligible: async (organisation, actor) => organisation === tenant && (current
+      ? (env.DIRAYA_MEMBER_ACCESS === "all" || employees.has(actor)) && await checkMember(actor)
+      : employees.has(actor)),
     allowText: async (text) => withoutCredentials(text),
     report: (event, error) => {
       const code = error instanceof Error && /^(Microsoft sign-in refused|Teams delivery \w+): (\d+)$/.exec(error.message)?.[2];
@@ -110,6 +119,7 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   const { admin, adminSession, adminSignIn } = sourceAdmin({
     tenant, appId, secret: settings.secret, ...settings.administration,
     policy, libraries: profile.libraries, service: accounts.service,
+    directory, directoryAdmin: current ? checkMember : undefined,
   });
   return { ...deployment, host: { ...deployment.host, admin }, adminSession, adminSignIn };
 }

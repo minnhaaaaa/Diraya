@@ -540,3 +540,5 @@ Four [Chromium cases](landing.spec.ts) passed for the shared update, moving
 orb on a flat background, score and hourglass. Increased grain contrast after
 reviewing screenshots. Both orb and shared update retests passed. Inspected
 the final result at 320, 680, 768 and 1440 px. Estimates are unchanged.
+
+Autoplay recovery, preview checks 01 and 07. Web build and type checks passed. Three [Chromium tests](landing.spec.ts) passed for simulated autoplay rejection and focus return, interaction retry and score mixing. Confirmed audio stays paused after Video Guides. Native browser permissions and live calls were not tested.

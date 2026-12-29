@@ -12,6 +12,11 @@ import {
 } from "./production.ts";
 
 export type ProcessRole = "application" | "worker";
+type DirectorySession = { tenant: string; actor: string; subject: string; access: string; until: number };
+export type DirectorySessions = {
+  resolve(headers: Headers): Promise<DirectorySession | null>;
+  active(tenant: string, actor: string): DirectorySession | undefined;
+};
 export type Delivery = Extract<PrivateReply, { card: unknown }>;
 
 export type Received<Session> = { session: Session; event: PrivateEvent };
@@ -54,12 +59,12 @@ export type CreateHost<Session, Admin = Session> = (
 
 // Both images bundle the same read-only server module alongside package.json.
 // No request, profile field, working directory or URL selects executable code.
-async function loadHost(role: ProcessRole, db: Database, env: Settings): Promise<Deployment<unknown>> {
+async function loadHost(role: ProcessRole, db: Database, env: Settings, current?: () => Promise<boolean>, directory?: DirectorySessions): Promise<Deployment<unknown>> {
   const { createHost } = await import(new URL("../host.mjs", import.meta.url).href);
-  return createHost(role, db, env);
+  return createHost(role, db, env, current, directory);
 }
 
-async function openTenant(role: ProcessRole, env: Settings, shared: boolean) {
+export async function openTenant(role: ProcessRole, env: Settings, shared: boolean, current?: () => Promise<boolean>, directory?: DirectorySessions) {
   let stage = "organisation profile";
   let storage: Awaited<ReturnType<typeof openProductionDatabase>> | undefined;
   let deployment: Deployment<unknown> | undefined;
@@ -82,12 +87,16 @@ async function openTenant(role: ProcessRole, env: Settings, shared: boolean) {
     stage = "runtime database";
     storage = await openProductionDatabase(env, profile.tenant, shared);
     stage = "trusted host";
-    deployment = await loadHost(role, storage.db, env);
+    deployment = await loadHost(role, storage.db, env, current, directory);
     if (role === "application") {
       if (typeof deployment.receive !== "function" || typeof deployment.deliverOnce !== "function")
         throw new Error("Missing delivery bindings");
     } else if (typeof deployment.report !== "function") throw new Error("Missing worker reporting");
     if (deployment.host.tenant !== profile.tenant) throw new Error("Tenant mismatch");
+    if (current) {
+      const authorize = deployment.host.brain.authorize;
+      deployment.host.brain.authorize = async (...args) => (await current()) && authorize(...args);
+    }
     stage = "service permissions and models";
     const service = await productionMicrosoft365(storage.db, input, deployment.host);
     return { tenant: profile.tenant, service, deployment, db: storage.db, close };

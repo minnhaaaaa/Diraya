@@ -27,6 +27,7 @@ type App = Readonly<{
 // Tokens live in memory only. After a restart or expiry Teams signs in silently again.
 export function entra({ appId, tenant, secret, keys, policy }: App, request: typeof fetch = fetch) {
   const refreshed = new Map<string, string>();
+  let serviceGrant: Promise<{ token: string; until: number }> | undefined;
   const employees = new Map<string, { token: string; until: number }>();
 
   async function acquire(fields: Record<string, string>) {
@@ -129,7 +130,13 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
     },
     forget: (actor: string) => void employees.delete(actor),
     // The app's own access, for the sync worker. It never stands in for an employee.
-    service: async () =>
-      (await acquire({ grant_type: "client_credentials", scope: graph + ".default" })).token,
+    service: async () => {
+      // Reuse only the app token within this directory. Membership and file
+      // permissions are still checked live on each request.
+      if (serviceGrant && (await serviceGrant).until <= Date.now() + 60_000) serviceGrant = undefined;
+      serviceGrant ??= acquire({ grant_type: "client_credentials", scope: graph + ".default" })
+        .catch(error => { serviceGrant = undefined; throw error; });
+      return (await serviceGrant).token;
+    },
   };
 }

@@ -735,3 +735,39 @@ test("cold load hides all chapter content until hydration", async ({
   await expect(page.locator(".opening")).toHaveCount(0, { timeout: 8000 });
   await expect(page.locator(".copy")).toHaveCSS("opacity", "0");
 });
+
+test("returning from browser permissions retries the score and active call", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("diraya-motion", "reduced");
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (this instanceof HTMLAudioElement && !document.body.dataset.allowed) {
+        this.dataset.blocked = "yes";
+        return Promise.reject(new DOMException("Blocked", "NotAllowedError"));
+      }
+      return play.call(this);
+    };
+  });
+  await page.goto("/#calls");
+  const clip = page.locator(".stage audio");
+  const music = page.locator(".sound audio").first();
+  for (const track of [clip, music])
+    await expect(track).toHaveAttribute("data-blocked", "yes");
+  await page.evaluate(() => {
+    document.body.dataset.allowed = "yes";
+    window.dispatchEvent(new Event("focus"));
+  });
+  for (const track of [clip, music])
+    await expect
+      .poll(() => track.evaluate((el: HTMLAudioElement) => el.currentTime))
+      .toBeGreaterThan(0);
+  await page
+    .locator("#videos")
+    .evaluate((el) => el.scrollIntoView({ behavior: "instant" }));
+  await expect(music).toHaveJSProperty("paused", true);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  for (const track of [clip, music])
+    await expect(track).toHaveJSProperty("paused", true);
+});

@@ -1,4 +1,6 @@
 **
+!deploy/azure/runtime-grants.sql
+!deploy/azure/bind-tenant.sql
 !packages/company-brain/package.json
 !packages/company-brain/pnpm-lock.yaml
 !packages/company-brain/*.sql

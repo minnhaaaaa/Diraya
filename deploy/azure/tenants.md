@@ -1,5 +1,7 @@
 # Hosting multiple organisations
 
+This guide covers a fixed directory list. For new organisations signing up through the website, use [self-service onboarding](onboarding.md).
+
 Use one Next.js application and one private worker for a small group of approved organisations. Each gets its own database, identity checks, permissions, source configuration, model credentials, sessions and workers. Both processes can access multiple customers’ credentials. Separate deployments remain appropriate where a customer requires process or infrastructure isolation. The [pilot instructions](README.md) still work unchanged for a single organisation.
 
 ## Register an organisation

@@ -439,6 +439,9 @@ export function Sound({
     // Autoplay can be denied on a fresh visit. Retry within normal user activation.
     for (const event of ["click", "keydown", "touchend", "pointerdown"])
       window.addEventListener(event, start, { signal, capture: true });
+    // Browser permission controls can return focus without a page click.
+    window.addEventListener("focus", start, { signal });
+    window.addEventListener("pageshow", start, { signal });
     window.addEventListener("scroll", mix, { signal });
     window.addEventListener("resize", mix, { signal });
     document.addEventListener("visibilitychange", visibility, { signal });
@@ -463,6 +466,9 @@ export function Sound({
     }
     for (const event of ["click", "keydown", "touchend", "pointerdown"])
       window.addEventListener(event, speak, { signal, capture: true });
+    // Browser permission controls can return focus without a page click.
+    window.addEventListener("focus", speak, { signal });
+    window.addEventListener("pageshow", speak, { signal });
     document.addEventListener(
       "visibilitychange",
       () => (document.hidden ? clip.pause() : speak()),
