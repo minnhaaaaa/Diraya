@@ -1,4 +1,5 @@
 import { tenantSettings, type Settings } from "./tenants.ts";
+import type { TokenExchangeReply } from "./application.ts";
 import type { Database } from "./db.ts";
 import type { PrivateEvent, PrivateReply } from "./microsoft365.ts";
 import { checkPdfTools } from "./pdf.ts";
@@ -12,7 +13,13 @@ import {
 } from "./production.ts";
 
 export type ProcessRole = "application" | "worker";
-type DirectorySession = { tenant: string; actor: string; subject: string; access: string; until: number };
+type WatchStore = ReturnType<import("./enrolment.ts").Registry["watches"]>;
+export type WatchAccess =
+  | { role: "application"; connected(actor: string): Promise<boolean>;
+      link(actor: string, lang: "en" | "ar"): Promise<string | undefined>;
+      disconnect: WatchStore["disconnect"] }
+  | { role: "worker"; grant: WatchStore["grant"] };
+export type DirectorySession = { csrf: string; tenant: string; actor: string; subject: string; access: string; until: number };
 export type DirectorySessions = {
   resolve(headers: Headers): Promise<DirectorySession | null>;
   active(tenant: string, actor: string): DirectorySession | undefined;
@@ -22,7 +29,11 @@ export type Delivery = Extract<PrivateReply, { card: unknown }>;
 export type Received<Session> = { session: Session; event: PrivateEvent };
 // The host already handled this activity, for example a Teams sign-in. `resume`
 // is an earlier question to answer after this response has been returned.
-export type Handled<Session> = { status: 200 | 412 | 503; resume?: Received<Session> };
+export type Handled<Session> = {
+  status: 200 | 404 | 412 | 503;
+  body?: TokenExchangeReply;
+  resume?: Received<Session>;
+};
 
 // The trusted host authenticates the whole activity, including its text or card.
 // Only the delivery adapter can post, recheck the audience and verify a Teams receipt.
@@ -59,12 +70,12 @@ export type CreateHost<Session, Admin = Session> = (
 
 // Both images bundle the same read-only server module alongside package.json.
 // No request, profile field, working directory or URL selects executable code.
-async function loadHost(role: ProcessRole, db: Database, env: Settings, current?: () => Promise<boolean>, directory?: DirectorySessions): Promise<Deployment<unknown>> {
+async function loadHost(role: ProcessRole, db: Database, env: Settings, current?: () => Promise<boolean>, directory?: DirectorySessions, watches?: WatchAccess): Promise<Deployment<unknown>> {
   const { createHost } = await import(new URL("../host.mjs", import.meta.url).href);
-  return createHost(role, db, env, current, directory);
+  return createHost(role, db, env, current, directory, watches);
 }
 
-export async function openTenant(role: ProcessRole, env: Settings, shared: boolean, current?: () => Promise<boolean>, directory?: DirectorySessions) {
+export async function openTenant(role: ProcessRole, env: Settings, shared: boolean, current?: () => Promise<boolean>, directory?: DirectorySessions, watches?: WatchAccess) {
   let stage = "organisation profile";
   let storage: Awaited<ReturnType<typeof openProductionDatabase>> | undefined;
   let deployment: Deployment<unknown> | undefined;
@@ -87,7 +98,7 @@ export async function openTenant(role: ProcessRole, env: Settings, shared: boole
     stage = "runtime database";
     storage = await openProductionDatabase(env, profile.tenant, shared);
     stage = "trusted host";
-    deployment = await loadHost(role, storage.db, env, current, directory);
+    deployment = await loadHost(role, storage.db, env, current, directory, watches);
     if (role === "application") {
       if (typeof deployment.receive !== "function" || typeof deployment.deliverOnce !== "function")
         throw new Error("Missing delivery bindings");

@@ -12,24 +12,12 @@ type Props = {
 };
 
 const services = {
-  sharepoint: ["SharePoint", "PDFs in approved document libraries", "ملفات PDF في مكتبات المستندات المعتمدة"],
-  outlook: [
-    "Outlook",
-    "Work email and approved shared mailboxes",
-    "البريد المهني وصناديق البريد المشتركة المعتمدة",
-  ],
-  teams: ["Microsoft Teams", "Permitted conversations and channels", "المحادثات والقنوات المسموح بها"],
-  gmail: [
-    "Gmail",
-    "Individual work email in Google Workspace",
-    "البريد المهني لكل مستخدم في Google Workspace",
-  ],
-  slack: ["Slack", "Selected channels, threads and files", "القنوات والمحادثات والملفات المحددة"],
-  entra: [
-    "Microsoft Entra",
-    "Directory lookups for people and responsibilities",
-    "البحث عن الأشخاص ومسؤولياتهم في دليل المؤسسة",
-  ],
+  sharepoint: "SharePoint",
+  outlook: "Outlook",
+  teams: "Microsoft Teams",
+  gmail: "Gmail",
+  slack: "Slack",
+  entra: "Microsoft Entra",
 } as const;
 
 const states = {
@@ -43,18 +31,16 @@ const states = {
 } as const;
 
 const paths = {
-  stack: "M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5",
   reload: "M20 10a8 8 0 1 0-1.6 7M20 4v6h-6",
   close: "m6 6 12 12M6 18 18 6",
   lock: "M6 10h12a1 1 0 0 1 1 1v9H5v-9a1 1 0 0 1 1-1Zm2 0V7a4 4 0 0 1 8 0v3m-4 4v2",
-  sharepoint: "M8 6V4h12v13h-3M4 7h12v14H4ZM8 11h4m-4 4h4",
-  outlook: "M10 7V4h11v15H10m1-10 5 4 5-4M2 7h10v12H2Zm7 6c0 4-4 4-4 0s4-4 4 0",
-  teams:
-    "M10 21H5v-2m-2-9h10v8H3Zm3 3h4m-2 0v3M7 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0m9 5h5v5a4 4 0 0 1-5 4m0-14a2 2 0 1 1 0 3",
-  gmail: "M3 19V5l9 7 9-7v14M3 8l9 7 9-7",
-  slack: "M9 4v6M4 9h2m14 0h-6m1-5v2m0 14v-6m5 1h-2M4 15h6m-1 5v-2",
-  entra: "M12 3 2 16l10 5 10-5L12 3Zm0 0 4 12-14 1m14-1 6 1",
 };
+
+function SourceLogo({ source }: { source: SourceName }) {
+  const extension = source === "slack" || source === "gmail" ? "png" : "svg";
+  return <img width="26" height="26" alt="" src={`/logos/${source}.${extension}`} />;
+}
+
 function Icon({ name }: { name: keyof typeof paths }) {
   return (
     <svg
@@ -64,7 +50,7 @@ function Icon({ name }: { name: keyof typeof paths }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={name === "slack" ? 3.5 : 1.7}
+      strokeWidth={1.7}
       strokeLinecap="round"
       strokeLinejoin="round"
     >
@@ -180,26 +166,12 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
   return (
     <section className="diraya-sources" dir={ar ? "rtl" : "ltr"} lang={language} aria-labelledby="ds-title">
       <div className="ds-header">
-        <div>
-          <div className="ds-brand">
-            <Icon name="stack" />
-            {label("Diraya", "دراية")}
-            <span aria-hidden="true">/</span>
-            {label("Company Brain", "ذاكرة المؤسسة")}
-          </div>
-          <h1 id="ds-title">{label("Knowledge sources", "مصادر المعرفة")}</h1>
-        </div>
+        <h1 id="ds-title">{label("Knowledge sources", "مصادر المعرفة")}</h1>
         <button type="button" onClick={() => void send({ action: "list" })} disabled={busy}>
           <Icon name="reload" />
           {busy && !edit ? label("Checking…", "جارٍ التحقق…") : label("Refresh", "تحديث")}
         </button>
       </div>
-      <p className="ds-lead">
-        {label(
-          "Choose which sources Diraya can search for your organisation.",
-          "اختر المصادر التي يمكن لدراية البحث فيها للإجابة عن أسئلة فريقك.",
-        )}
-      </p>
       <p role="status" className="ds-notice">
         {notice}
       </p>
@@ -214,7 +186,7 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
       {!edit && failure}
       <ul className="ds-panel" aria-busy={busy}>
         {data.rows.map((row) => {
-          const [name, en, arabic] = services[row.source];
+          const name = services[row.source];
           const action = row.active
             ? label("Configure", "إعداد")
             : row.status === "pending_consent"
@@ -223,13 +195,12 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
           return (
             <li key={row.source}>
               <span className="ds-mark" data-source={row.source}>
-                <Icon name={row.source} />
+                <SourceLogo source={row.source} />
               </span>
               <div className="ds-detail">
                 <h2>
                   <bdi>{name}</bdi>
                 </h2>
-                <p>{label(en, arabic)}</p>
                 {row.progress && (
                   <>
                     <p className="ds-count">
@@ -268,14 +239,14 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
                 )}
               </div>
               {badge(row)}
-              <button
+              {(row.active || row.action) && <button
                 type="button"
                 aria-label={action + " " + name}
-                disabled={busy || (!row.active && !row.action)}
+                disabled={busy}
                 onClick={() => (row.action === "connect" && !row.active ? connect(row.source) : open(row))}
               >
                 {action}
-              </button>
+              </button>}
             </li>
           );
         })}
@@ -300,10 +271,10 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
           <div className="ds-body">
             <div className="ds-top">
               <span className="ds-mark" data-source={edit.source}>
-                <Icon name={edit.source} />
+                <SourceLogo source={edit.source} />
               </span>
               <h2 id="ds-edit">
-                <bdi>{services[edit.source][0]}</bdi>
+                <bdi>{services[edit.source]}</bdi>
               </h2>
               <button
                 className="ds-x"

@@ -1,3 +1,4 @@
+import { validatedPlan } from "./planning.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { GenerationUnavailable, VerificationUnavailable } from "./answers.ts";
 import {
@@ -915,6 +916,31 @@ export function companyBrain({
     syncPage,
     indexNext,
     ask,
+    async askMessages(request: Request, source: MessageSource, question: string): Promise<Answer> {
+      if (!messages || !orchestration || !question.trim() || question.length > 2000 ||
+          !(await permittedText(question, "question"))) return insufficient;
+      const check = async () => {
+        await guard("read", request);
+        const policy = executionLimits(await orchestration(scope, request), request);
+        if (!policy.tools.includes(source)) throw new Error("Unavailable source");
+      };
+      const stamp = await messages.available(source, request, check);
+      if (!stamp) throw new Error("Missing grant");
+      if (!models.plan) throw new Error("Planner unavailable");
+      await guard("generate", request);
+      const [step] = validatedPlan(await models.plan({ objective: question, constraints: [] }, [source], 1), 1);
+      if (step?.tool !== source || !step.query || !(await permittedText(step.query, "question")))
+        return insufficient;
+      const focus = await messages.search(source, request, check, step.query, stamp, false);
+      if (!focus.size) return insufficient;
+      const checkAudience = async () => {
+        await guard("generate", request);
+        if (await messages.available(source, request, check) !== stamp) throw new Error("Grant changed");
+      };
+      return answerMessages(request, question, {
+        focus, check, checkAudience, evidence: [], origins: {}, preferred: [],
+      });
+    },
     askAssignment,
     assignmentCitations,
     relationships,

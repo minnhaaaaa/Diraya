@@ -15,7 +15,8 @@ import {
 import { sourceAdmin, type AdminSession } from "./admin.ts";
 import { connectorKeys } from "./auth.ts";
 import { member } from "./enrol-graph.ts";
-import { connector } from "./connector.ts";
+import { botOAuth } from "./bot-oauth.ts";
+import { botBearer, connector, deliveryDetails } from "./connector.ts";
 import { teamsDeployment } from "./deployment.ts";
 import { entra, entraKeys } from "./entra.ts";
 import { teamsPolicy } from "./permissions.ts";
@@ -65,6 +66,8 @@ export function readSettings(env: Env) {
     appId: read("DIRAYA_APP_ID", isGuid).toLowerCase(),
     botTenant: env.DIRAYA_BOT_TENANT_ID === undefined ? undefined : read("DIRAYA_BOT_TENANT_ID", isGuid).toLowerCase(),
     secret: read("DIRAYA_APP_SECRET"),
+    connectionName: env.DIRAYA_TEAMS_OAUTH_CONNECTION === undefined ? "Diraya" :
+      read("DIRAYA_TEAMS_OAUTH_CONNECTION", name => /^[a-zA-Z0-9_-]{1,64}$/.test(name)),
     employees, administration,
     retentionDays: days === "none" ? null : Number(days),
     provider, modelKey, embeddings, account,
@@ -92,11 +95,13 @@ export async function checkTables(db: Database) {
     [],
   );
   if (rows.length) throw new Error("Missing Teams table permissions");
+  await db.query("SELECT oauth_connection,exchange_id FROM teams_sign_ins LIMIT 0", []);
 }
 
 // Teams and Company Brain share the restricted pool opened and closed by the runtime.
 export async function createHost(role: ProcessRole, db: Database, env: Env = process.env,
-    current?: () => Promise<boolean>, directory?: import("../../company-brain/src/runtime.ts").DirectorySessions) {
+    current?: () => Promise<boolean>, directory?: import("../../company-brain/src/runtime.ts").DirectorySessions,
+    watches?: import("../../company-brain/src/runtime.ts").WatchAccess) {
   const settings = readSettings(env);
   const { tenant, appId, employees, retentionDays } = settings;
   const profile = readProductionProfile(env.DIRAYA_ORGANISATION) as ProductionProfile;
@@ -106,7 +111,9 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   const models = modelsFor(settings);
   const policy = teamsPolicy(env.DIRAYA_TEAMS_POLICY, profile, employees);
   let backgroundGrants: Record<string, string> | undefined;
-  if (role === "worker" && policy?.background) {
+  if (watches && (role !== watches.role || !current || !policy?.background))
+    throw new Error("Unexpected delegated watch provider");
+  if (role === "worker" && policy?.background && !watches) {
     try {
       const grants = JSON.parse(env.DIRAYA_BACKGROUND_GRANTS ?? "");
       const actors = policy.background.actors;
@@ -116,7 +123,10 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
       backgroundGrants = grants;
     } catch { throw new Error("Check DIRAYA_BACKGROUND_GRANTS"); }
   } else if (env.DIRAYA_BACKGROUND_GRANTS) throw new Error("Unexpected worker credentials");
+  const bot = { appId, tenant: settings.botTenant ?? tenant, secret };
+  const bearer = botBearer(bot);
   const accounts = entra({ appId, tenant, secret, keys: entraKeys(tenant), policy });
+  const selected = (actor: string) => env.DIRAYA_MEMBER_ACCESS === "all" || employees.has(actor);
   const checkMember = async (actor: string) => {
     try {
       return !!current && await current() && (await member(await accounts.service(), actor)).id === actor;
@@ -127,18 +137,18 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   await checkTables(db);
   const deployment = teamsDeployment<AdminSession>(role, {
     appId, tenant, drives, db, accounts, models, retentionDays,
-    acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants,
+    acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants, watches,
     keys: connectorKeys(),
-    // Only Bot Connector delivery can use a different registration home.
-    // Entra, Graph, employee sign-in and admin consent always use this customer.
-    send: connector({ appId, tenant: settings.botTenant ?? tenant, secret }),
+    // The bot authenticates in its home directory. Employee checks remain tenant-specific.
+    send: connector(bot, fetch, bearer),
+    oauth: botOAuth(appId, settings.connectionName, bearer),
     eligible: async (organisation, actor) => organisation === tenant && (current
-      ? (env.DIRAYA_MEMBER_ACCESS === "all" || employees.has(actor)) && await checkMember(actor)
+      ? selected(actor) && await checkMember(actor)
       : employees.has(actor)),
+    enrolled: current ? async (org, actor) => org === tenant && selected(actor) && await current() : undefined,
     allowText: async (text) => withoutCredentials(text),
     report: (event, error) => {
-      const code = error instanceof Error && /^(Microsoft sign-in refused|Teams delivery \w+): (\d+)$/.exec(error.message)?.[2];
-      log({ event, ...(code ? { code } : {}) });
+      log({ event, ...deliveryDetails(error) });
     },
   });
   if (role === "worker") {

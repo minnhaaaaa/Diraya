@@ -1,16 +1,16 @@
 import "server-only";
 import type { Setup } from "../../../company-brain/src/setup-contract";
-export type { SetupView, Provider } from "../../../company-brain/src/setup-contract";
+export type { SetupView, Provider, WorkFeatures, WorkOptions } from "../../../company-brain/src/setup-contract";
 
 export function setup() {
   return (globalThis as typeof globalThis & { dirayaSetup?: Setup }).dirayaSetup;
 }
 
-export function handler(name: "signIn" | "settings" | "consent") {
+export function handler(name: "signIn" | "settings" | "consent" | "watch") {
   return async (request: Request) => {
     let response: Response;
     try {
-      response = (await setup()?.[name](request)) ?? new Response(null, { status: 404 });
+      response = (await setup()?.[name]?.(request)) ?? new Response(null, { status: 404 });
     } catch {
       response = new Response(null, { status: 503 });
     }

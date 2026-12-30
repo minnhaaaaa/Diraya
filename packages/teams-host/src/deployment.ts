@@ -1,6 +1,7 @@
 import type {
   Database,
   Deployment,
+  Handled,
   Models,
   PrivateEvent,
   ProcessRole,
@@ -9,9 +10,9 @@ import type {
 } from "@diraya/company-brain";
 import { activityBody, readActivity, type Activity, type Address } from "./activity.ts";
 import { Forbidden, verifyCaller, type SigningKeys } from "./auth.ts";
-import type { Send } from "./connector.ts";
+import { NotSent, type Send } from "./connector.ts";
 import { deliveries } from "./deliveries.ts";
-import { SignInRefused, type entra } from "./entra.ts";
+import { SignInRefused, VerificationUnavailable, type entra } from "./entra.ts";
 import type { Eligible } from "./policy.ts";
 import { access } from "./access.ts";
 import { execution } from "./actions.ts";
@@ -25,6 +26,8 @@ export type DeploymentEvent =
   | "ignored"
   | "not_enabled"
   | "sign_in_requested"
+  | "exchange_unconfirmed"
+  | "verification_unavailable"
   | "signed_in"
   | "sign_in_refused"
   | "sign_in_failed"
@@ -41,6 +44,7 @@ export type Settings = {
   acknowledgeEarly?: boolean;
   libraries?: ProductionProfile["libraries"];
   backgroundGrants?: Readonly<Record<string, string>>;
+  watches?: import("../../company-brain/src/runtime.ts").WatchAccess;
   request?: typeof fetch;
   appId: string;
   tenant: string;
@@ -48,11 +52,15 @@ export type Settings = {
   db: Database;
   keys: SigningKeys;
   accounts: ReturnType<typeof entra>;
+  oauth: import("./bot-oauth.ts").BotOAuth;
   send: Send;
   models: Models;
   limits: ProductionProfile["limits"];
   // A live check that this employee may use Diraya.
   eligible: Eligible;
+  // Internal checks during a personal read-only turn still verify the tenant
+  // revision, employee selection and session. External boundaries use eligible.
+  enrolled?: Eligible;
   allowText: (text: string) => Promise<boolean>;
   // From the organisation's retention policy. Null only if it sets no deadline.
   retentionDays: number | null;
@@ -62,6 +70,7 @@ export type Settings = {
 };
 
 const maxQuestion = 2000;
+const greeting = /^(?:hi|hello|hey|مرحبا|مرحبًا|مرحباً|أهلا|أهلًا|أهلاً|السلام عليكم)\s*[.!?؟،,…]*$/iu;
 // Ask for a new sign-in early, so that access does not run out during an answer.
 const answerTime = 10 * 60_000;
 
@@ -74,12 +83,18 @@ export function teamsDeployment<Admin = Session>(
   if (!appId || !tenant || !drives.length) throw new Error("Invalid Teams deployment");
   if (retentionDays !== null && !(retentionDays > 0)) throw new Error("Invalid retention period");
   const report = settings.report ?? (() => {});
-  const waiting = signIns(db, tenant);
+  const { oauth } = settings;
+  const { connectionName } = oauth;
+  const waiting = signIns(db, tenant, connectionName);
   const deliver = deliveries(db, tenant, settings.send);
   const sessions = new WeakSet<Session>();
   const enabled = async (actor: string) => (await eligible(tenant, actor)) === true;
   const allowText = async (text: string) => (await settings.allowText(text)) === true;
-  const permissions = access(role, settings);
+  const enrolled = role === "application" && !settings.policy ? settings.enrolled : undefined;
+  const internal = enrolled
+    ? async (actor: string) => !!accounts.employee(actor) && await enrolled(tenant, actor) === true
+    : enabled;
+  const permissions = access(role, settings, internal);
 
   async function tell(to: Address, kind: Notice, locale: Locale) {
     try {
@@ -120,40 +135,164 @@ export function teamsDeployment<Admin = Session>(
       await tell(to, refusal, locale);
       return done;
     }
+    if (!to.group && event.type === "message" && greeting.test(event.text)) {
+      await tell(to, "no_assignment", locale);
+      return done;
+    }
+    // Bot Service can still have the employee's grant after a host restart.
+    if (!accounts.employee(to.actor, answerTime) && accounts.usesBotGrant(to.actor)) {
+      try {
+        const grant = await oauth.get(to);
+        if (grant && grant.until > Date.now() + answerTime) await accounts.fromBot(to.actor, grant);
+      } catch (error) {
+        report("sign_in_failed", error);
+        await tell(to, "sign_in_failed", locale);
+        return done;
+      }
+    }
     if (accounts.employee(to.actor, answerTime)) {
       const verified = open(activity);
       return settings.acknowledgeEarly ? ({ status: 200, resume: verified } as const) : verified;
     }
-    // Save the question before asking Teams to sign the employee in.
-    const id = await waiting.hold(activity);
-    if (!id) return done;
+    const resource = await oauth.resource(to, locale).catch((error: unknown) => {
+      report("sign_in_failed", error);
+      return null;
+    });
+    if (!resource) {
+      await tell(to, "sign_in_failed", locale);
+      return done;
+    }
+    const held = await waiting.hold(activity, resource.tokenExchangeResource?.id);
+    if (held === "duplicate") return done;
+    if (held === "busy") {
+      await tell(to, "sign_in_pending", locale);
+      return done;
+    }
     try {
-      const link = "https://myapps.microsoft.com/?tenantId=" + encodeURIComponent(tenant);
-      await settings.send(to, signInCard(id, "api://botid-" + appId, link, locale));
+      await settings.send(to, signInCard(connectionName, resource, locale));
     } catch (error) {
+      if (!(error instanceof NotSent)) {
+        // Teams may already show this card. Keep its exchange ID and deduplicate redelivery.
+        report("unconfirmed", error);
+        return done;
+      }
       report("delivery_failed", error);
-      await waiting.release(id);
+      await waiting.release(held.id);
       return { status: 503 } as const;
     }
     report("sign_in_requested");
     return done;
   }
 
-  async function exchange({ to, id, token }: Extract<Activity, { kind: "exchange" }>) {
-    const claim = await waiting.claim(id, to);
-    // Status 412 tells Teams that the silent sign-in did not work.
-    if (claim !== "claimed") return { status: claim === "duplicate" ? 200 : 412 } as const;
+  type Callback = Exclude<Activity, { kind: "event" }>;
+  const exchanges = new Map<string, { id: string; pending: Promise<Handled<Session>> }>();
+
+  async function complete(callback: Callback, priorExchange?: string): Promise<Handled<Session>> {
+    const { to } = callback;
+    const exchange = callback.kind === "exchange" ? callback : undefined;
+    const fallback = exchange ? {
+      status: 412 as const,
+      body: { id: exchange.id, connectionName, failureDetail: "Unable to exchange token." },
+    } : { status: 404 as const };
+    const done: Handled<Session> = { status: 200, ...(exchange ? { body: { id: exchange.id, connectionName } } : {}) };
+    if (callback.kind === "sign_in_failure") {
+      const held = await waiting.interactive(to);
+      if (!held) return done;
+      report("sign_in_refused");
+      const original = { ...to, id: held.activity };
+      try {
+        const { signInLink } = await oauth.resource(original, held.locale);
+        await settings.send(original, signInCard(connectionName, { signInLink }, held.locale)).catch(error => {
+          if (error instanceof NotSent) throw error;
+          report("unconfirmed", error);
+        });
+      } catch (error) {
+        report("sign_in_failed", error);
+        await tell(original, "sign_in_failed", held.locale);
+      }
+      return done;
+    }
+    const claim = await waiting.claim(to, exchange?.id ?? priorExchange);
+    if (claim === "duplicate") return done;
+    if (claim === "unknown") return { status: fallback.status };
+    const { id } = claim;
     try {
-      await accounts.signIn(to.actor, token);
+      if (callback.kind === "exchange") {
+        await accounts.signIn(to.actor, callback.token, async () => {
+          // Only reached after validating the Teams assertion. A lost response
+          // can still leave a usable grant in Microsoft's token store.
+          try {
+            return await oauth.exchange(to, callback.token);
+          } catch (error) {
+            report("exchange_unconfirmed", error);
+            // Graph must independently verify the employee before any search.
+            // No grant means a 412 and the original question stays pending.
+            return oauth.get(to).catch(() => null);
+          }
+        });
+      } else {
+        const grant = await oauth.get(to, callback.code).catch(() => { throw new VerificationUnavailable(); });
+        if (!grant) {
+          await waiting.retry(to, id);
+          return fallback;
+        }
+        await accounts.fromBot(to.actor, grant);
+      }
+      if (!await enabled(to.actor)) throw new Forbidden("Employee no longer enabled");
       const activity = await waiting.finish(id, to);
+      if (!activity) {
+        accounts.forget(to.actor);
+        return fallback;
+      }
       report("signed_in");
-      return { status: 200, ...(activity ? { resume: open(activity) } : {}) } as const;
+      return { ...done, resume: open(activity) };
     } catch (error) {
+      accounts.forget(to.actor);
+      if (error instanceof VerificationUnavailable) {
+        report("verification_unavailable", error);
+        await waiting.retry(to, id);
+        return exchange ? fallback : { status: 503 as const };
+      }
       const refused = error instanceof SignInRefused || error instanceof Forbidden;
       report(refused ? "sign_in_refused" : "sign_in_failed", error);
+      if (exchange && error instanceof SignInRefused) {
+        // A 412 displays the existing card's Microsoft button. Keep its question.
+        await waiting.retry(to, id);
+        return fallback;
+      }
       const locale = await waiting.fail(to, id);
       if (locale) await tell(to, "sign_in_failed", locale);
+      return refused ? fallback : { status: 503 as const };
+    }
+  }
+
+  async function authenticate(callback: Callback) {
+    if (callback.connectionName !== undefined && callback.connectionName !== connectionName)
       return { status: 412 } as const;
+    const { to } = callback;
+    const key = JSON.stringify([to.actor, to.from.id, to.bot.id, to.conversation, !!to.group]);
+    const other = exchanges.get(key);
+    if (callback.kind !== "exchange") {
+      // Verification can arrive while the prompt is still claimed. Bind it
+      // to that exchange so a later question cannot inherit this callback.
+      if (other && callback.kind === "verify") {
+        const { status } = await other.pending;
+        if (status === 200) return { status: 200 as const };
+        return complete(callback, other.id);
+      }
+      return complete(callback);
+    }
+    if (other) {
+      if (other.id !== callback.id) return { status: 412 as const };
+      const { status, body } = await other.pending;
+      return { status, body };
+    }
+    const pending = complete(callback);
+    exchanges.set(key, { id: callback.id, pending });
+    try {
+      return await pending;
+    } finally {
+      exchanges.delete(key);
     }
   }
 
@@ -181,11 +320,7 @@ export function teamsDeployment<Admin = Session>(
       return { status: 200 } as const;
     }
     if (activity.kind === "event") return begin(activity);
-    if (activity.kind === "exchange") return exchange(activity);
-    report("sign_in_refused");
-    const locale = await waiting.fail(to);
-    if (locale) await tell(to, "sign_in_failed", locale);
-    return { status: 200 } as const;
+    return authenticate(activity);
   }
 
   const application: Pick<
@@ -205,6 +340,8 @@ export function teamsDeployment<Admin = Session>(
           background.actors.includes(to.actor) &&
           planRevision;
         const reply = watch ? watchCard(card, locale, reference, watch) : card;
+        // Recheck directory membership immediately before the answer leaves Diraya.
+        if (enrolled && (!await enabled(to.actor) || !accounts.employee(to.actor))) return null;
         const messageId = await deliver(to, "reply", { attachments: [reply] });
         report(messageId ? "delivered" : "unconfirmed");
         return messageId ? { activity: to.id, messageId } : null;
@@ -255,7 +392,7 @@ export function teamsDeployment<Admin = Session>(
           };
           return {
             ...identity,
-            current: async () => !!accounts.employee(to.actor) && (await enabled(to.actor)),
+            current: async () => !!accounts.employee(to.actor) && (await internal(to.actor)),
           };
         },
         opening: async (_, session) => ({
@@ -264,7 +401,7 @@ export function teamsDeployment<Admin = Session>(
         }),
         memory: {
           authorize: async (chat, action) =>
-            action !== "remove" && chat.tenant === tenant && (await enabled(chat.actor)),
+            action !== "remove" && chat.tenant === tenant && (await internal(chat.actor)),
           allowText: async (_, text) => allowText(text),
         },
       },

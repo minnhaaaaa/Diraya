@@ -4,16 +4,19 @@ import { cloudflareModel } from "@diraya/company-brain";
 import type { Setup, Provider, EmbeddingProvider } from "../../company-brain/src/setup-contract.ts";
 import { enrolAuth, type EnrolSession } from "./enrol-auth.ts";
 import { member, siteLibrary, suggestedSites } from "./enrol-graph.ts";
+import { enrolWork, workFeatures, type SetupProfile } from "./enrol-work.ts";
 import { entra, entraKeys } from "./entra.ts";
 
 type Options = {
+  setupTenant?: string;
   origin: string; appId: string; secret: string;
   defaults?: Partial<Record<Provider, string>>; defaultDays?: string;
   manifest?: string;
   freeAvailable?: boolean;
+  profile?: SetupProfile;
 };
 const fields = new Set(["csrf","lang","action","version","model","provider","apiKey","site","audience","employees","retentionDays","index",
-  "install","embeddingProvider","embeddingApiKey","approveFree"]);
+  "install","embeddingProvider","embeddingApiKey","approveFree","work"]);
 const bodyLimit = 16_384;
 async function submission(req: Request) {
   if (!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers.get("content-type") ?? "") ||
@@ -130,6 +133,17 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
       for (let i = 0; i < upns.length; i += 5)
         employees.push(...await Promise.all(upns.slice(i, i+5).map(upn => member(connection.token, upn, request))));
     } catch { return "employees"; }
+    // A stale client must not silently remove existing assignment permissions
+    // or keep them after an audience change. An explicit empty object clears them.
+    let work: Configuration["work"];
+    if (form.has("work")) {
+      if (!options.profile) return "work";
+      try {
+        work = await enrolWork(value("work"), options.profile, {
+          tenant, version: record.version, access, service: connection.token, ...library, audience, employees,
+        }, request);
+      } catch { return "work"; }
+    } else if (config?.work) return "work";
     if (!free && !await available(provider, model, apiKey, request).catch(() => false)) return "provider";
     if (embeddingProvider && embeddingApiKey) {
       const embedding = embeddingProvider === "gemini" ? "gemini-embedding-2" : "text-embedding-3-small";
@@ -137,7 +151,7 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
     }
     if ((await auth.session(headers))?.csrf !== session.csrf) return "auth";
     return registry.save(tenant, record.version, {
-      actor, provider, model, apiKey, embeddingProvider, embeddingApiKey, ...library, audience, employees, retentionDays,
+      actor, provider, model, apiKey, embeddingProvider, embeddingApiKey, ...library, audience, employees, retentionDays, work,
       teams: install && options.manifest ? { manifest: options.manifest, appId } : undefined,
       indexRequested: config?.indexRequested ?? form.has("index"),
     });
@@ -153,15 +167,17 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
       const c = row?.config;
       const ready = !!(row?.app && row.worker);
       const timeout = row?.late && row.phase === "active" && !ready;
+      const delayed = row?.late && (row.phase === "queued" || row.phase === "provisioning");
       // List fields explicitly. This object can appear in Next's HTML and RSC payloads.
       return {
         state: "admin", tenant, csrf, version: row?.version ?? 0, organisation: row?.organisation ?? tenant,
         consent: !!row, phase: timeout ? "failed" : row?.phase ?? "draft",
-        reason: timeout ? "start" : row?.phase === "failed" ? "provision" : undefined,
+        reason: delayed ? "delayed" : timeout ? "start" : row?.phase === "failed" ? "provision" : undefined,
         appReady: !!row?.app, workerReady: !!row?.worker, indexRequested: c?.indexRequested,
         sourcesUrl: ready ? "/admin/sources" : undefined,
         canInstall: !!options.manifest, installRequested: !!c?.teams, installation: row?.installation,
         freeAvailable: !!options.freeAvailable, embeddingProvider: c?.embeddingProvider,
+        workFeatures: options.profile && workFeatures(options.profile), work: c?.work?.options,
         provider: c?.provider, model: c?.model, site: c?.site, audience: c?.audience,
         employees: c?.employees.map(e => e.upn).join("\n"), retentionDays: c?.retentionDays,
         sites: row && !c ? await suggestedSites(session.access, request).catch(() => []) : [],

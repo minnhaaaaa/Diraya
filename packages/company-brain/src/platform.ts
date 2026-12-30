@@ -1,5 +1,5 @@
 import type { Application } from "./application.ts";
-import { control, supervise } from "./control.ts";
+import { control } from "./control.ts";
 import { createFleet } from "./fleet.ts";
 import { checkPdfTools } from "./pdf.ts";
 import type { ProcessRole } from "./runtime.ts";
@@ -21,7 +21,7 @@ async function platform(role: ProcessRole, env: Settings) {
     await refresh();
     return {
       ...directory, apps: fleet.apps, setup: fleet.setup,
-      run: (signal: AbortSignal) => supervise(signal, refresh),
+      run: (signal: AbortSignal) => directory.supervise("diraya_refresh", signal, refresh),
       async close() { try { await fleet.close(); } finally { await directory.close(); } },
     };
   } catch {
@@ -58,7 +58,7 @@ export async function startPlatformWorker(env: Settings, signal: AbortSignal) {
     // Graph throttling and installation delays must not stall tenant heartbeats.
     await Promise.all([
       runtime.run(signal),
-      supervise(signal, () => runtime.registry.rolloutOne(client)),
+      runtime.supervise("diraya_rollout", signal, () => runtime.registry.rolloutOne(client, env.DIRAYA_SETUP_TENANT_ID)),
     ]);
   }
   finally { await runtime.close(); }

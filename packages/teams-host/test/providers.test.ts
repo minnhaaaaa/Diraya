@@ -18,7 +18,7 @@ const config = {
   DIRAYA_MODEL_API_KEY: "answer-secret",
 };
 const db: Database = {
-  async query(sql) { assert.match(sql, /has_table_privilege/); return { rows: [] }; },
+  async query(sql) { assert.match(sql, /has_table_privilege|^SELECT oauth_connection,exchange_id FROM teams_sign_ins LIMIT 0$/); return { rows: [] }; },
   async transaction() { throw new Error("Unexpected transaction"); },
 };
 const vectors = { DIRAYA_EMBEDDING_PROVIDER: "openai", DIRAYA_EMBEDDING_API_KEY: "vector-secret" };

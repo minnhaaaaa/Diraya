@@ -31,7 +31,7 @@ CREATE INDEX IF NOT EXISTS teams_replies_due ON teams_replies (tenant, retry_at)
 -- A question waiting for the employee's silent Microsoft sign-in. The question
 -- is erased when the sign-in finishes or fails. No token is ever stored.
 CREATE TABLE IF NOT EXISTS teams_sign_ins (
-  -- Unguessable. Teams returns it with the employee's token.
+  -- Internal reference, separate from the identifier issued by Microsoft.
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant text NOT NULL,
   actor text NOT NULL,
@@ -49,6 +49,15 @@ CREATE TABLE IF NOT EXISTS teams_sign_ins (
   CHECK ((event IS NULL) = (state IN ('done','failed')))
 );
 CREATE INDEX IF NOT EXISTS teams_sign_ins_expiry ON teams_sign_ins (expires_at);
+-- Prevent a group sign-in exchange from being replayed in a personal scope.
+ALTER TABLE teams_sign_ins ADD COLUMN IF NOT EXISTS group_chat boolean NOT NULL DEFAULT false;
+-- Older prompts without an OAuth connection expire normally.
+ALTER TABLE teams_sign_ins ADD COLUMN IF NOT EXISTS oauth_connection text;
+ALTER TABLE teams_sign_ins ADD COLUMN IF NOT EXISTS exchange_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS teams_exchange_id ON teams_sign_ins (tenant,oauth_connection,exchange_id);
+-- Interactive callbacks carry a verification code, not the exchange identifier.
+CREATE UNIQUE INDEX IF NOT EXISTS teams_one_prompt ON teams_sign_ins (tenant,actor,conversation,group_chat,oauth_connection)
+  WHERE state IN ('waiting','exchanging') AND oauth_connection IS NOT NULL;
 
 -- One row per reply to a Teams activity, so that a redelivered activity never
 -- posts twice. No reply text is stored.
@@ -67,9 +76,6 @@ CREATE TABLE IF NOT EXISTS teams_deliveries (
   CHECK ((state = 'delivered') = (message_id IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS teams_deliveries_age ON teams_deliveries (created_at);
-
--- Prevent a group sign-in exchange from being replayed in a personal scope.
-ALTER TABLE teams_sign_ins ADD COLUMN IF NOT EXISTS group_chat boolean NOT NULL DEFAULT false;
 
 -- Only a Bot Connector response may supply the message to update. No card
 -- contents, tokens or mailbox text survive in this delivery record.

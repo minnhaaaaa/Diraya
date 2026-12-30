@@ -448,6 +448,22 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       denied = "";
     },
   );
+  await t.test("playground uses only the requested delegated message source", async () => {
+    const reader = { actor, audience: [actor], assignment: "comparison", assignmentRevision: "1", purpose: "Test" };
+    const original = plans;
+    try {
+      for (const source of ["teams", "outlook"] as const) {
+        const step = source === "teams" ? chat : mail;
+        plans = [step];
+        const result = await brain().askMessages(reader, source, step.question);
+        assert.ok(result.status === "answered");
+        assert.equal(result.claims[0]?.citation.source, source);
+        denied = source;
+        await assert.rejects(brain().askMessages(reader, source, step.question));
+        denied = "";
+      }
+    } finally { plans = original; denied = ""; }
+  });
   await t.test(
     "a private English and Arabic review uses only fresh text, keeps message bodies out of storage and rechecks on replay",
     async () => {

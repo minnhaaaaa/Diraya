@@ -1,8 +1,10 @@
-import { Pool } from "pg";
+import { Pool, type PoolConfig } from "pg";
 import { postgres, type SQL } from "./db.ts";
 import type { Settings } from "./tenants.ts";
 
-export function databasePool(env: Settings, purpose: "runtime" | "migration") {
+export function databasePool(
+  env: Settings, purpose: "runtime" | "migration", onConnect?: PoolConfig["onConnect"],
+) {
   const key = purpose === "runtime" ? "DIRAYA_DATABASE_URL" : "DIRAYA_MIGRATION_DATABASE_URL";
   try {
     const url = new URL(env[key] ?? "");
@@ -36,6 +38,7 @@ export function databasePool(env: Settings, purpose: "runtime" | "migration") {
       password,
       ssl: { rejectUnauthorized: true, ca: env.DIRAYA_DATABASE_CA || undefined },
       max: Number(size),
+      ...(onConnect ? { onConnect, min: 1 } : {}),
       connectionTimeoutMillis: 10_000,
     });
     // pg evicts a broken idle connection. Keep connection details out of process logs.

@@ -75,10 +75,15 @@ export function application<Session, Admin>(
       await deployment.undelivered?.(held.session, "unavailable").catch(() => {});
     }
   }
-  const personal: Application["personal"] = async (request) => {
+  const personal: Application["personal"] = async (request, onExchange) => {
     const activity = await receive(request);
     if (!activity) return 401;
     if (!("status" in activity)) return answer(activity);
+    if (activity.body && (activity.status === 200 || activity.status === 412)) {
+      // Only the exchange receipt crosses the HTTP boundary, never the held question or credentials.
+      const { id, connectionName, failureDetail } = activity.body;
+      onExchange?.({ id, connectionName, ...(failureDetail ? { failureDetail } : {}) });
+    }
     // Teams expects a prompt sign-in response. Shutdown still waits for the answer.
     if (activity.resume) void track(resume(activity.resume));
     return activity.status;
@@ -109,7 +114,7 @@ export function application<Session, Admin>(
         await db.query("SELECT 1");
         return true;
       }, false),
-    personal: (request) => run(() => personal(request), 503 as const),
+    personal: (request, onExchange) => run(() => personal(request, onExchange), 503 as const),
     adminSignIn: (request) =>
       run(
         async () => (await deployment.adminSignIn?.(request)) ?? new Response(null, { status: 404 }),

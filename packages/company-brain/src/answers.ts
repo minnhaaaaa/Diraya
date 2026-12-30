@@ -113,7 +113,7 @@ function numberedAnswer(structured: Structured): Models["generate"] {
 export function groundedAnswers(
   structured: Structured,
   { fixedLengthArrays = true, numberedSources = false } = {},
-): Pick<Models, "generate" | "verify"> & {
+): Pick<Models, "generate" | "verify" | "baseline"> & {
   graph: GraphModel;
   compare: Comparison;
   interpret: Interpreter;
@@ -123,11 +123,21 @@ export function groundedAnswers(
   verifyObjective: ObjectiveVerifier;
 } {
   return {
-    interpret: interpreter(structured),
+    async baseline(question) {
+      const result = await structured(
+        "Answer concisely in the question’s language. You have no access to private company records. Explain when information is missing. Never invent company facts or claim to have taken an action.",
+        { question }, "playground_baseline",
+        { type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false },
+      );
+      if (typeof result?.answer !== "string" || !result.answer.trim() || result.answer.length > 6000)
+        throw new Error("Model response unavailable");
+      return result.answer.trim();
+    },
+    interpret: interpreter(structured, numberedSources),
     planDraft: draftPlanner(structured),
-    plan: planner(structured),
+    plan: planner(structured, numberedSources),
     requestHelp: helpPlanner(structured),
-    verifyObjective: objectiveVerifier(structured),
+    verifyObjective: objectiveVerifier(structured, numberedSources),
     compare: compareEvidence(structured),
     graph: graphModel(structured),
     generate: numberedSources ? numberedAnswer(structured) : async (question, passages, onMissingEvidence) => {

@@ -1,4 +1,5 @@
-import { headers } from "next/headers";
+import { googleConfig, read } from "./google/auth";
+import { cookies, headers } from "next/headers";
 import { setup } from "../api/setup";
 import { SetupScreen } from "./SetupScreen";
 import "./setup.css";
@@ -14,11 +15,13 @@ export const metadata = {
 export default async function SetupPage({
   searchParams,
 }: {
-  searchParams: Promise<{ lang?: string | string[]; result?: string | string[] }>;
+  searchParams: Promise<{ panel?: string; lang?: string | string[]; result?: string | string[] }>;
 }) {
   const request = await headers();
-  const { lang, result } = await searchParams;
+  const { lang, result, panel } = await searchParams;
   const arabic = lang === "ar" || (lang !== "en" && /^ar\b/i.test(request.get("accept-language") ?? ""));
   const view = await setup()?.view(request).catch(() => undefined);
-  return <SetupScreen view={view} lang={arabic ? "ar" : "en"} result={typeof result === "string" ? result : ""} />;
+  const config = googleConfig();
+  const account = config && view?.state !== "admin" ? await read(config, config.session, (await cookies()).get(config.session)?.value) : undefined;
+  return <SetupScreen panel={typeof panel === "string" ? panel : undefined} google={!!config} email={typeof account?.email === "string" ? account.email : undefined} view={view} lang={arabic ? "ar" : "en"} result={typeof result === "string" ? result : ""} />;
 }

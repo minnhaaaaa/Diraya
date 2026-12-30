@@ -213,8 +213,8 @@ const common = {
   DIRAYA_WORKERS_FREE_CONFIRMED: "true", DIRAYA_WORKERS_AI_TOKEN: secret(),
   DIRAYA_APP_ID: randomUUID(), DIRAYA_APP_SECRET: secret(), DIRAYA_BOT_TENANT_ID: randomUUID(),
   DIRAYA_SETUP_PROFILE: JSON.stringify({
-    operations: ["sync", "index", "read", "generate"], workers: { librariesMs: 60000 },
-    limits: { revision: "probe", maxReplans: 1, tools: ["search"], maxSteps: 3,
+    operations: ["sync", "index", "read", "generate"], workers: { librariesMs: 60000, assignmentsMs: 60000 },
+    limits: { revision: "probe", maxReplans: 1, tools: ["search","outlook","teams"], maxSteps: 3,
       parallelism: 1, maxModelCalls: 12, allowIntake: true },
   }),
 };
@@ -239,16 +239,58 @@ const configs = ids.map((_, i) => ({
   audience: "selected", employees: [{ id: randomUUID(), upn: "probe@example.invalid" }],
   retentionDays: "1", indexRequested: false,
 }));
+const actor = configs[2].employees[0].id;
+configs[2].work = { members: [], options: {}, policy: {
+  revision: "setup-1", outlook: true,
+  groups: [{ key: "test", id: "19:test@thread.v2", label: "Test" }],
+  chats: [{ id: "19:test@thread.v2", label: "Test" }],
+  actions: [{ key: "review", actors: [actor], minutes: 10, mail: { action: "outlook_draft", to: ["review@example.invalid"] } }],
+  background: { actors: [actor], until: new Date(Date.now() + 600000).toISOString() },
+} };
 try {
   await refresh();
   assert.equal(web.apps.size, 0);
-  for (const [i, id] of ids.entries()) {
-    await registry.register(id, "Probe");
-    assert.equal(await registry.save(id, 0, configs[i]), "saved");
+  const install = (id, pw) => provisionTenant(url, id, pw, ca);
+  // Three independent connections must go from idle to ready without waiting
+  // for a recovery poll. Start each loop before saving the first organisation.
+  await registry.register(ids[0], "Probe");
+  const stop = new AbortController(), online = Promise.withResolvers();
+  const loops = [], initial = [];
+  function observe(db, channel, task) {
+    const first = Promise.withResolvers();
+    initial.push(first.promise);
+    loops.push(db.supervise(channel, stop.signal, async () => {
+      const result = await task();
+      first.resolve();
+      return result;
+    }));
+  }
+  const deadline = setTimeout(() => online.reject(new Error("Missed onboarding wakeup")), 8000);
+  try {
+    observe(setupDb, "diraya_provision", () => installer.provisionOne(install, ids[0]));
+    observe(webDb, "diraya_refresh", web.refresh);
+    observe(workerDb, "diraya_refresh", worker.refresh);
+    observe(workerDb, "diraya_rollout", async () => {
+      const state = await registry.get(ids[0]);
+      if (state.app && state.worker) online.resolve();
+    });
+    await Promise.race([Promise.all(initial), online.promise]);
+    const started = performance.now();
+    assert.equal(await registry.save(ids[0], 0, configs[0]), "saved");
+    await online.promise;
+    console.log("First save to both verified heartbeats and installer wakeup:", Math.round(performance.now()-started), "ms");
+    assert.equal(web.apps.size, 1);
+  } finally {
+    clearTimeout(deadline);
+    stop.abort();
+    await Promise.all(loops);
+  }
+  for (let i=1; i<ids.length; i++) {
+    await registry.register(ids[i], "Probe");
+    assert.equal(await registry.save(ids[i], 0, configs[i]), "saved");
   }
   await refresh();
-  assert.equal(web.apps.size, 0);
-  const install = (id, pw) => provisionTenant(url, id, pw, ca);
+  assert.equal(web.apps.size, 1);
   // Lose a result after the database commits. The next accepted save must
   // recover that very database and password, with no second reservation.
   let lost, recovered;
@@ -260,7 +302,7 @@ try {
   const failed = await registry.get(lost);
   assert.equal(failed.phase, "failed");
   assert.equal(await registry.save(lost, failed.version, configs[ids.indexOf(lost)]), "saved");
-  assert.deepEqual(await Promise.all(ids.map(() => installer.provisionOne(install))), [true, true, true]);
+  assert.deepEqual(await Promise.all(ids.slice(1).map(() => installer.provisionOne(install))), [true, true]);
   assert.equal(await installer.provisionOne(install), false);
   assert((await registry.get(lost)).config.database === recovered);
   await refresh();

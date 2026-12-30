@@ -542,3 +542,97 @@ reviewing screenshots. Both orb and shared update retests passed. Inspected
 the final result at 320, 680, 768 and 1440 px. Estimates are unchanged.
 
 Autoplay recovery, preview checks 01 and 07. Web build and type checks passed. Three [Chromium tests](landing.spec.ts) passed for simulated autoplay rejection and focus return, interaction retry and score mixing. Confirmed audio stays paused after Video Guides. Native browser permissions and live calls were not tested.
+
+### Dark administration workspace
+
+Local self-service onboarding and source management checks. The web type check
+and production build passed. Chromium passed all 11 cases in [setup](setup.spec.ts),
+[startup](startup.spec.ts) and [pilot notices](pilot.spec.ts), including rollout
+counts, work settings, Arabic layout and unauthenticated access denial. With an
+isolated test host, checked source list widths and keyboard dialog open, Escape
+and focus return at 320, 390, 820, 950 and 1440 px. No live tenant, permission
+changes, device hardware, or other browsers were tested.
+
+The compact rollout layout and source navigation passed the same 11 Chromium checks after removing the mountain backdrop. Rechecked both languages, mobile width and keyboard focus return for the source dialog at all five widths above.
+
+### Google sign-in for /setup
+
+Configure a Google web OAuth client with an exact redirect URI of
+`https://<host>/setup/google/callback`. Supply the following runtime variables
+on the web host. Keep the secrets in the deployment secret store.
+
+- `DIRAYA_GOOGLE_ORIGIN` is the public HTTPS origin without a trailing slash.
+  Local development also accepts HTTP on localhost or 127.0.0.1.
+- `DIRAYA_GOOGLE_CLIENT_ID` and `DIRAYA_GOOGLE_CLIENT_SECRET` belong to that client.
+- `DIRAYA_SESSION_SECRET` is a separate high-entropy secret of at least 32 characters,
+  shared across web replicas. Rotating it invalidates existing Google sessions.
+
+The sign-in requests only `openid email`. The callback checks the signed ID
+token and verified email and sets a 30-minute encrypted account cookie. Google
+users can view their account and the video guide section. Google sign-in
+does not connect Gmail or enrol an organisation. Microsoft 365 rollout and
+source management still require independent administrator authorisation.
+
+Brand assets under public/logos are from Microsoft Office Fabric product icons,
+[Microsoft Entra via Commons](https://commons.wikimedia.org/wiki/File:Microsoft_Entra_ID_color_icon.svg),
+Google's product icons and Slack's brand CDN.
+
+Local release checks for the compact admin screens and account sign-in
+(29 December 2026). Web type check and production build passed. All 14 cases
+in setup, startup and pilot passed in Chromium on an isolated port after
+updating the Arabic status assertion and scoping the error locator to the page.
+The [offline Google test](test/google-server.mjs) used signed local tokens to
+check state and nonce rejection, independent sign-in and sign-out. Checked
+sign-in and expanded settings in English and Arabic at 320, 390 and 1440 px,
+and source list widths and keyboard dialog focus at 320, 390, 820, 950 and
+1440 px. No live account, tenant or connector was used.
+Company Brain frozen install and type check passed. All 393 offline tests passed.
+
+### Organisation settings and default provider
+
+The setup form selects the free Llama 3.3 option when available, still
+requiring explicit approval for Cloudflare. Saved providers stay locked.
+Saving requests Teams installation for all active members where supported.
+This includes previously limited audiences, so review the rollout notice
+before saving. Guest access and individual source permissions are unchanged.
+
+Local UI checks on 29 December 2026 covered the signed-out page, the separate
+settings page and the free-tier setup form at 320 and 1360 px in English and
+Arabic. Web type check and production build passed. Of 14 Chromium checks,
+13 passed together and one passed on rerun after correcting the assertion
+for the hidden saved site field. No live installation or model calls.
+
+### Admin navigation and Playground
+
+Open `/setup?panel=playground` in the hosted setup application. A signed-in
+administrator needs an active organisation, a ready application and worker,
+membership in the rollout audience and an available source. Security links to
+Microsoft for sign-in history and verification settings.
+
+Each question uses the model configured for the active organisation revision.
+The baseline receives only the question. The Diraya side searches one selected
+source and returns verified claims with links. No previous answers or demo
+records are included. Each comparison can incur provider usage for the baseline,
+retrieval or planning, generation and verification. Reload to pick up changes to
+the organisation settings or sources.
+
+SharePoint uses the selected, indexed library and the administrator’s own
+delegated access. Outlook and Teams require the source policy, an approved
+selection and the user's delegated employee connection. The Playground grants
+no write actions and creates no Teams assignments. Standalone previews and
+sessions without an authorised source offer only **Play demo**. This scripted
+credit case runs entirely in the browser and never calls a model.
+
+29 December 2026 offline checks. The production web build, web and Teams host
+type checks and 16 Chromium tests passed. The setup test server supplied a
+controlled comparison to verify the model label, request fields, citation,
+demo isolation and rejection of model overrides. The local preview showed
+a disabled composer and the demo in English at 1360 px and Arabic at 320 px,
+with no horizontal overflow. The focused Company Brain run passed 67 tests
+across `test/microsoft365.test.ts` and `test/operations.test.ts`, including
+delegated access changes and source isolation. Graph and model transports
+were controlled. Live tenant and paid provider acceptance remain pending.
+
+The frozen Company Brain install and type check passed. The full offline run
+passed 395 tests. The additional delegated message case ran in the focused
+suite above. Counts overlap.

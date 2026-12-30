@@ -21,7 +21,8 @@ const publicKey = { ...await exportJWK(key.publicKey), kid: "one", issuer };
 
 // Only HTTP is simulated. Exercise discovery, PKCE, the token exchange, JWT
 // verification and Entra's per-key issuer rules with fresh ephemeral signing keys.
-function setup(firstRun?: Parameters<typeof enrolAuth>[2]) {
+function setup(firstRun?: Parameters<typeof enrolAuth>[2], setupTenant?: string) {
+  const login = "https://login.microsoftonline.com/" + (setupTenant ?? "organizations");
   const data = {
     claims: {} as Record<string, unknown>, key: { ...publicKey }, signer: key.privateKey,
     user: actor, userType: "Member", status: 200, exchanges: 0, reads: 0, pkce: false,
@@ -34,7 +35,7 @@ function setup(firstRun?: Parameters<typeof enrolAuth>[2]) {
     assert.equal(init?.redirect, "error");
     if (url === login + "/v2.0/.well-known/openid-configuration")
       return Response.json({
-        issuer, authorization_endpoint: login + "/oauth2/v2.0/authorize",
+        issuer: setupTenant ? issuer.replace("{tenantid}", setupTenant) : issuer, authorization_endpoint: login + "/oauth2/v2.0/authorize",
         token_endpoint: data.endpoint, jwks_uri: login + "/discovery/v2.0/keys",
       });
     if (url === login + "/discovery/v2.0/keys") return Response.json({ keys: [data.key] });
@@ -58,7 +59,7 @@ function setup(firstRun?: Parameters<typeof enrolAuth>[2]) {
     data.reads++;
     return Response.json({ id: data.user, userType: data.userType }, { status: data.status });
   };
-  const app = enrolAuth(settings, request, firstRun);
+  const app = enrolAuth({ ...settings, setupTenant }, request, firstRun);
   async function begin(query = "") {
     const response = await app.signIn(new Request("http://internal:3000/setup/microsoft" + query));
     const url = new URL(response.headers.get("location")!);
@@ -94,6 +95,14 @@ function denied(response: Response) {
   assert.equal(response.headers.get("location"), origin + "/setup?result=auth");
   assert.doesNotMatch(JSON.stringify([...response.headers]), /__Host-diraya-admin=|admin-access|test-code|test-only/);
 }
+
+test("a single-directory pilot uses its own sign-in endpoint and refuses another organisation", async () => {
+  const { app, data, begin, signIn } = setup(undefined, tenant);
+  assert.equal((await app.session(await signIn()))?.tenant, tenant);
+  data.claims = { tid: other, iss: issuer.replace("{tenantid}", other) };
+  denied(await (await begin())());
+  assert.throws(() => setup(undefined, "organizations"));
+});
 
 test("verified member Global Administrators in distinct tenants get separate setup sessions", async () => {
   const { app, data, signIn } = setup();

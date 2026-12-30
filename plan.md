@@ -111,7 +111,7 @@ Use a customer-selected objective and its actual completion criteria. These are 
 
 ## Release evidence
 
-All live checks remain open. [Component evidence](TEAM.md#company-brain-build-record) covers parts of the release criteria. The stage indicates when to first exercise the check. Repeat all checks before release.
+In the [live Teams pilot](TEAM.md#live-teams-pilot), both employees initially lost their first question at sign-in. After the fix, the bot verified each employee automatically and answered all four English and Arabic questions on the first try. The interactive sign-in fallback still needs a live check. All release checks remain open. [Component evidence](TEAM.md#company-brain-build-record) covers parts of the release criteria. The stage indicates when to first exercise the check. Repeat all checks before release.
 
 | Check | Stage | Evidence required to pass |
 |---|---|---|

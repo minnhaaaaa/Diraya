@@ -20,3 +20,5 @@ REVOKE ALL ON diraya_enrolments FROM PUBLIC;
 -- stay inside the encrypted organisation envelope.
 ALTER TABLE diraya_enrolments ADD COLUMN IF NOT EXISTS install_after timestamptz;
 ALTER TABLE diraya_enrolments ADD COLUMN IF NOT EXISTS install_ticket uuid;
+-- Per-employee offline consent is independent of installation checkpoints.
+ALTER TABLE diraya_enrolments ADD COLUMN IF NOT EXISTS watch_grants jsonb NOT NULL DEFAULT '{}';

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connector, NotSent } from "../src/index.ts";
+import { deliveryDetails } from "../src/connector.ts";
 import { answerReply } from "../src/replies.ts";
 
 const to = {
@@ -97,4 +98,33 @@ test("group updates target the confirmed bot message and accept an empty update 
   assert.equal(init.method,"PUT");
   assert.ok(url.endsWith("/activities/bot%2Fboard"));
   assert.equal(JSON.parse(String(init.body)).replyToId,undefined);
+});
+
+test("unconfirmed Teams deliveries report only a safe reason and HTTP status", async () => {
+  const check = async (respond: () => Response, expected: object) => {
+    const { send, calls } = network(respond);
+    await assert.rejects(send(to, reply), error => {
+      assert.deepEqual(deliveryDetails(error), expected);
+      return !(error instanceof NotSent);
+    });
+    assert.equal(calls.length, 2);
+  };
+  await check(() => new Response(null, { status: 204 }), { reason: "invalid_receipt", code: "204" });
+  await check(() => new Response("private body"), { reason: "invalid_receipt", code: "200" });
+  await check(() => Response.json({ id: " ", body: "private" }), { reason: "missing_id", code: "200" });
+  await check(() => { throw new TypeError("private address"); }, { reason: "transport" });
+  await check(() => { throw new DOMException("private", "TimeoutError"); }, { reason: "timeout" });
+  assert.deepEqual(deliveryDetails(new Error("Teams delivery refused: 403")), { code: "403" });
+  assert.deepEqual(deliveryDetails(new Error("Microsoft sign-in refused: 65001")), { code: "65001" });
+  assert.deepEqual(deliveryDetails(new Error("private diagnostic")), {});
+});
+
+test("only the requester gets a group OAuth card", async () => {
+  const { calls, send } = network(() => Response.json({ id: "sent" }));
+  await send({ ...to, group: true }, {
+    attachments: [{ contentType: "application/vnd.microsoft.card.oauth", content: {} }],
+  });
+  assert.deepEqual(JSON.parse(String(calls[1]!.init.body)).recipient, { ...to.from, isTargeted: true });
+  await send({ ...to, group: true }, reply);
+  assert.deepEqual(JSON.parse(String(calls[2]!.init.body)).recipient, to.from);
 });

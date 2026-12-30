@@ -4,7 +4,13 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { GenerationUnavailable, VerificationUnavailable } from "../src/answers.ts";
-import { companyBrain, type Models } from "../src/index.ts";
+import {
+  assignmentMemory,
+  companyBrain,
+  collaborationCards,
+  type Answer,
+  type Models,
+} from "../src/index.ts";
 import { readableText, terms } from "../src/ranking.ts";
 import { pdf } from "./pdf.ts";
 
@@ -52,7 +58,14 @@ const cases = [
 export async function checkProvider(
   t: TestContext,
   models: Models,
-  scope: "all" | "access" | "arabic" = "all",
+  scope:
+    | "all"
+    | "access"
+    | "arabic"
+    | "--ranking-assignment"
+    | "--access-assignment"
+    | "--specialists"
+    | "--missing-assignment" = "all",
 ) {
   const db = new PGlite({ extensions: { vector } });
   t.after(() => db.close());
@@ -62,6 +75,17 @@ export async function checkProvider(
   let stage = "indexing";
   const brain = companyBrain({
     db,
+    orchestration: async () => ({
+      revision: "public",
+      tools: ["search"],
+      allowIntake: true,
+      maxModelCalls: 12,
+      maxSteps: 3,
+      parallelism: 2,
+      maxReplans: 1,
+      objectiveVerification: "research",
+      humanInput: { responder: "reviewer" },
+    }),
     // The eight-call access check has no spare request for recovery.
     retryGeneration: scope !== "access",
     retryVerification: scope !== "access",
@@ -110,6 +134,65 @@ export async function checkProvider(
     purpose: "evaluation",
     audience: [],
   };
+  if (scope.startsWith("--")) {
+    await db.exec(await readFile(new URL("../assignments.sql", import.meta.url), "utf8"));
+    const specialists = scope === "--specialists";
+    const target =
+      scope === "--ranking-assignment" ? ranking : scope === "--access-assignment" ? access : null;
+    const requested = specialists
+      ? [[cases[0]!, cases[2]!]]
+      : cases.filter((c) => c.fact === target).map((c) => [c]);
+    for (const batch of requested) {
+      explicitGap = false;
+      const message = batch
+        .map(({ question }) => (specialists ? question.split(/(?<=\?) /u)[0]! : question))
+        .join(" ");
+      const arabic = batch[0]!.arabic;
+      const memory = assignmentMemory({
+        db,
+        chat: { tenant: "provider-test", actor: "reviewer", conversation: "public" },
+        authorize: async () => true,
+        allowText: async () => true,
+      });
+      const result = await brain.execution(memory).start({
+        message,
+        activity: scope + (arabic ? "-ar" : "-en"),
+        purpose: context.purpose,
+        expiresAt: null,
+      });
+      await t.test(message, (sample) => {
+        sample.diagnostic("Assignment status " + result.status);
+        if (scope === "--missing-assignment") {
+          assert.ok(explicitGap, "Invalid replies are not refusals");
+          assert.equal(result.status, "needs_input");
+          assert.equal(result.input.reason, "missing");
+          assert.equal(result.input.focus, message);
+          return;
+        }
+        assert.equal(result.status, "verified");
+        const report = result.report;
+        assert.ok(report);
+        assert.equal(report.status, "verified");
+        assert.equal(report.completion?.status, "verified");
+        assert.equal(report.mode, specialists ? "delegated" : "direct");
+        assert.equal(report.steps.length, batch.length);
+        sample.diagnostic(`${report.mode} with ${report.steps.length} verified steps and ${report.calls} model calls`);
+        if (specialists)
+          assert.equal(new Set(report.steps.map((s) => s.specialist?.id).filter(Boolean)).size, batch.length);
+        const card = collaborationCards(arabic ? "ar" : "en", new Map()).execution(result);
+        assert.equal(card.content.rtl, arabic);
+        for (const { fact } of batch) {
+          const claim = report.steps
+            .flatMap((step) => step.claims ?? [])
+            .find((c) => readableText(c.citation.quote) === fact);
+          assert.ok(claim && fact);
+          checkClaim(sample, claim, fact, arabic);
+          assert.ok(JSON.stringify(card).includes(claim.statement));
+        }
+      });
+    }
+    return;
+  }
   for (const { question, arabic, fact } of cases) {
     if (scope === "access" && fact !== access) continue;
     if (scope === "arabic" && !arabic) continue;
@@ -137,23 +220,32 @@ export async function checkProvider(
       assert.equal(result.claims.length, 1);
       const { statement, citation } = result.claims[0]!;
       // Both sources are fixed public text. Show the wording for independent language review.
-      sample.diagnostic(statement);
-      assert.equal(readableText(citation.quote), fact);
-      assert.equal(citation.title, fact === ranking ? "retrieval" : "permissions");
-      assert.equal(citation.page, fact === ranking ? 2 : 3);
-      assert.equal(citation.version, "v1");
-      sample.diagnostic(`Verified ${citation.title} page ${citation.page}, version ${citation.version}`);
-      assert.match(statement, arabic ? /\p{Script=Arabic}/u : /\p{Script=Latin}/u);
-      if (fact === ranking) assert.ok(terms(statement).includes("60"));
-      else if (arabic) {
-        assert.match(terms(statement).join(" "), /(?:^| )[لوفب]?(?:كل|جميع|كافة|الجميع)(?: |$)/u);
-        assert.match(statement, /قارئ|قراء|ملف/u);
-        assert.match(statement, /صلاحية|صلاحي[ات]|وصول|فتح|إذن|اذن|قراءة|اطّ?لاع/u);
-      } else {
-        assert.match(statement, /\b(every\w*|all|each)\b/i);
-        assert.match(statement, /\b(?:access|open|read|permission|permissions|authori[sz]ed)\b/i);
-        assert.doesNotMatch(statement, /\bvalidity of (?:each|every|all) (?:reader|person|user)/i);
-      }
+      checkClaim(sample, { statement, citation }, fact, arabic);
     });
+  }
+}
+
+function checkClaim(
+  sample: TestContext,
+  { statement, citation }: Extract<Answer, { status: "answered" }>["claims"][number],
+  fact: string,
+  arabic: boolean,
+) {
+  sample.diagnostic(statement);
+  assert.equal(readableText(citation.quote), fact);
+  assert.equal(citation.title, fact === ranking ? "retrieval" : "permissions");
+  assert.equal(citation.page, fact === ranking ? 2 : 3);
+  assert.equal(citation.version, "v1");
+  sample.diagnostic(`Verified ${citation.title} page ${citation.page}, version ${citation.version}`);
+  assert.match(statement, arabic ? /\p{Script=Arabic}/u : /\p{Script=Latin}/u);
+  if (fact === ranking) assert.ok(terms(statement).includes("60"));
+  else if (arabic) {
+    assert.match(terms(statement).join(" "), /(?:^| )[لوفب]?(?:كل|جميع|كافة|الجميع)(?: |$)/u);
+    assert.match(statement, /قارئ|قراء|ملف/u);
+    assert.match(statement, /صلاحية|صلاحي[ات]|وصول|فتح|إذن|اذن|قراءة|اطّ?لاع/u);
+  } else {
+    assert.match(statement, /\b(every\w*|all|each)\b/i);
+    assert.match(statement, /\b(?:access|open|read|permission|permissions|authori[sz]ed)\b/i);
+    assert.doesNotMatch(statement, /\bvalidity of (?:each|every|all) (?:reader|person|user)/i);
   }
 }

@@ -29,8 +29,9 @@ function account(value: unknown): Account | null {
 export type Address = Omit<Message, "text">;
 export type Activity =
   | { kind: "event"; to: Address; event: PrivateEvent; locale: Locale; timeZone?: string }
-  | { kind: "exchange"; to: Address; id: string; token: string }
-  | { kind: "sign_in_failure"; to: Address };
+  | { kind: "exchange"; to: Address; id: string; token: string; connectionName: string }
+  | { kind: "verify"; to: Address; code?: string; connectionName?: string }
+  | { kind: "sign_in_failure"; to: Address; connectionName?: string };
 
 // Treat this value only as a routing hint until verifyCaller and readActivity succeed.
 export function activityTenant(body: unknown) {
@@ -95,15 +96,25 @@ export function readActivity(body: unknown, caller: Caller, tenant: string): Act
   const { activity, chat } = envelope(body, caller, tenant);
   const group = chat.conversationType === "groupChat" || chat.conversationType === "groupchat";
   if (!group && chat.conversationType !== "personal") return null;
-  if (activity.type !== "invoke" && activity.type !== "message") return null;
+  const tokenEvent = activity.type === "event" && activity.name === "tokens/response";
+  if (!tokenEvent && activity.type !== "invoke" && activity.type !== "message") return null;
   const to: Address = { ...address(activity, caller, tenant), ...(group ? { group: true } : {}) };
-  if (activity.type === "invoke") {
-    if (activity.name === "signin/failure")
-      return { kind: "sign_in_failure", to };
+  if (activity.type === "invoke" || tokenEvent) {
+    const { id, token, state, connectionName } = record(activity.value);
+    if (connectionName !== undefined && !filled(connectionName)) throw new Forbidden("Invalid connection");
+    // Never take a Graph token from an inbound event. Re-fetch it from Microsoft.
+    if (tokenEvent) {
+      if (!connectionName) throw new Forbidden("Missing connection");
+      return { kind: "verify", to, connectionName };
+    }
+    if (activity.name === "signin/failure") return { kind: "sign_in_failure", to, connectionName };
+    if (activity.name === "signin/verifyState") {
+      if (!filled(state) || state.length > 2048) throw new Forbidden("Invalid sign-in state");
+      return { kind: "verify", to, code: state, connectionName };
+    }
     if (activity.name !== "signin/tokenExchange") return null;
-    const { id, token } = record(activity.value);
-    if (!filled(id) || !filled(token)) throw new Forbidden("Incomplete sign-in");
-    return { kind: "exchange", to, id, token };
+    if (!filled(id) || id.length > 512 || !filled(token) || !connectionName) throw new Forbidden("Incomplete sign-in");
+    return { kind: "exchange", to, id, token, connectionName };
   }
   if (activity.type !== "message") return null;
   let text = typeof activity.text === "string" ? activity.text.trim() : "";

@@ -3,6 +3,9 @@ import { test } from "node:test";
 import type { Registry } from "../../company-brain/src/enrolment.ts";
 import { createSetup } from "../src/enrol.ts";
 import type { EnrolSession } from "../src/enrol-auth.ts";
+import type { SetupProfile } from "../src/enrol-work.ts";
+import type { WorkOptions } from "../../company-brain/src/setup-contract.ts";
+import { scopes, teamsPolicy } from "../src/permissions.ts";
 
 const origin = "https://diraya.example";
 const tenant = "11111111-1111-4111-8111-111111111111";
@@ -28,6 +31,7 @@ function fixture(connected = true, extra: Partial<Parameters<typeof createSetup>
   const data = {
     current: { ...admin } as EnrolSession | null, grant: true, employeeActive: true,
     drive: "default", model: true, calls: 0, keys: [] as string[], expire: false, capacity: false,
+    folderAccess: true, folderChecks: 0, remote: false, folderDrive: "default", members: 0,
   };
   const request: typeof fetch = async (input, init) => {
     data.calls++;
@@ -74,7 +78,10 @@ function fixture(connected = true, extra: Partial<Parameters<typeof createSetup>
     assert.equal(headers.get("authorization"), "Bearer " + (service ? "app-token" : admin.access));
     if (path.startsWith("/users/")) {
       const isAdmin = path === "/users/" + actor;
-      if (!isAdmin) assert.equal(decodeURIComponent(path), "/users/" + upn);
+      if (!isAdmin) {
+        data.members++;
+        assert.equal(decodeURIComponent(path), "/users/" + upn);
+      }
       return Response.json({
         id: isAdmin ? actor : employee, userPrincipalName: isAdmin ? "admin@company.example" : upn,
         userType: "Member", accountEnabled: isAdmin || data.employeeActive,
@@ -83,6 +90,13 @@ function fixture(connected = true, extra: Partial<Parameters<typeof createSetup>
     if (path === "/sites/root") return Response.json({ id, webUrl: site, displayName: "Root" });
     if (path === "/me/followedSites") return Response.json({ value: [] });
     if (path === "/drives/" + data.drive + "/root") return Response.json({ id: "folder", folder: {}, webUrl: site });
+    if (path === "/drives/default/items/folder") {
+      data.folderChecks++;
+      return Response.json({
+        id: "folder", parentReference: { driveId: data.folderDrive }, folder: {}, webUrl: site + "/Files",
+        remoteItem: data.remote ? { id: "shortcut" } : undefined,
+      }, { status: data.folderAccess ? 200 : 403 });
+    }
     assert.ok(path === "/sites/" + id + "/drive" || path === "/drives/" + data.drive);
     return Response.json({ id: data.drive, name: "Files", webUrl: site + "/Files", driveType: "documentLibrary" });
   };
@@ -178,6 +192,25 @@ test("new admin connects once, saves selected employees, sees readiness and edit
   assert.ok(other?.state === "admin" && !other.consent && !other.model && !other.site);
   result(await submit({ csrf: "another-session", version: "2" }), "consent");
   assert.equal(rows.size, 1);
+});
+
+test("delayed initial setup stays in progress and recovers without a second save", async () => {
+  const { submit, view, rows } = fixture();
+  result(await submit(), "saved");
+  const row = rows.get(tenant)!;
+  for (const phase of ["queued", "provisioning"] as const) {
+    row.phase = phase;
+    for (const late of [false, true]) {
+      row.late = late;
+      const progress = await view();
+      assert.ok(progress?.state === "admin" && progress.phase === phase && !progress.sourcesUrl);
+      assert.equal(progress.reason, late ? "delayed" : undefined);
+    }
+  }
+  row.phase = "active";
+  row.app = row.worker = true;
+  const ready = await view();
+  assert.ok(ready?.state === "admin" && ready.phase === "active" && !ready.reason && ready.sourcesUrl);
 });
 
 test("a consent query alone cannot register another tenant or replace the browser, actor or app grant", async () => {
@@ -294,4 +327,139 @@ test("installation approval and retry bind to the saved organisation, audience, 
   row.phase = "active";
   result(await submit({ version:"1" }),"saved");
   assert.equal(rows.get(tenant)?.config?.teams,undefined);
+});
+
+const profile: SetupProfile = {
+  operations: ["read", "generate", "sync", "index"],
+  workers: { librariesMs: 30000, assignmentsMs: 30000 },
+  limits: {
+    revision: "1", tools: ["search", "teams", "outlook"], maxSteps: 3, maxReplans: 1,
+    maxModelCalls: 20, parallelism: 1, allowIntake: true,
+  },
+};
+const group = { key: "team", id: "19:team@thread.v2", label: "الفريق", backup: upn };
+const chat = { id: "19:work@unq.gbl.spaces", label: "History" };
+const file = { folder: "folder", name: "report.docx", title: "التقرير" };
+const action = {
+  key: "report", actors: [upn], minutes: 15,
+  documents: [file, { ...file, name: "review.docx" }],
+  mail: { action: "outlook_draft" as const, to: [upn], cc: ["cc@company.example"], bcc: ["bcc@company.example"] },
+};
+const background = { actors: [upn], until: new Date(Date.now() + 3600000).toISOString() };
+const assignment: WorkOptions = {
+  outlook: true, shareMail: true, groups: [group], chats: [chat], actions: [action], background,
+};
+
+test("setup verifies named actors and folders, returning only editable fields in the admin's directory", async () => {
+  for (const audience of ["all", "selected"]) {
+    const { view, rows, submit, data } = fixture(true, { profile });
+    const options = {
+      ...assignment,
+      groups: [{ ...group, id: "https://teams.microsoft.com/l/chat/" + encodeURIComponent(group.id) + "/conversations",
+        backup: upn.toUpperCase() }],
+      chats: [{ ...chat, id: "https://teams.microsoft.com/l/message/" + encodeURIComponent(chat.id) + "/123?tenantId=" + tenant }],
+    };
+    const scope = { audience, employees: audience === "selected" ? upn : "" };
+    result(await submit({ ...scope, work: JSON.stringify(options) }), "saved");
+    assert.equal(data.members, 1);
+    assert.equal(data.folderChecks, 1);
+    const saved = rows.get(tenant)!;
+    const work = saved.config!.work!;
+    assert.deepEqual(work.members, audience === "all" ? [employee] : []);
+    assert.deepEqual(work.options, assignment);
+    const policy = teamsPolicy(JSON.stringify(work.policy),
+      { ...profile, tenant, primary: "default", libraries: [{ drive: "default", host }] }, new Set([employee]))!;
+    assert.equal(policy.revision, "setup-1");
+    assert.equal(policy.groups?.[0]?.backup, employee);
+    assert.equal(policy.groups?.[0]?.id, group.id);
+    assert.deepEqual(policy.background?.actors, [employee]);
+    assert.deepEqual(policy.actions?.[0]?.actors, [employee]);
+    assert.deepEqual(policy.actions?.[0]?.documents, action.documents.map(doc => ({ ...doc, drive: "default" })));
+    assert.deepEqual(scopes(policy, employee), ["Files.Read.All", "Chat.Read", "Files.ReadWrite.All", "Mail.ReadWrite", "User.Read"]);
+    assert.deepEqual(scopes(policy, actor), ["Files.Read.All", "Chat.Read", "Mail.Read"]);
+    const adminView = await view();
+    assert.ok(adminView?.state === "admin");
+    assert.deepEqual(adminView.workFeatures, { outlook: true, chats: true, actions: true, background: true });
+    assert.deepEqual(adminView.work, assignment);
+    assert.doesNotMatch(JSON.stringify(adminView), /secret|apiKey|database|policy|setup-1|default"|"members"/);
+    assert.ok(!JSON.stringify(adminView).includes(employee));
+    data.current = { ...admin, tenant: employee };
+    const other = await view();
+    assert.ok(other?.state === "admin" && !other.work);
+    data.current = admin;
+    saved.phase = "active";
+    result(await submit({ ...scope, version: "1" }), "work");
+    result(await submit({ ...scope, version: "1", work: JSON.stringify({ groups: [group] }) }), "saved");
+    const edited = rows.get(tenant)?.config?.work;
+    assert.equal(edited?.policy.revision, "setup-2");
+    assert.equal(edited?.policy.background, undefined);
+    const groupOnly = teamsPolicy(JSON.stringify(edited?.policy),
+      { ...profile, tenant, primary: "default", workers: { librariesMs: 30000 }, libraries: [{ drive: "default", host }] },
+      new Set([employee]));
+    assert.deepEqual(scopes(groupOnly, employee), ["Files.Read.All", "Chat.ReadBasic"]);
+    result(await submit({ ...scope, version: "2", work: "{}" }), "saved");
+    assert.equal(rows.get(tenant)?.config?.work, undefined);
+  }
+});
+
+test("setup keeps personal search, sharing, writes and background work inside the host profile", async () => {
+  const limited = fixture(true, { profile: {
+    ...profile, limits: { ...profile.limits, tools: ["search"], allowIntake: false }, workers: { librariesMs: 1000 },
+  } });
+  const settings = await limited.view();
+  assert.ok(settings?.state === "admin");
+  assert.deepEqual(settings.workFeatures, { outlook: false, chats: false, actions: false, background: false });
+  for (const work of [{ outlook: true }, { chats: [chat] }, { actions: [action] }, { background }])
+    result(await limited.submit({ work: JSON.stringify(work) }), "work");
+  result(await limited.submit({ work: JSON.stringify({ groups: [group] }) }), "saved");
+  result(await fixture().submit({ work: JSON.stringify({ groups: [group] }) }), "work");
+});
+
+test("unsupported destinations, identity overrides and malformed policies fail before new Graph lookups", async () => {
+  const { rows, data, submit } = fixture(true, { profile });
+  const badMail = { ...action, mail: { ...action.mail, bcc: [upn] } };
+  for (const invalid of [
+    null, 0, [], { revision: "trusted" }, { members: [employee] }, { shareMail: true, outlook: true },
+    { groups: [{ ...group, id: chat.id }] }, { groups: [group, group] }, { chats: [chat, chat] },
+    { groups: [{ ...group, backup: employee }] }, { groups: [{ ...group, key: "a/b" }] },
+    { chats: [{ ...chat, id: "https://example.org/l/chat/" + chat.id }] },
+    { chats: [{ ...chat, id: "https://teams.microsoft.com/l/chat/" + chat.id + "?tenantId=" + employee }] },
+    { background: { ...background, until: "2000-02-03T00:00:00Z" } },
+    { background: { ...background, until: "2100-02-31T00:00:00Z" } },
+    { background: { ...background, token: "no" } }, { background: { ...background, actors: [employee] } },
+    { actions: [action] }, { outlook: true, actions: [badMail] }, { outlook: true, actions: [{ ...action, minutes: 0 }] },
+    { outlook: true, actions: [{ ...action, actors: [upn, upn.toUpperCase()] }] },
+    { outlook: true, actions: [{ ...action, documents: [{ ...file, drive: "other" }] }] },
+    { outlook: true, actions: [{ ...action, documents: [{ ...file, replace: {} }] }] },
+    { outlook: true, actions: [{ ...action, documents: [{ ...file, name: "../secret.docx" }] }] },
+    { outlook: true, actions: [{ ...action, documents: [{ ...file, folder: ".." }] }] },
+    { outlook: true, actions: [{ ...action, mail: { ...action.mail, action: "reply" } }] },
+    { outlook: true, actions: [{ ...action, mail: { ...action.mail, cc: null } }] },
+    { groups: [{ ...group, token: "no" }] }, { employees: [upn] },
+  ]) result(await submit({ work: JSON.stringify(invalid) }), "work");
+  result(await submit({ work: "broken" }), "work");
+  assert.equal(data.members, 0);
+  assert.equal(data.folderChecks, 0);
+  assert.deepEqual(data.keys, []);
+  assert.deepEqual(rows.get(tenant), draft());
+});
+
+test("setup prevents audience changes from retaining excluded actors and refuses inaccessible or remote folders", async () => {
+  const { submit, rows, data } = fixture(true, { profile });
+  const work = JSON.stringify(assignment);
+  result(await submit({ work: JSON.stringify({ ...assignment, groups: [{ ...group, backup: "other@company.example" }] }),
+    audience: "selected", employees: upn }), "work");
+  data.employeeActive = false;
+  result(await submit({ work }), "work");
+  assert.equal(data.folderChecks, 0);
+  data.employeeActive = true;
+  data.folderAccess = false;
+  result(await submit({ work }), "work");
+  data.folderAccess = true;
+  data.remote = true;
+  result(await submit({ work }), "work");
+  data.remote = false;
+  data.folderDrive = "different";
+  result(await submit({ work }), "work");
+  assert.deepEqual(rows.get(tenant), draft());
 });

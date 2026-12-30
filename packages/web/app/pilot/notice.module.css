@@ -1,0 +1,62 @@
+body:has(.notice)::after { display: none; }
+.notice {
+  min-height: 100svh;
+  background: #0d1015;
+  color-scheme: dark;
+  color: #f7f7ff;
+  font: 500 16px/1.7 "Plus Jakarta Sans Variable", sans-serif;
+  overflow-wrap: anywhere;
+}
+.masthead {
+  color: white;
+  background: #080a0e;
+}
+.masthead > div, .columns {
+  max-width: 1190px;
+  margin-inline: auto;
+  padding-inline: clamp(22px, 5vw, 72px);
+}
+.masthead > div {
+  min-height: 106px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.notice a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 750;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.notice .brand {
+  gap: 10px;
+  font: 760 28px/1 "Manrope Variable", sans-serif;
+  text-decoration: none;
+  letter-spacing: -.055em;
+}
+.columns {
+  display: grid;
+  gap: clamp(32px, 6vw, 84px);
+  grid-template-columns: 1fr 1fr;
+  padding-bottom: 52px;
+}
+.columns article { padding-top: clamp(32px, 4vw, 60px); }
+.notice [lang="ar"] { font-family: Tahoma, Arial, sans-serif; font-size: 18px; }
+.notice .label, .columns a { color: #a8c7ff; font-weight: 750; }
+.notice h1, .notice h2 {
+  font: 760 clamp(34px, 3vw, 46px)/1.3 "Manrope Variable", sans-serif;
+  text-transform: none;
+  letter-spacing: -.04em;
+  margin-block-start: 6px;
+}
+.notice h2 { font-size: 21px; margin-block: 25px 6px; letter-spacing: -.02em; }
+.notice [lang="ar"] :is(h1,h2) { font-family: inherit; letter-spacing: normal; line-height: 1.45; }
+.notice section p { color: #b9c5d7; }
+.contact { border-top: 1px solid #2b323e; margin-block: 24px 8px; padding-top: 18px; }
+@media (max-width: 820px) {
+  .columns { grid-template-columns: 1fr; }
+  .columns article + article { border-top: 1px solid #2b323e; }
+  .masthead > div { min-height: 82px; }
+}

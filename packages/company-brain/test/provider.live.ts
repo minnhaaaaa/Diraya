@@ -10,10 +10,14 @@ if (provider !== "gemini" && provider !== "openai" && provider !== "cloudflare")
   throw new Error("Select a test provider");
 
 const flag = process.argv[3];
-if (process.argv.length > 4 || (flag !== undefined && flag !== "--access" && flag !== "--arabic"))
+const assignment = provider === "cloudflare" && (
+  flag === "--ranking-assignment" || flag === "--access-assignment" ||
+  flag === "--specialists" || flag === "--missing-assignment"
+) ? flag : undefined;
+if (process.argv.length > 4 || (flag !== undefined && !assignment && flag !== "--access" && flag !== "--arabic"))
   throw new Error("Unknown test option");
 const scope = flag === "--access" ? "access" : flag === "--arabic" ? "arabic" : "all";
-const limit = { access: 8, arabic: 14, all: 20 }[scope];
+const limit = assignment === "--missing-assignment" ? 12 : { access: 8, arabic: 14, all: 20 }[scope];
 
 // Read the confirmed Free account as one unit without exporting its token to PDF subprocesses.
 function workersFree() {
@@ -30,7 +34,9 @@ function workersFree() {
   return { account, token, base: "https://api.cloudflare.com/client/v4/accounts/" + account + "/ai/run/" };
 }
 
-test(provider + " bilingual answers, citations and abstentions on public facts", async (t) => {
+const title = assignment ? "Cloudflare " + assignment :
+  provider + " bilingual answers, citations and abstentions on public facts";
+test(title, async (t) => {
   const free = provider === "cloudflare" ? workersFree() : undefined;
   const key = free?.token ?? process.env["DIRAYA_TEST_" + provider.toUpperCase() + "_KEY"]?.trim();
   const model = free ? cloudflareModel : process.env["DIRAYA_TEST_" + provider.toUpperCase() + "_MODEL"]?.trim();
@@ -58,7 +64,9 @@ test(provider + " bilingual answers, citations and abstentions on public facts",
     const body = JSON.parse(String(init?.body));
     const schema = body.generationConfig?.responseJsonSchema ?? body.text?.format?.schema ??
       body.response_format?.json_schema;
-    const action = !schema ? "embed" : schema.properties?.verdicts ? "verify" : "generate";
+    const action = !schema ? "embed" : schema.properties?.verdicts ? "verify" :
+      schema.properties?.intent ? "intake" : schema.properties?.steps ? "plan" :
+      schema.properties?.checks ? "objective" : "generate";
     try {
       const response = await fetch(url, init);
       if (free) {
@@ -86,5 +94,5 @@ test(provider + " bilingual answers, citations and abstentions on public facts",
   );
   const models = free ? workersAI(free.account, testKey, request) :
     (provider === "gemini" ? gemini : openAI)(testKey, model, request);
-  await checkProvider(t, models, scope);
+  await checkProvider(t, models, assignment ?? scope);
 });

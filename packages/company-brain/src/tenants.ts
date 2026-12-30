@@ -6,6 +6,7 @@ const scoped = [
   "APP_ID",
   "APP_SECRET",
   "BOT_TENANT_ID",
+  "TEAMS_OAUTH_CONNECTION",
   "EMPLOYEES",
   "SOURCE_ADMINS",
   "RETENTION_DAYS",

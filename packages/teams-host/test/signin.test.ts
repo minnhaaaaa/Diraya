@@ -60,7 +60,8 @@ const employeeClaims = (actor: string, directory = tenant) => ({
 const room = "19:operations@thread.v2";
 const defaults = {tenant, fact};
 async function world(policy?: import("../src/permissions.ts").TeamsPolicy, acknowledgeEarly = false,
-  {tenant, fact} = defaults) {
+  {tenant, fact} = defaults, offline?: (role: "worker" | "application") => import("../../company-brain/src/runtime.ts").WatchAccess,
+  useEnrolment = true) {
   const config: ProductionProfile = policy ? {
     ...profile, tenant, limits:{...profile.limits, tools:["search","review","teams","outlook"]},
     workers:{librariesMs:1000,...(policy.background ? {assignmentsMs:1000} : {})},
@@ -78,10 +79,29 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     workerId: sara,
     tool: "search" as "search" | "teams" | "outlook",
     lifetime: 3600,
+    cached: false,
+    needsClick: false,
+    rejection: false,
+    liveChecks: 0,
+    internalChecks: 0,
+    revisionCurrent: true,
+    exchangeHold: undefined as Promise<void> | undefined,
+    lookupDown: false,
+    graphDown: false,
+    graphActor: "",
+    userType: "Member",
+    brokerDown: false,
+    brokerExchanges: 0,
+    lookups: 0,
+    codes: [] as string[],
+    receipts: [] as object[],
     scope: policy ? "Files.Read.All Mail.Read Mail.ReadWrite Mail.Send Chat.Read Chat.ReadBasic User.Read Files.ReadWrite.All" :
       "https://graph.microsoft.com/Files.Read.All",
     refuse: null as { status: number; error: string; code: number } | null,
     sendError: null as Error | null,
+    loseReceipt: false,
+    blocked: false,
+    interpretations: 0,
     hold: null as Promise<void> | null,
   };
   const exchanges: URLSearchParams[] = [];
@@ -92,6 +112,12 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
   let closed = 0;
 
   const microsoft: typeof fetch = async (url, init) => {
+    if (String(url) === "https://graph.microsoft.com/v1.0/me?$select=id,userType") {
+      const bearer = new Headers(init?.headers).get("authorization");
+      assert.ok(bearer && bearer.startsWith("Bearer graph-"));
+      if (state.graphDown) return new Response(null, {status: 429});
+      return Response.json({id: state.graphActor || bearer.slice(13), userType: state.userType});
+    }
     if (String(url) === "https://graph.microsoft.com/v1.0/me?$select=id") {
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer delegated-worker");
       return Response.json({id:state.workerId});
@@ -163,8 +189,11 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     space: "simulated",
     dimensions: 2,
     embed: async (texts) => texts.map(() => [1, 0]),
-    interpret: async (text) =>
-      text === "Hello" ? { intent: "conversation", parts: [] } : { intent: policy?.actions?.length ? "action" : "question", parts: [{ role: "objective", text }] },
+    interpret: async (text) => {
+      state.interpretations++;
+      return text === "How are you?" ? { intent: "conversation", parts: [] } :
+        { intent: policy?.actions?.length ? "action" : "question", parts: [{ role: "objective", text }] };
+    },
     planDraft: async (_,__,operation) => ({operation,subject:"Review",body:fact,citations:[{source:1,quote:fact}]}),
     plan: async (brief) => [{ tool: state.tool, question: brief.objective, dependencies: [],
       ...(state.tool !== "search" ? {query:"Delivery"} : {}) }],
@@ -190,6 +219,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     if (updateId) replacements.push(updateId);
     if (state.sendError) throw state.sendError;
     sent.push({ actor: to.actor, activity: to.id, reply });
+    if (state.loseReceipt) throw new Error("Teams delivery unconfirmed");
     return updateId ?? "message-" + sent.length;
   };
   async function start(role: "application" | "worker") {
@@ -198,14 +228,46 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
       tenant,
       drives: [drive],
       limits: config.limits, policy, request:graph, libraries:config.libraries, acknowledgeEarly,
-      backgroundGrants: role === "worker" && policy?.background ? {[sara]:"separate-worker-consent"} : undefined,
+      oauth: {
+        connectionName: "Diraya",
+        async resource() {
+          if (state.brokerDown) throw new Error("PRIVATE");
+          return {
+            signInLink: "https://token.botframework.com/api/oauth/signin?state=once",
+            tokenExchangeResource: { id: "ms-" + crypto.randomUUID(), uri: "api://botid-" + appId },
+          };
+        },
+        async get(to, code) {
+          state.lookups++;
+          if (state.lookupDown) throw new Error("PRIVATE");
+          if (code) state.codes.push(code);
+          if (!state.cached && code !== "verified") return null;
+          return { token: "graph-" + to.actor, until: Date.now() + state.lifetime * 1000 };
+        },
+        async exchange(to) {
+          state.brokerExchanges++;
+          await state.exchangeHold;
+          if (state.rejection) throw new Error("PRIVATE");
+          if (state.needsClick) return null;
+          return { token: "graph-" + to.actor, until: Date.now() + state.lifetime * 1000 };
+        },
+      },
+      watches: offline?.(role),
+      backgroundGrants: !offline && role === "worker" && policy?.background ? {[sara]:"separate-worker-consent"} : undefined,
       db,
       keys,
       accounts: entra({ appId, tenant, secret: async () => "simulated", keys, policy }, microsoft),
       send,
       models,
-      eligible: async (t, actor) => t === tenant && state.enabled.has(actor),
-      allowText: async (text) => withoutCredentials(text),
+      eligible: async (t, actor) => {
+        state.liveChecks++;
+        return t === tenant && state.enabled.has(actor) && state.revisionCurrent;
+      },
+      enrolled: useEnrolment ? async (t, actor) => {
+        state.internalChecks++;
+        return t === tenant && state.revisionCurrent;
+      } : undefined,
+      allowText: async (text) => !state.blocked && withoutCredentials(text),
       retentionDays: 30,
       report: (event) => events.push(event),
       close: async () => void closed++,
@@ -257,7 +319,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
         method: "POST",
         headers: { Authorization: "Bearer " + token },
         body: JSON.stringify(body),
-      }),
+      }), body => state.receipts.push(body),
     );
   }
   const ask = (actor: string, id: string, text = question) =>
@@ -267,7 +329,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
       ...envelope(actor, invoke),
       type: "invoke",
       name: "signin/tokenExchange",
-      value: { id, connectionName: "", token: token ?? (await sign(employeeClaims(actor,tenant))) },
+      value: { id, connectionName: "Diraya", token: token ?? (await sign(employeeClaims(actor,tenant))) },
     });
   // The sign-in card that Teams would answer by itself.
   function card(index = -1) {
@@ -305,9 +367,9 @@ test("signs an employee in silently and answers the question that was waiting", 
   assert.equal(w.sent[1]!.activity, "q1");
   assert.match(w.text(), /14 March/);
   assert.match(w.text(), /unit\.sharepoint\.com/);
-  const [form] = w.exchanges;
-  assert.equal(form!.get("requested_token_use"), "on_behalf_of");
-  assert.equal(form!.get("scope"), "https://graph.microsoft.com/Files.Read.All");
+  assert.equal(w.exchanges.length, 0);
+  assert.equal(w.state.brokerExchanges, 1);
+  assert.deepEqual(w.state.receipts, [{id: w.card(0).id, connectionName: "Diraya"}]);
   // Every SharePoint check for the answer used Sara's own access.
   assert.ok(w.graphCalls.length);
   assert.ok(w.graphCalls.every((call) => call.bearer === "graph-" + sara));
@@ -316,7 +378,7 @@ test("signs an employee in silently and answers the question that was waiting", 
   assert.equal(await w.ask(sara, "q2"), 200);
   assert.equal(await w.ask(sara, "q2"), 200);
   assert.equal(w.sent.length, 3);
-  assert.equal(w.exchanges.length, 1);
+  assert.equal(w.state.brokerExchanges, 1);
 
   // Neither the question nor any token stays in the sign-in or delivery records.
   const { rows } = await w.db.query("SELECT s.*, d.* FROM teams_sign_ins s, teams_deliveries d");
@@ -378,7 +440,7 @@ test("one card signs in one employee once, whichever Teams client answers", asyn
   const results = await Promise.all([1, 2, 3].map((n) => w.answerCard(sara, id, undefined, "client-" + n)));
   assert.deepEqual(results, [200, 200, 200]);
   await w.settle(2);
-  assert.equal(w.exchanges.length, 1);
+  assert.equal(w.state.brokerExchanges, 1);
   assert.equal(await w.answerCard(sara, "not-an-id"), 412);
 
   await w.ask(omar, "late");
@@ -386,8 +448,8 @@ test("one card signs in one employee once, whichever Teams client answers", asyn
   assert.equal(await w.answerCard(omar, w.card().id), 412);
 });
 
-test("explains a refused or unavailable Microsoft sign-in without searching", async () => {
-  const w = await world();
+test("outlook keeps actor-specific grants and handles Microsoft sign-in failures without searching", async () => {
+  const w = await world({revision: "pilot", outlook: true});
   const cases = [
     [{ status: 400, error: "invalid_grant", code: 65001 }, "sign_in_refused"],
     [{ status: 400, error: "interaction_required", code: 50079 }, "sign_in_refused"],
@@ -397,15 +459,19 @@ test("explains a refused or unavailable Microsoft sign-in without searching", as
   for (const [i, [refuse, event]] of cases.entries()) {
     w.state.refuse = refuse;
     await w.ask(sara, "q" + i);
-    assert.equal(await w.answerCard(sara, w.card().id), 412);
+    assert.equal(await w.answerCard(sara, w.card().id), event === "sign_in_refused" ? 412 : 503);
     assert.equal(w.events.at(-1), event);
     assert.doesNotMatch(w.text(), /PRIVATE/);
+    await w.db.query("UPDATE teams_sign_ins SET expires_at=now()");
   }
+  assert.equal(w.exchanges[0]!.get("requested_token_use"), "on_behalf_of");
+  assert.equal(w.exchanges[0]!.get("scope"), "https://graph.microsoft.com/Files.Read.All https://graph.microsoft.com/Mail.Read");
   w.state.refuse = null;
   w.state.scope = "User.Read";
   await w.ask(sara, "narrow");
   assert.equal(await w.answerCard(sara, w.card().id), 412);
   // Teams reports that it could not get a token at all.
+  await w.db.query("UPDATE teams_sign_ins SET expires_at=now()");
   await w.ask(sara, "client");
   const failure = { ...w.envelope(sara, "f"), type: "invoke", name: "signin/failure", value: { code: "tokenmissing" } };
   const before = w.sent.length;
@@ -464,7 +530,64 @@ test("access removed while the answer is being written is not disclosed", async 
   assert.doesNotMatch(JSON.stringify(w.sent), /14 March/);
 });
 
-test("handles lost and refused deliveries, greetings, secrets and card buttons", async () => {
+test("only eligible, screened personal greetings get help without sign-in or research", async () => {
+  const w = await world({ revision: "pilot", groups }, true);
+  for (const [i, text] of ["hi", "HELLO!", "Hey...", "مرحبا", "مرحبًا؟", "السلام عليكم"].entries()) {
+    assert.equal(await w.ask(sara, "greet-" + i, text), 200);
+    assert.match(w.text(), i < 3 ? /What would you like me to find/ : /ما الذي تريد/);
+    assert.equal(await w.ask(sara, "greet-" + i, text), 200);
+    assert.equal(w.sent.length, i + 1);
+  }
+  w.state.enabled.delete(omar);
+  await w.ask(omar, "disabled", "hi");
+  assert.match(w.text(), /isn’t enabled/);
+  w.state.blocked = true;
+  await w.ask(sara, "blocked", "hello");
+  assert.match(w.text(), /can’t process/);
+  w.state.blocked = false;
+  assert.equal((await w.db.query("SELECT 1 FROM teams_sign_ins")).rows.length, 0);
+  assert.equal((await w.db.query("SELECT 1 FROM assignments")).rows.length, 0);
+
+  for (const [i, text] of ["Hi, " + question, "مرحبا، أين العقد؟", "/do send Hello"].entries()) {
+    await w.ask(sara, "work-" + i, text);
+    assert.ok(w.card().id);
+    await w.db.query("UPDATE teams_sign_ins SET expires_at=now()");
+  }
+  await w.post({ ...w.envelope(sara, "submit"), type: "message", value: { action: "hi" } });
+  assert.ok(w.card().id);
+  await w.post({ ...w.envelope(sara, "group"), type: "message", text: "hello",
+    conversation: { id: room, conversationType: "groupChat", tenantId: tenant } });
+  assert.ok(w.card().id);
+  assert.equal((await w.db.query("SELECT 1 FROM teams_sign_ins WHERE state='waiting'")).rows.length, 2);
+  assert.equal(w.events.filter(e => e === "sign_in_requested").length, 5);
+  assert.equal(w.state.interpretations + w.exchanges.length + w.graphCalls.length + w.modelInput.length, 0);
+});
+
+test("a lost sign-in receipt preserves the original card across restart and redelivery", async () => {
+  const w = await world(undefined, true);
+  w.state.loseReceipt = true;
+  assert.equal(await w.ask(sara, "q1"), 200);
+  const { id } = w.card();
+  assert.deepEqual(w.events, ["unconfirmed"]);
+  w.state.loseReceipt = false;
+  await w.app().stop();
+  await w.restart();
+  assert.equal(await w.ask(sara, "q1"), 200);
+  assert.equal(w.sent.length, 1);
+  assert.equal(await w.answerCard(omar, id), 412);
+  assert.equal(w.exchanges.length + w.graphCalls.length + w.modelInput.length, 0);
+
+  assert.equal(await w.answerCard(sara, id), 200);
+  assert.equal(await w.answerCard(sara, id), 200);
+  await w.app().stop();
+  assert.equal(w.state.brokerExchanges, 1);
+  assert.equal(w.sent.length, 2);
+  assert.equal(w.sent[1]!.activity, "q1");
+  assert.match(w.text(), /14 March/);
+  assert.deepEqual((await w.db.query("SELECT state, event FROM teams_sign_ins")).rows, [{ state: "done", event: null }]);
+});
+
+test("handles lost and refused deliveries, small talk, secrets and card buttons", async () => {
   const w = await world();
   // Teams refused the sign-in card, so a redelivery may ask again.
   w.state.sendError = new NotSent("Teams delivery refused: 429", true);
@@ -486,7 +609,7 @@ test("handles lost and refused deliveries, greetings, secrets and card buttons",
   assert.equal(await w.ask(sara, "q3"), 503);
   assert.equal(w.sent.length, 3);
 
-  assert.equal(await w.ask(sara, "hi", "Hello"), 202);
+  assert.equal(await w.ask(sara, "small-talk", "How are you?"), 202);
   assert.match(w.text(), /What would you like me to find/);
   const calls = w.modelInput.length;
   assert.equal(await w.ask(sara, "secret", "password: hunter2hunter2"), 200);
@@ -595,7 +718,7 @@ test("integration with Teams group SSO, preview, second employee, updates, share
       ...chat("exchange", omar),
       type: "invoke",
       name: "signin/tokenExchange",
-      value: { id: token, token: await sign(employeeClaims(omar)) },
+      value: { id: token, connectionName: "Diraya", token: await sign(employeeClaims(omar)) },
     }),
     200,
   );
@@ -651,7 +774,7 @@ test("a Teams handoff keeps one assignment without lending the new lead the owne
   const token = w.card().id;
   assert.equal(await w.post({
     ...chat(omar, "exchange"), type: "invoke", name: "signin/tokenExchange",
-    value: { id: token, connectionName: "", token: await sign(employeeClaims(omar)) },
+    value: { id: token, connectionName: "Diraya", token: await sign(employeeClaims(omar)) },
   }), 200);
   await w.settle(firstShared + 2);
   assert.match(w.text(), /Lead · Sara/);
@@ -728,6 +851,37 @@ test("integration with independently selected Outlook and Teams resources and li
   await w.ask(sara, "after", "Check Delivery in my Teams messages.");
   assert.ok(w.graphCalls.every((c) => !c.path.includes("/search/query") && !c.path.includes("/chats/")));
   assert.doesNotMatch(w.text(), /teams.microsoft.com/);
+});
+
+test("self-service watches require personal consent and disconnect stops an already cached grant", async () => {
+  let connected = false;
+  const w = await world({
+    revision: "setup-1",
+    background: { actors: [sara], until: new Date(Date.now()+3600000).toISOString() },
+  }, false, defaults, role => role === "application" ? {
+    role, connected: async actor => actor === sara && connected,
+    link: async actor => actor === sara ? "https://example.test/setup/watch?ticket=test" : undefined,
+    async disconnect(actor) { assert.equal(actor, sara); connected = false; return true; },
+  } : {
+    role, grant: async actor => connected && actor === sara ? {
+      id: "approval", token: "separate-worker-consent", current: async () => connected, rotate: async () => true,
+    } : undefined,
+  });
+  await signed(w);
+  const watch = button(w, "watch");
+  await w.post({ ...w.envelope(sara, "without"), type: "message", value: watch });
+  assert.match(w.text(), /Action.OpenUrl/);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_watches")).rows.length, 0);
+  connected = true;
+  await w.post({ ...w.envelope(sara, "with"), type: "message", value: watch });
+  assert.match(w.text(), /Watching this assignment/);
+  const { deployment } = await w.start("worker");
+  const grant = () => deployment.host.sharePoint.grant({ tenant, actor: sara, drive });
+  assert.equal((await grant())?.token, "delegated-worker");
+  await w.ask(sara, "disconnect", "/disconnect-watch");
+  assert.match(w.text(), /removed your offline access/);
+  assert.equal(await grant(), null);
+  assert.equal(w.exchanges.filter((x) => x.get("grant_type") === "refresh_token").length, 1);
 });
 
 test("integration with a restarted worker, stale lease, separate delegated identity and stop", async () => {
@@ -1025,4 +1179,166 @@ test("multi-tenant Teams keeps identical actors, chats, files and message IDs se
   right.route(reduced);
   assert.equal(await right.ask(sara,"removed"),401);
   assert.equal(left.sent.length,2);
+});
+
+test("a lost exchange or verification response preserves the first question for its sender", async () => {
+  const w = await world(undefined, true);
+  w.state.loseReceipt = true;
+  await w.ask(sara, "original");
+  w.state.loseReceipt = false;
+  w.state.rejection = true;
+  assert.equal(await w.answerCard(sara, w.card().id), 412);
+  const verify = (actor: string) => w.post({
+    ...w.envelope(actor, "verify"), type: "invoke", name: "signin/verifyState", value: {state: "verified"},
+  });
+  assert.equal(await verify(omar), 404);
+  w.state.lookupDown = true;
+  assert.equal(await verify(sara), 503);
+  assert.deepEqual((await w.db.query("SELECT state, event IS NOT NULL AS saved FROM teams_sign_ins")).rows,
+    [{state: "waiting", saved: true}]);
+  assert.equal(w.graphCalls.length + w.modelInput.length, 0);
+  w.state.lookupDown = false;
+  w.state.graphDown = true;
+  assert.equal(await verify(sara), 503);
+  assert.equal(w.graphCalls.length + w.modelInput.length, 0);
+  w.state.graphDown = false;
+  assert.equal(await verify(sara), 200);
+  await w.settle(2);
+  assert.equal(w.sent.at(-1)?.activity, "original");
+  assert.match(w.text(), /14 March/);
+  assert.equal(await verify(sara), 404);
+  assert.doesNotMatch(JSON.stringify(w.sent), /PRIVATE/);
+});
+
+test("an unconfirmed exchange can recover only a matching Microsoft grant", async () => {
+  const w = await world();
+  await w.ask(sara, "first");
+  w.state.rejection = w.state.cached = true;
+  w.state.graphActor = omar;
+  assert.equal(await w.answerCard(sara, w.card().id), 412);
+  assert.equal(w.graphCalls.length + w.modelInput.length, 0);
+  assert.deepEqual((await w.db.query("SELECT state FROM teams_sign_ins")).rows, [{state: "failed"}]);
+  w.state.cached = false;
+  w.state.graphActor = sara;
+  await w.ask(sara, "second");
+  w.state.cached = true;
+  assert.equal(await w.answerCard(sara, w.card().id), 200);
+  await w.settle(4);
+  assert.equal(w.sent.at(-1)?.activity, "second");
+  assert.match(w.text(), /14 March/);
+  assert.ok(w.graphCalls.every(c => c.bearer === "graph-" + sara));
+});
+
+test("a verification racing a failed exchange resumes the original question once", async () => {
+  const w = await world();
+  let release = () => {};
+  w.state.exchangeHold = new Promise(resolve => (release = resolve));
+  w.state.needsClick = true;
+  await w.ask(sara, "original");
+  const exchanging = w.answerCard(sara, w.card().id);
+  for (let i = 0; i < 200 && !w.state.brokerExchanges; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(w.state.brokerExchanges, 1);
+  const verify = w.post({...w.envelope(sara, "verify"), type: "invoke", name: "signin/verifyState", value: {state: "verified"}});
+  await new Promise(r => setTimeout(r, 25));
+  release();
+  assert.deepEqual(await Promise.all([exchanging, verify]), [412, 200]);
+  await w.settle(2);
+  assert.equal(w.sent[1]?.activity, "original");
+  assert.match(w.text(), /14 March/);
+});
+
+test("private read-only turns avoid repeated directory requests and keep delegated checks", async t => {
+  for (const fast of [false, true]) {
+    const w = await world(undefined, true, defaults, undefined, fast);
+    w.state.cached = true;
+    await w.ask(sara, "original");
+    await w.settle(1);
+    assert.match(w.text(), /14 March/);
+    const { liveChecks, internalChecks } = w.state;
+    t.diagnostic(JSON.stringify({fast, liveChecks, internalChecks, delegated: w.graphCalls.length}));
+    assert.ok(fast ? liveChecks <= 32 && internalChecks > 0 : liveChecks > 300 && internalChecks === 0);
+    assert.ok(liveChecks > w.graphCalls.length);
+    assert.equal(w.graphCalls.length, 8);
+    assert.ok(w.graphCalls.every(c => c.bearer === "graph-" + sara));
+    await w.app().stop();
+  }
+});
+
+test("Microsoft button preserves the first question through a failed exchange, restart and repeated callbacks", async () => {
+  const w = await world();
+  w.state.needsClick = true;
+  await w.ask(sara, "original");
+  const { id } = w.card();
+  assert.match(w.text(), /Sign in with Microsoft/);
+  assert.doesNotMatch(w.text(), /myapps|supplier/);
+  assert.deepEqual(await Promise.all([w.answerCard(sara, id), w.answerCard(sara, id)]), [412, 412]);
+  assert.deepEqual(w.state.receipts.at(-1), {id, connectionName: "Diraya", failureDetail: "Unable to exchange token."});
+  assert.equal(w.sent.length, 1);
+  const failure = { ...w.envelope(sara, "failure"), type: "invoke", name: "signin/failure" };
+  assert.equal(await w.post(failure), 200);
+  assert.equal(await w.post(failure), 200);
+  assert.equal(w.sent.length, 2);
+  assert.match(w.text(), /Sign in with Microsoft/);
+  assert.doesNotMatch(w.text(), /tokenExchangeResource/);
+  await w.ask(sara, "second");
+  assert.match(w.text(), /finish the Microsoft sign-in/);
+  await w.app().stop();
+  await w.restart();
+  const verify = { ...w.envelope(sara,"verify"), type: "invoke", name: "signin/verifyState", value: {state:"verified"} };
+  assert.equal(await w.post({...verify, value: {state:"wrong"}}), 404);
+  assert.equal(await w.post({...verify, from: { ...verify.from, id:"somebody-else" }}), 404);
+  assert.equal(await w.post({...verify, conversation: {...verify.conversation, id:"other"}}), 404);
+  assert.equal(await w.post({...verify, value: {state: "verified", connectionName: "other"}}), 412);
+  assert.equal(w.modelInput.length + w.graphCalls.length, 0);
+  assert.equal(await w.post(verify), 200);
+  await w.settle(4);
+  assert.equal(w.sent.at(-1)?.activity, "original");
+  assert.match(w.text(), /14 March/);
+  assert.equal(await w.post(verify), 404);
+  assert.equal(w.sent.length, 4);
+  assert.deepEqual(w.state.codes, ["wrong", "verified"]);
+  const result = await w.db.query("SELECT state,event FROM teams_sign_ins");
+  assert.deepEqual(result.rows, [{state: "done", event: null}]);
+});
+
+test("token notifications are hints only, and existing Microsoft grants avoid a second prompt", async () => {
+  const w = await world();
+  await w.ask(sara, "first");
+  const event = { ...w.envelope(sara, "event"), type: "event", name: "tokens/response",
+    value: { connectionName: "Diraya", token: "forged" } };
+  assert.equal(await w.post(event), 404);
+  assert.equal(w.graphCalls.length + w.modelInput.length, 0);
+  w.state.cached = true;
+  assert.equal(await w.post(event), 200);
+  await w.settle(2);
+  assert.match(w.text(), /14 March/);
+  await w.app().stop();
+  await w.restart();
+  assert.equal(await w.ask(sara, "again"), 200);
+  assert.match(w.text(), /14 March/);
+  assert.equal(w.sent.length, 3);
+  assert.ok(w.graphCalls.every(c => c.bearer === "graph-" + sara));
+  assert.equal(w.state.brokerExchanges, 0);
+});
+
+test("the bot rejects a different Graph member, guests, expired prompts and a missing connection", async () => {
+  const w = await world();
+  const verify = { ...w.envelope(sara, "verify"), type: "invoke", name: "signin/verifyState", value: {state:"verified"} };
+  await w.ask(sara, "q1");
+  w.state.graphActor = omar;
+  assert.equal(await w.post(verify), 404);
+  w.state.graphActor = "";
+  w.state.userType = "Guest";
+  await w.ask(sara, "q2");
+  assert.equal(await w.answerCard(sara,w.card().id), 412);
+  w.state.userType = "Member";
+  await w.ask(sara, "expired");
+  await w.db.query("UPDATE teams_sign_ins SET expires_at=now()");
+  assert.equal(await w.post(verify), 404);
+  w.state.brokerDown = true;
+  await w.ask(sara, "missing");
+  assert.match(w.text(), /confirm your Microsoft account/);
+  assert.doesNotMatch(w.text(), /PRIVATE/);
+  assert.equal(w.graphCalls.length + w.modelInput.length, 0);
+  assert.equal((await w.db.query("SELECT 1 FROM assignments")).rows.length, 0);
 });

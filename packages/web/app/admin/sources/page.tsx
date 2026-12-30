@@ -1,3 +1,4 @@
+import { AdminRail } from "../AdminRail";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import type { SourceCommand } from "../../../../company-brain/src/source-contract";
@@ -28,6 +29,7 @@ export default async function SourcePage() {
 
   return (
     <main className="ds-page" lang={language} dir={language === "ar" ? "rtl" : "ltr"}>
+      <AdminRail ar={language === "ar"} sourcesUrl="#ds-title" />
       <Sources
         key={crypto.randomUUID()}
         initial={page.result}

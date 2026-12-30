@@ -19,7 +19,7 @@ export function routeApplications(apps: ReadonlyMap<string, Application>): Appli
         }),
       ).catch(() => false);
     },
-    async personal(request) {
+    async personal(request, onExchange) {
       if (request.method !== "POST" || !request.headers.has("authorization")) return 401;
       try {
         const { raw, body } = await activityBody(request);
@@ -29,6 +29,7 @@ export function routeApplications(apps: ReadonlyMap<string, Application>): Appli
         // Pass the original bytes and bearer to the normal Bot Connector verifier.
         return app.personal(
           new Request(request.url, { method: "POST", headers: request.headers, body: raw }),
+          onExchange,
         );
       } catch {
         return 401;

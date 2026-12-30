@@ -1,4 +1,4 @@
-import { control, supervise } from "./control.ts";
+import { control } from "./control.ts";
 import { provisionTenant } from "./provision.ts";
 
 const env = process.env;
@@ -10,8 +10,9 @@ process.once("SIGTERM", () => stop.abort());
 process.once("SIGINT", () => stop.abort());
 const directory = await control(env);
 try {
-  await supervise(stop.signal, () => directory.registry.provisionOne(
-    (tenant, password) => provisionTenant(server, tenant, password, env.DIRAYA_DATABASE_CA)));
+  await directory.supervise("diraya_provision", stop.signal, () => directory.registry.provisionOne(
+    (tenant, password) => provisionTenant(server, tenant, password, env.DIRAYA_DATABASE_CA),
+    env.DIRAYA_SETUP_TENANT_ID));
 } finally {
   await directory.close();
 }

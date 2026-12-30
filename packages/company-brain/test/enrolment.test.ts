@@ -5,9 +5,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { enrolments, type Configuration } from "../src/enrolment.ts";
-import { firstLibrary } from "../src/fleet.ts";
+import { firstLibrary, organisationSettings, workerReady } from "../src/fleet.ts";
 import { selection, sourceManagement } from "../src/sources.ts";
-import { selfService } from "../src/control.ts";
+import { selfService, supervise } from "../src/control.ts";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { getEventListeners } from "node:events";
 import type { Deployment } from "../src/runtime.ts";
 
 const config: Configuration = {
@@ -22,6 +24,9 @@ test("enrolment reservations, encrypted profiles and fenced provisioning survive
   await db.exec(await readFile(new URL("../enrolment.sql", import.meta.url), "utf8"));
   const key = randomBytes(32).toString("base64url");
   const registry = enrolments(db, key, 2);
+  const hints: string[] = [];
+  await db.listen("diraya_provision", payload => { hints.push("provision:" + payload); });
+  await db.listen("diraya_refresh", payload => { hints.push("refresh:" + payload); });
   const [one, two, three] = [randomUUID(), randomUUID(), randomUUID()] as const;
   for (const tenant of [one,two,three]) await registry.register(tenant, tenant);
   await registry.register(one, "different");
@@ -29,7 +34,9 @@ test("enrolment reservations, encrypted profiles and fenced provisioning survive
   assert.deepEqual(await Promise.all([registry.save(one, 0, config), registry.save(one, 0, config)]), ["saved","stale"]);
   assert.equal(await registry.save(two, 0, config), "saved");
   assert.equal(await registry.save(three, 0, config), "capacity");
+  assert.deepEqual(hints.splice(0), ["provision:", "provision:"]);
   assert.equal(await registry.save(two, 1, config), "stale");
+  assert.equal(await registry.provisionOne(async () => "unexpected", three), false);
   const passwords = new Map<string,string>();
   await registry.provisionOne(async (id,password) => {
     passwords.set(id, password);
@@ -51,6 +58,8 @@ test("enrolment reservations, encrypted profiles and fenced provisioning survive
     return "late-database";
   });
   assert.equal((await registry.get(two))?.config?.database, "verified-database");
+  // A worker that lost its lease cannot trigger another refresh.
+  assert.deepEqual(hints.splice(0), ["refresh:", "provision:", "refresh:"]);
   await restarted.provisionOne(async (id,password) => {
     assert.equal(passwords.get(id),password);
     return "verified-database";
@@ -63,6 +72,7 @@ test("enrolment reservations, encrypted profiles and fenced provisioning survive
   assert.equal(await registry.save(one,2,{ ...config, drive:"other" }),"invalid");
   assert.equal(await registry.save(one,2,{ ...config, provider:"openai" }),"invalid");
   assert.equal(await registry.save(one,2,{ ...config, retentionDays:"7" }),"saved");
+  assert.deepEqual(hints, ["refresh:", "refresh:"]);
   await registry.heartbeat("worker",revisions);
   assert.equal((await registry.get(one))?.app,false);
   assert.equal((await registry.get(one))?.worker,false);
@@ -77,6 +87,97 @@ test("enrolment reservations, encrypted profiles and fenced provisioning survive
   await db.query("UPDATE diraya_enrolments SET envelope=(SELECT envelope FROM diraya_enrolments WHERE tenant=$1),version=1 WHERE tenant=$2",[two,one]);
   await assert.rejects(registry.get(one));
   assert.equal((await registry.get(two))?.config?.apiKey,config.apiKey);
+});
+
+test("notifications during a refresh coalesce and wake only their own idle loop", async () => {
+  const changes = new EventTarget(), stop = new AbortController();
+  const refresh = () => changes.dispatchEvent(new Event("diraya_refresh"));
+  let calls = 0, running = 0, simultaneous = 0;
+  const loop = supervise(changes, "diraya_refresh", stop.signal, async () => {
+    calls++;
+    simultaneous = Math.max(simultaneous, ++running);
+    if (calls === 1) { refresh(); refresh(); }
+    await Promise.resolve();
+    running--;
+    return calls === 3; // A claimed job drains immediately.
+  });
+  try {
+    await nextTurn();
+    assert.equal(calls, 2);
+    changes.dispatchEvent(new Event("diraya_rollout"));
+    await nextTurn();
+    assert.equal(calls, 2);
+    refresh();
+    await nextTurn();
+    assert.equal(calls, 4);
+    assert.equal(simultaneous, 1);
+  } finally {
+    stop.abort();
+    await loop;
+  }
+  assert.equal(getEventListeners(changes, "diraya_refresh").length, 0);
+});
+
+test("organisation selection keeps actor and worker permissions scoped to the enrolled revision", () => {
+  const actor = randomUUID(), other = randomUUID(), tenant = randomUUID();
+  const template = { operations: ["sync","index","read","generate"] as const,
+    limits: { revision: "1", tools: ["search" as const], parallelism: 1, maxSteps: 2, maxModelCalls: 8, maxReplans: 1 },
+    workers: { librariesMs: 15000, assignmentsMs: 30000 } };
+  const base = organisationSettings(config, tenant, template);
+  assert.equal(base.DIRAYA_TEAMS_POLICY, undefined);
+  assert.deepEqual(JSON.parse(base.DIRAYA_ORGANISATION).workers, { librariesMs: 15000 });
+  const policy = { revision: "setup-1", background: { actors: [actor], until: new Date(Date.now()+360000).toISOString() } };
+  const work = { options: {}, policy, members: [actor] };
+  const all = organisationSettings({ ...config, work }, tenant, template);
+  assert.deepEqual(JSON.parse(all.DIRAYA_TEAMS_POLICY!), policy);
+  assert.equal(all.DIRAYA_EMPLOYEES, config.actor + "," + actor);
+  assert.deepEqual(JSON.parse(all.DIRAYA_ORGANISATION).workers, template.workers);
+  const selected = organisationSettings({ ...config, work, audience: "selected",
+    employees: [{ id: other, upn: "selected@example.test" }] }, tenant, template);
+  assert.equal(selected.DIRAYA_EMPLOYEES, other);
+});
+
+test("worker consent survives restart and fences concurrent renewal, disconnect and policy replacement", async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(await readFile(new URL("../enrolment.sql", import.meta.url), "utf8"));
+  const key = randomBytes(32).toString("base64url");
+  const registry = enrolments(db, key, 2);
+  const actor = randomUUID(), other = randomUUID(), tenant = randomUUID();
+  const r = { tenant, version: 1 };
+  const approval = { actors: [actor, other], until: new Date(Date.now()+360000).toISOString() };
+  const work = { options: {}, policy: { revision: "setup-1", background: approval }, members: [actor,other] };
+  await registry.register(tenant, tenant);
+  await registry.save(tenant, 0, { ...config, work });
+  await registry.provisionOne(async () => "runtime");
+  const app = registry.watches(r, approval);
+  const invitation = await app.status(actor);
+  assert.ok(invitation && !invitation.connected);
+  assert.equal(await app.status(randomUUID()), undefined);
+  assert.ok(await invitation.accept("employee-secret"));
+  assert.equal(await invitation.accept("different"), false);
+  const worker = enrolments(db, key, 2).watches(r, approval);
+  const grant = await worker.grant(actor);
+  assert.equal(grant?.token, "employee-secret");
+  assert.ok(grant && await grant.rotate("rotated-secret"));
+  assert.equal(await grant.current(), true);
+  assert.equal((await worker.grant(actor))?.token, "rotated-secret");
+  assert.equal(await worker.grant(other), undefined);
+  assert.doesNotMatch(JSON.stringify((await db.query("SELECT * FROM diraya_enrolments")).rows), /rotated-secret|employee-secret/);
+  assert.doesNotMatch(JSON.stringify(await registry.get(tenant)), /rotated-secret/);
+  await db.query("UPDATE diraya_enrolments SET watch_grants=jsonb_set(watch_grants,ARRAY[$1::text],watch_grants->$2::text)", [other,actor]);
+  await assert.rejects(worker.grant(other));
+  const late = await app.status(actor);
+  const stale = await worker.grant(actor);
+  assert.ok(await app.disconnect(actor));
+  assert.equal(await late?.accept("late"), false);
+  assert.equal(await stale?.rotate("stale"), false);
+  assert.equal(await grant.current(), false);
+  assert.equal(await worker.grant(actor), undefined);
+  assert.ok(await (await app.status(actor))?.accept("fresh"));
+  assert.equal(await registry.save(tenant, 1, config), "saved");
+  assert.equal(await worker.grant(actor), undefined);
+  assert.equal(await registry.watches({tenant,version:2}, approval).grant(actor), undefined);
 });
 
 test("self-service cannot expose a provisioner credential in the web or library runtime", () => {
@@ -122,4 +223,15 @@ test("first-run indexing needs opt-in, a current approval and live drive access,
   await firstLibrary(instance,approve,current);
   assert.deepEqual((await selection(db,tenant,"sharepoint")).resources,[]);
   assert.equal(requests,before);
+});
+
+test("worker readiness rechecks shutdown after the database probe", async () => {
+  const stop = new AbortController();
+  const db = { query: async () => ({ rows: [] }) };
+  assert.equal(await workerReady(db, stop.signal), true);
+  assert.equal(await workerReady({ query: async () => { throw new Error("offline"); } }, stop.signal), false);
+  const pending = workerReady(db, stop.signal);
+  stop.abort();
+  assert.equal(await pending, false);
+  assert.equal(await workerReady(db, stop.signal), false);
 });

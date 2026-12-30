@@ -25,6 +25,8 @@ Use a dedicated test project with an approved budget. Review the project's billi
 
 All three commands use [the same public implementation facts](test/provider-cases.ts) in two in-memory PDFs, isolated PostgreSQL with pgvector and the selected live API. They never read a customer drive or local PDF. Four questions cover English and Arabic answers from both English and Arabic text. Two questions lack evidence and require explicit abstention. Inspect the retrieved rank, answer wording, exact source, page and version. The tagged Arabic text tests extraction only. Scanned pages, live access checks, realistic questions and Teams rendering still require [joint acceptance](../../TEAM.md#checkpoints).
 
+For Workers Free, `pnpm test:cloudflare --ranking-assignment` and `pnpm test:cloudflare --access-assignment` run the bilingual questions through intake, planning, execution, evidence checks, objective verification and local card rendering. Use `--specialists` to test two concurrent searches and `--missing-assignment` to check two unsupported requests. Each command has an independent 20-request ceiling, reduced to 12 for the missing-evidence run. These tests use a search-only profile. [Recorded results](../../TEAM.md#workers-ai-assignment-retest) separate model evidence from Microsoft delivery.
+
 ## Production configuration
 
 Use the [production setup](src/production.ts) on the server. The organisation supplies its approved operating limits and the authenticated host supplies current access decisions. Keep connection strings, tokens and provider keys out of profiles, client bundles and logs.

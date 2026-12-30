@@ -22,18 +22,18 @@ In the demo, Sara can open the supplier agreement and Omar cannot. Both ask abou
 
 ## Employee sign-in
 
-Diraya reads SharePoint as the employee who asked, never with its own access.
+An eligible employee can say hello in English or Arabic without starting a document search. For actual work, Diraya uses the employee’s own access in personal or approved group chats. Teams channels remain unsupported.
 
-1. The first question is saved for up to ten minutes and the host sends Teams a [sign-in card](src/replies.ts). Teams normally answers it by itself, so the employee sees no prompt.
-2. [entra.ts](src/entra.ts) checks the token's signature, organisation, app, expiry and scope. It must belong to the person who sent the message.
-3. The host exchanges it for that employee's configured delegated scopes through Microsoft's [on-behalf-of flow](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-on-behalf-of-flow), erases the saved copy of the question and answers it.
+1. The host verifies the Bot Connector, directory, employee, conversation and text. It checks the current employee session, then [Microsoft’s token service](src/bot-oauth.ts) for a reusable read grant. Graph must identify the same member as the verified Teams activity.
+2. Without a usable grant, the host saves the first question for up to ten minutes and sends a [Microsoft OAuth card](src/replies.ts). Teams tries single sign-on using the employee’s existing session. In a group, the card targets only that employee.
+3. A silent assertion must pass [signature, audience, tenant, employee, scope and expiry checks](src/entra.ts). The read-only pilot exchanges it with Microsoft’s Bot Token Service. Extra delegated scopes for mail, history or writes still use [on-behalf-of exchange](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-on-behalf-of-flow) for the specific employee. Keep these scopes off the shared read connection.
+4. If Microsoft requires interaction, Teams can show **Sign in with Microsoft**. A verification code or token notification triggers a fresh lookup at Microsoft. The host checks the returned identity and eligibility again before resuming the original question. A button cannot supply a Graph credential. The read-only connection alone cannot grant extra actions.
 
-- **Tokens stay in memory.** They are never written to the database or logs. After a restart, or within ten minutes of expiry, the next question signs in silently again.
-- **One card, one person, one use.** Several open Teams clients can answer the same card. Only the first answer counts, and another employee's answer is refused.
-- **Failures search nothing.** The employee is asked to try again or contact IT.
-- **The service grant** checks approved library metadata for administrators and syncs selected libraries for the worker. It cannot answer an employee in place of their delegated grant.
+[PostgreSQL](src/signins.ts) allows one open prompt per employee and chat. While sign-in is pending the employee may need to resend a second question. A duplicate callback cannot start the saved question again. A lost card receipt keeps the original prompt valid. If the token exchange response is lost, Diraya checks Microsoft’s token store for the same sender. It verifies the returned identity with Graph. A missing grant leaves the question available for the Microsoft button. Temporary verification failures also leave it pending. A mismatched identity closes the prompt. Question text is cleared on completion or terminal failure. Expired rows cannot be resumed and are removed at the next sign-in request. A process crash after consuming a prompt but before answering may require a new question.
 
-If the process stops between signing in and starting the answer, that question is lost and the employee must ask again. If Microsoft needs the employee to approve something or complete an extra security check, the silent sign-in fails. A full interactive sign-in page is not built, so an administrator must grant consent in advance.
+For private read-only questions on the shared host, [internal checks](src/deployment.ts) verify the employee selection, current organisation revision and unexpired session. The host still checks directory membership on receipt, at sign-in, before delegated document reads and AI access, and before sending the answer. Worker runs and organisations with a Teams work policy keep the full checks. The [controlled comparison](test/signin.test.ts) counts directory and SharePoint checks separately.
+
+Diraya holds employee tokens in process memory. Microsoft may retain delegated grants in its [Bot Framework Token Store](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/authentication/bot-sso-overview). Exclude sign-in links, codes, tokens and message bodies from logs. The application grant for metadata and sync never substitutes for employee access. Offline watches have their own consent.
 
 ## Run it with the Company Brain
 
@@ -49,12 +49,14 @@ These settings describe a single organisation. For a shared host, [register each
 | `DIRAYA_TENANT_ID` | Entra directory ID. It must match the organisation profile. |
 | `DIRAYA_BOT_TENANT_ID` | Optional home directory for Bot Connector delivery. Defaults to the customer directory. |
 | `DIRAYA_APP_ID`, `DIRAYA_APP_SECRET` | The app registration used by the bot, and its client secret |
+| `DIRAYA_TEAMS_OAUTH_CONNECTION` | Existing Azure Bot OAuth connection name, default `Diraya`. Use letters, digits, hyphens or underscores, up to 64 characters. |
 | `DIRAYA_EMPLOYEES` | Comma-separated Entra object IDs of the employees who may use Diraya |
 | `DIRAYA_RETENTION_DAYS` | Days to keep an assignment, or `none` |
 | `DIRAYA_MODEL_PROVIDER`, `DIRAYA_MODEL`, `DIRAYA_MODEL_API_KEY` | `gemini` or `openai`, the approved model and its key |
 
 3. In Entra, set the Application ID URI to `api://botid-<app ID>` with the scope `access_as_user`, pre-authorise the Teams clients, and set `requestedAccessTokenVersion` to 2. Grant admin consent for delegated `Files.Read.All`. The sync worker also needs an **application** permission. Microsoft lists [`Files.Read.All`](https://learn.microsoft.com/graph/api/driveitem-delta) as the least privileged one for following library changes. It covers every library in the organisation, so an administrator must decide on it.
-4. Create an Azure Bot with the same app ID and point its messaging endpoint at `/api/teams`. No OAuth connection is needed.
+4. Point the Azure Bot at `/api/teams` and follow [Microsoft’s Teams SSO setup](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/authentication/bot-sso-register-aad). Register `https://token.botframework.com/.auth/web/redirect` as a Web redirect. Create a named Entra v2 OAuth connection on the bot using the approved registration, a specifically authorised credential and the correct tenant. Use the exact Application ID URI as its token exchange URL. Confirm that the manifest's `webApplicationInfo` matches it and `validDomains` includes `token.botframework.com`.
+5. For this read-only pilot use delegated `User.Read Files.Read.All`. Include `Chat.ReadBasic` only for approved group membership checks. Confirm the administrator has consented to the required delegated permissions, test the connection and test both the silent and interactive paths with a real employee. A successful admin sign-in or app installation alone cannot establish this.
 
 The application and the worker each share one restricted pool with Company Brain. [Azure setup and smoke tests](../../deploy/azure/README.md) cover both images.
 
@@ -67,6 +69,8 @@ The [server](src/admin.ts) uses a single-use state, nonce and PKCE, checks the s
 At `/admin/sources`, only registered SharePoint libraries visible to the signed-in administrator and the service are selectable. The worker polls committed changes. When the policy enables Outlook or Teams, admins can independently select the personal mailbox option and individual registered chats. These options do not establish employee consent. Live consent and withdrawal checks in the Microsoft 365 trial are pending.
 
 ## Teams assignments
+
+For self-service organisations, use [Work settings](../../deploy/azure/onboarding.md#work-settings) in the website. The platform derives the versioned policy from the approved directory and destinations. Each employee grants or withdraws offline research access privately in Teams. The environment configuration below applies to operator-managed installations.
 
 Use the same versioned `DIRAYA_TEAMS_POLICY` JSON object for the application and worker. Without it, the host retains private SharePoint research. The [validator](src/permissions.ts) rejects unknown fields. Configure actual tenant IDs and destinations outside Git. Change `revision` with every policy change and restart both roles. Pending write requests depend on that revision and the original destination.
 
@@ -138,8 +142,7 @@ Apply [schema.sql](schema.sql) after both Company Brain scripts. `teamsHost(...)
 
 [manifest.json](manifest/manifest.json) offers Diraya in personal chats and group chats and enables silent sign-in. Set `TEAMS_APP_ID`, `BOT_APP_ID`, `DIRAYA_WEBSITE_URL`, `DIRAYA_PRIVACY_URL` and `DIRAYA_TERMS_URL`, then run `pnpm run package` to write `dist/diraya.zip`.
 
-## Not built yet
+## Remaining acceptance checks
 
-- **A live check.** Silent sign-in, card display and delivery still need a real tenant and Teams client.
-- **Interactive employee sign-in** for consent and extra security checks in Teams. The browser sign-in above is for source administrators only.
-- Live Azure rollout, production usage reporting and automatic enrolment or renewal of offline employee consent.
+- Test 1 installed the trial app, but the first live document question failed during employee authentication. Validate the new SSO flow in both clients after deploying it. Verify a cited answer, a required Microsoft interaction, a permission denial and a shared assignment.
+- Production usage reporting and renewal of offline employee consent remain open.

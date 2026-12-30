@@ -15,58 +15,61 @@ type Row = {
 };
 
 // Questions held while Teams signs the employee in.
-export function signIns(db: Database, tenant: string) {
-  const own = "id=$1 AND tenant=$2 AND actor=$3 AND conversation=$4 AND group_chat=$5";
-  const key = (id: string, to: Address) => [id, tenant, to.actor, to.conversation, !!to.group];
+export function signIns(db: Database, tenant: string, connection: string) {
+  const own = "tenant=$1 AND actor=$2 AND conversation=$3 AND group_chat=$4 AND sender=$5 AND bot=$6 AND oauth_connection=$7";
+  const key = (to: Address) => [tenant, to.actor, to.conversation, !!to.group, to.from.id, to.bot.id, connection];
+  const live = "expires_at>clock_timestamp()";
   return {
-    // Null means that this activity already asked for a sign-in.
-    async hold({ to, event, locale, timeZone }: Waiting): Promise<string | null> {
-      await db.query("DELETE FROM teams_sign_ins WHERE expires_at<=clock_timestamp()", []);
+    async hold({ to, event, locale, timeZone }: Waiting, exchangeId?: string) {
+      await db.query("DELETE FROM teams_sign_ins WHERE tenant=$1 AND expires_at<=clock_timestamp()", [tenant]);
       const { rows } = await db.query<{ id: string }>(
-        `INSERT INTO teams_sign_ins (tenant,actor,conversation,activity,service_url,sender,bot,locale,time_zone,event,group_chat)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::jsonb,$11) ON CONFLICT DO NOTHING RETURNING id`,
-        [
-          tenant,
-          to.actor,
-          to.conversation,
-          to.id,
-          to.serviceUrl,
-          to.from.id,
-          to.bot.id,
-          locale,
-          timeZone ?? null,
-          JSON.stringify(event),
-          !!to.group,
-        ],
+        `INSERT INTO teams_sign_ins (tenant,actor,conversation,group_chat,sender,bot,oauth_connection,
+          activity,service_url,locale,time_zone,event,exchange_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::jsonb,$13) ON CONFLICT DO NOTHING RETURNING id`,
+        [...key(to), to.id, to.serviceUrl, locale, timeZone ?? null, JSON.stringify(event), exchangeId ?? null],
       );
-      return rows[0]?.id ?? null;
+      if (rows[0]) return { id: rows[0].id };
+      const pending = await db.query(
+        `SELECT 1 FROM teams_sign_ins WHERE ${own} AND activity=$8`, [...key(to), to.id],
+      );
+      return pending.rows.length ? "duplicate" : "busy";
     },
-    // Teams never showed the card, so a redelivered activity may ask again.
+    // Teams may report a failed silent attempt before the user can press Sign in.
+    // Retire just the exchange, once. The question remains available to verifyState.
+    async interactive(to: Address) {
+      const { rows } = await db.query<{ activity: string; locale: Locale }>(
+        `UPDATE teams_sign_ins SET exchange_id=NULL
+          WHERE ${own} AND ${live} AND state='waiting' AND exchange_id IS NOT NULL
+          RETURNING activity,locale`, key(to),
+      );
+      return rows[0];
+    },
     async release(id: string) {
       await db.query("DELETE FROM teams_sign_ins WHERE id=$1 AND tenant=$2 AND state='waiting'", [id, tenant]);
     },
-    // Every open Teams client can answer the same card. Only the first one counts.
-    async claim(id: string, to: Address): Promise<"claimed" | "duplicate" | "unknown"> {
-      if (!/^[0-9a-f-]{36}$/i.test(id)) return "unknown";
-      const { rows } = await db.query(
-        `UPDATE teams_sign_ins SET state='exchanging'
-          WHERE ${own} AND state='waiting' AND expires_at>clock_timestamp() RETURNING 1`,
-        key(id, to),
+    // Interactive callbacks have no exchange ID. The unique index permits one open prompt per sender.
+    async claim(to: Address, exchangeId?: string) {
+      const match = `${own} AND ${live} AND ($8::text IS NULL OR exchange_id=$8)`;
+      const values = [...key(to), exchangeId ?? null];
+      const { rows } = await db.query<{id: string}>(
+        `UPDATE teams_sign_ins SET state='exchanging' WHERE ${match} AND state='waiting' RETURNING id`, values,
       );
-      if (rows.length) return "claimed";
-      const seen = await db.query(
-        `SELECT 1 FROM teams_sign_ins WHERE ${own} AND state IN ('exchanging','done')`,
-        key(id, to),
-      );
+      if (rows[0]) return { id: rows[0].id };
+      if (!exchangeId) return "unknown";
+      const seen = await db.query(`SELECT 1 FROM teams_sign_ins WHERE ${match} AND state='done'`, values);
       return seen.rows.length ? "duplicate" : "unknown";
+    },
+    async retry(to: Address, id: string) {
+      await db.query(`UPDATE teams_sign_ins SET state='waiting' WHERE ${own} AND id=$8 AND state='exchanging'`,
+        [...key(to), id]);
     },
     // Hands the question back once and erases the stored copy.
     async finish(id: string, to: Address): Promise<Waiting | null> {
       const { rows } = await db.query<Row>(
-        `WITH held AS MATERIALIZED (SELECT * FROM teams_sign_ins WHERE ${own} AND state='exchanging' FOR UPDATE)
+        `WITH held AS MATERIALIZED (SELECT * FROM teams_sign_ins WHERE ${own} AND id=$8 AND ${live} AND state='exchanging' FOR UPDATE)
           UPDATE teams_sign_ins s SET state='done',event=NULL FROM held WHERE s.id=held.id
           RETURNING held.activity,held.service_url,held.sender,held.bot,held.locale,held.time_zone,held.event,held.group_chat`,
-        key(id, to),
+        [...key(to), id],
       );
       const row = rows[0];
       if (!row) return null;
@@ -87,14 +90,11 @@ export function signIns(db: Database, tenant: string) {
         ...(row.time_zone ? { timeZone: row.time_zone } : {}),
       };
     },
-    // Without an id, closes every question still waiting in this chat.
-    async fail(to: Address, id?: string): Promise<Locale | null> {
+    async fail(to: Address, id: string): Promise<Locale | null> {
       const { rows } = await db.query<{ locale: Locale }>(
         `UPDATE teams_sign_ins SET state='failed',event=NULL
-          WHERE tenant=$1 AND actor=$2 AND conversation=$3 AND group_chat=$5
-            AND CASE WHEN $4::uuid IS NULL THEN state='waiting' ELSE id=$4 AND state='exchanging' END
-          RETURNING locale`,
-        [tenant, to.actor, to.conversation, id ?? null, !!to.group],
+          WHERE ${own} AND id=$8 AND state='exchanging' RETURNING locale`,
+        [...key(to), id],
       );
       return rows[0]?.locale ?? null;
     },

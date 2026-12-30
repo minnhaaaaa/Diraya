@@ -1,14 +1,25 @@
 import { application } from "./application-server.ts";
-import type { Setup } from "./setup-contract.ts";
+import { compare } from "./playground.ts";
+import type { DirectorySession } from "./runtime.ts";
+import type { Setup, PlaygroundQuery } from "./setup-contract.ts";
 import type { Application } from "./application.ts";
 import type { Configuration, Registry, Revision } from "./enrolment.ts";
 import { productionProfile, type ProductionProfile } from "./production.ts";
-import { openTenant, runTenantWorkers, type DirectorySessions, type ProcessRole } from "./runtime.ts";
+import { openTenant, runTenantWorkers, type DirectorySessions, type ProcessRole, type WatchAccess } from "./runtime.ts";
 import { selection, sourceManagement } from "./sources.ts";
 import type { Settings } from "./tenants.ts";
 
 type Open = Awaited<ReturnType<typeof openTenant>>;
-type Running = { version: number; healthy(): Promise<boolean>; stop(): Promise<void> };
+type Running = {
+  compare?: (session: DirectorySession, query?: PlaygroundQuery) => ReturnType<typeof compare>;
+  version: number; healthy(): Promise<boolean>; stop(): Promise<void> };
+
+export async function workerReady(db: Pick<Open["db"], "query">, signal: AbortSignal) {
+  if (signal.aborted) return false;
+  // The worker can exit while the database probe is in flight.
+  const ok = await db.query("SELECT 1").catch(() => false);
+  return !!ok && !signal.aborted;
+}
 
 // Apply only the explicit initial choice to a new library. Any later source
 // decision, including a disconnect, takes precedence on every restart.
@@ -45,6 +56,21 @@ export async function firstLibrary(
   await sources.run({ action: "save", source: "sharepoint", revision: "initial", resources: [drive] });
 }
 
+type Template = Pick<ProductionProfile,"operations"|"limits"|"workers">;
+type Issue = (tenant: string, actor: string, roster: boolean, accept: (token: string) => Promise<boolean>, lang: "en" | "ar") => string;
+
+export function organisationSettings(c: Configuration, tenant: string, template: Template) {
+  const policy = c.work?.policy;
+  const workers = policy?.background ? template.workers : { librariesMs: template.workers?.librariesMs };
+  const people = c.audience === "selected" ? c.employees.map(e => e.id) : [c.actor, ...c.work?.members ?? []];
+  return {
+    DIRAYA_EMPLOYEES: [...new Set(people)].join(","),
+    DIRAYA_TEAMS_POLICY: policy ? JSON.stringify(policy) : undefined,
+    DIRAYA_ORGANISATION: JSON.stringify({ ...template, workers, tenant, primary: c.drive,
+      libraries: [{ drive: c.drive, host: c.host }] }),
+  };
+}
+
 export async function createFleet(role: ProcessRole, env: Settings, registry: Registry) {
   const capacity = Number(env.DIRAYA_MAX_ORGANISATIONS);
   const budget = Number(env.DIRAYA_DATABASE_POOL_SIZE ?? 10);
@@ -55,7 +81,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
       !env.DIRAYA_APP_SECRET?.trim() || !env.DIRAYA_ADMIN_ORIGIN?.startsWith("https://") ||
       new URL(env.DIRAYA_ADMIN_ORIGIN).origin !== env.DIRAYA_ADMIN_ORIGIN)
     throw new Error("Check platform Microsoft settings and connection budget");
-  let template: Pick<ProductionProfile,"operations"|"limits"|"workers">;
+  let template: Template;
   try {
     template = JSON.parse(env.DIRAYA_SETUP_PROFILE ?? "");
     if (Object.keys(template).some(k => !["operations","limits","workers"].includes(k)) ||
@@ -65,25 +91,53 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
   } catch { throw new Error("Check DIRAYA_SETUP_PROFILE"); }
 
   let directory: DirectorySessions | undefined;
+  let issue: Issue | undefined;
   let setup: Setup | undefined;
   const manifest = env.DIRAYA_TEAMS_MANIFEST_ID;
+  const setupTenant = env.DIRAYA_SETUP_TENANT_ID;
+  if (setupTenant !== undefined && setupTenant !== env.DIRAYA_BOT_TENANT_ID)
+    throw new Error("Pilot setup must use the bot's own work directory");
   if (manifest !== undefined && !guid.test(manifest)) throw new Error("Check DIRAYA_TEAMS_MANIFEST_ID");
   const free = env.DIRAYA_WORKERS_FREE_CONFIRMED === "true";
   if (free && (!/^[a-f0-9]{32}$/.test(env.DIRAYA_CLOUDFLARE_ACCOUNT_ID ?? "") ||
       !/^[\x21-\x7e]{1,2048}$/.test(env.DIRAYA_WORKERS_AI_TOKEN ?? "")))
     throw new Error("Check the dedicated Workers Free connection");
   if (role === "application") {
-    const { createSetup } = await import(new URL("../host.mjs", import.meta.url).href);
+    const { createSetup, watchConsent } = await import(new URL("../host.mjs", import.meta.url).href);
+    const credentials = { appId: env.DIRAYA_APP_ID, secret: env.DIRAYA_APP_SECRET, origin: env.DIRAYA_ADMIN_ORIGIN };
+    const consent = watchConsent(credentials);
+    issue = consent.issue;
     // Keep the token resolver out of Next's public route bindings.
     const { admin, ...routes } = createSetup({
-      appId: env.DIRAYA_APP_ID, secret: env.DIRAYA_APP_SECRET, origin: env.DIRAYA_ADMIN_ORIGIN,
+      ...credentials, setupTenant, profile: template,
       manifest, freeAvailable: free,
       defaults: { gemini: env.DIRAYA_DEFAULT_GEMINI_MODEL, openai: env.DIRAYA_DEFAULT_OPENAI_MODEL,
         claude: env.DIRAYA_DEFAULT_CLAUDE_MODEL, grok: env.DIRAYA_DEFAULT_GROK_MODEL },
       defaultDays: env.DIRAYA_DEFAULT_RETENTION_DAYS,
     }, registry);
     directory = admin;
-    setup = routes as Setup;
+    const busy = new Set<string>();
+    setup = {
+      ...routes, watch: consent.handle,
+      async playground(headers, version, query) {
+        if (!directory || (query && headers.get("origin") !== credentials.origin)) return null;
+        const session = await directory.resolve(headers);
+        if (!session || (query && (!session.csrf || headers.get("x-csrf-token") !== session.csrf))) return null;
+        const service = running.get(session.tenant);
+        if (!service?.compare || service.version !== version) return null;
+        const key = session.tenant + ":" + session.actor;
+        if (query && busy.has(key)) return null;
+        if (query) busy.add(key);
+        try {
+          const answer = await service.compare(session, query);
+          if (running.get(session.tenant) !== service ||
+              directory.active(session.tenant, session.actor) !== session) return null;
+          return answer;
+        } finally {
+          if (query) busy.delete(key);
+        }
+      },
+    };
   }
   const apps = new Map<string, Application>();
   const running = new Map<string, Running>();
@@ -97,34 +151,71 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
     const settings = {
       DIRAYA_TENANT_ID: tenant, DIRAYA_APP_ID: env.DIRAYA_APP_ID, DIRAYA_APP_SECRET: env.DIRAYA_APP_SECRET,
       DIRAYA_BOT_TENANT_ID: env.DIRAYA_BOT_TENANT_ID,
+      DIRAYA_TEAMS_OAUTH_CONNECTION: role === "application" ? env.DIRAYA_TEAMS_OAUTH_CONNECTION : undefined,
       DIRAYA_DATABASE_URL: c.database, DIRAYA_DATABASE_CA: env.DIRAYA_DATABASE_CA,
       DIRAYA_DATABASE_POOL_SIZE: String(size),
       DIRAYA_ADMIN_ORIGIN: role === "application" ? env.DIRAYA_ADMIN_ORIGIN : undefined,
       DIRAYA_SOURCE_ADMINS: role === "application" ? c.actor : undefined,
       DIRAYA_MEMBER_ACCESS: c.audience,
-      DIRAYA_EMPLOYEES: c.audience === "selected" ? c.employees.map(e => e.id).join(",") : c.actor,
+      ...organisationSettings(c, tenant, template),
       DIRAYA_RETENTION_DAYS: c.retentionDays, DIRAYA_MODEL_PROVIDER: c.provider,
       DIRAYA_MODEL: c.model,
       DIRAYA_MODEL_API_KEY: c.provider === "cloudflare" ? env.DIRAYA_WORKERS_AI_TOKEN : c.apiKey,
       DIRAYA_CLOUDFLARE_ACCOUNT_ID: c.provider === "cloudflare" ? env.DIRAYA_CLOUDFLARE_ACCOUNT_ID : undefined,
       DIRAYA_EMBEDDING_PROVIDER: c.embeddingProvider, DIRAYA_EMBEDDING_API_KEY: c.embeddingApiKey,
-      DIRAYA_ORGANISATION: JSON.stringify({ ...template, tenant, primary: c.drive,
-        libraries: [{ drive: c.drive, host: c.host }] }),
     };
-    const instance = await openTenant(role, settings, true, current, directory);
+    const background = c.work?.policy.background;
+    let watches: WatchAccess | undefined;
+    if (background) {
+      const store = registry.watches(r, background);
+      const roster = !!c.work?.policy.groups?.length;
+      watches = role === "worker" ? { role, grant: store.grant } : {
+        role, disconnect: store.disconnect,
+        connected: async actor => !!(await store.status(actor))?.connected,
+        async link(actor, lang) {
+          const state = await store.status(actor);
+          if (state) return issue?.(tenant, actor, roster, state.accept, lang);
+        },
+      };
+    }
+    const instance = await openTenant(role, settings, true, current, directory, watches);
     try {
       if (role === "worker") await firstLibrary(instance, c, current);
       if (!await current()) throw new Error();
       if (role === "application") {
         const web = application(instance.db, instance.service, instance.deployment, instance.close);
         apps.set(tenant, web.api);
-        return { version, healthy: web.api.ready, stop: web.stop };
+        const pending = new Set<Promise<unknown>>();
+        return {
+          version, healthy: web.api.ready,
+          async compare(session, query) {
+            const host = instance.deployment.host;
+            const admin = host.admin;
+            const { actor } = session;
+            if (!admin || session.tenant !== tenant ||
+                (c.audience !== "all" && !c.employees.some(person => person.id === actor)))
+              throw new Error("Unavailable");
+            const verified = await admin.verify(session);
+            if (!verified || verified.tenant !== tenant || verified.actor !== actor ||
+                !await admin.authorize({ tenant, actor })) throw new Error("Unavailable");
+            const task = compare({
+              db: instance.db, host, http: host.sharePoint.request,
+              library: { drive: c.drive, host: c.host }, profile: template, session,
+              active: async () => apps.get(tenant) === web.api && await current() && await verified.current(),
+            }, query);
+            pending.add(task);
+            try { return await task; } finally { pending.delete(task); }
+          },
+          async stop() {
+            await Promise.allSettled(pending);
+            await web.stop();
+          },
+        };
       }
       const stop = new AbortController();
-      let alive = true;
-      const done = runTenantWorkers([instance], stop.signal).catch(() => { alive = false; });
+      const done = runTenantWorkers([instance], stop.signal).catch(() => stop.abort());
       return {
-        version, healthy: async () => alive && !!await instance.db.query("SELECT 1").catch(() => false),
+        version, healthy: () => workerReady(instance.db, stop.signal),
         async stop() { stop.abort(); await done; await instance.close(); },
       };
     } catch {
@@ -140,7 +231,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
   }
   async function close() { await Promise.all([...running.keys()].map(remove)); }
   async function refresh() {
-    const wanted = await registry.active();
+    const wanted = (await registry.active()).filter(r => !setupTenant || r.tenant === setupTenant);
     if (wanted.length > capacity) throw new Error("Platform capacity exceeded");
     const versions = new Map(wanted.map(r => [r.tenant, r.version]));
     await Promise.all([...running].map(async ([tenant, service]) => {

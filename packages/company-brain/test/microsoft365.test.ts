@@ -1,3 +1,4 @@
+import { compare } from "../src/playground.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
@@ -250,6 +251,35 @@ test("Microsoft 365 server integration with isolated Graph and model transports"
       );
     },
   );
+  await t.test("playground separates the baseline and checks delegated access through disclosure", async () => {
+    const inputs: string[] = [];
+    let active = true;
+    const provider: Models = { ...models, baseline: async q => { inputs.push(q); return "No context."; } };
+    const context: Parameters<typeof compare>[0] = {
+      db, host: { tenant, brain: { ...options.brain, models: provider } }, http: graph, library: { drive, host },
+      session: { tenant, actor, csrf: "test", access: "user-owner", subject: "test", until: Date.now()+60000 },
+      profile: { operations: ["read","generate"], limits: {
+        revision: "rules", tools: ["search"], maxSteps: 4, parallelism: 1, maxModelCalls: 16,
+      } },
+      active: async () => active,
+    };
+    const query = { question, source: "sharepoint" } as const;
+    assert.deepEqual(await compare(context), { sources: ["sharepoint"] });
+    await assert.rejects(compare(context, { question, source: "outlook" }));
+    const result = await compare(context, query);
+    assert.ok("answer" in result);
+    assert.equal(result.answer, fact);
+    assert.equal(result.citations[0]?.page, 2);
+    assert.deepEqual(inputs, [question]);
+    const before = generated;
+    allowRead = false;
+    try {
+      assert.deepEqual(await compare(context, query), { baseline: "No context.", answer: null, citations: [] });
+      assert.equal(generated, before);
+    } finally { allowRead = true; }
+    provider.verify = async () => { active = false; return [true]; };
+    await assert.rejects(compare(context, query));
+  });
   await t.test(
     "redelivery and restart use one persisted opening, isolated by employee and chat",
     async () => {

@@ -3,7 +3,7 @@ import type { Session, Settings } from "./deployment.ts";
 import { destination, mailbox } from "./permissions.ts";
 
 type Host = ProductionHost<Session>;
-export function access(role: ProcessRole, settings: Settings) {
+export function access(role: ProcessRole, settings: Settings, internal?: (actor: string) => Promise<boolean>) {
   const { db, tenant, drives, accounts, policy, limits, request } = settings;
   const enabled = (actor: string) => settings.eligible(tenant, actor);
   const group = (id: string) => policy?.groups?.some((g) => g.id === id) === true;
@@ -11,29 +11,32 @@ export function access(role: ProcessRole, settings: Settings) {
     !!policy?.background &&
     policy.background.actors.includes(actor) &&
     Date.parse(policy.background.until) > Date.now();
-  const pending = new Map<string, ReturnType<typeof accounts.background>>();
+  const pending = new Map<string, { id?: string; task: ReturnType<typeof accounts.background> }>();
   async function reader(actor: string) {
     if ((await enabled(actor)) !== true) return null;
     if (role === "application") return accounts.employee(actor);
-    const grant = settings.backgroundGrants?.[actor];
-    if (!background(actor) || !grant) return null;
-    let task = pending.get(actor);
-    if (task && (await task).until <= Date.now() + 30_000) {
-      if (pending.get(actor) === task) pending.delete(actor);
-      task = pending.get(actor);
-    }
-    if (!task) {
-      task = accounts.background(actor, grant, !!policy?.groups?.length);
-      pending.set(actor, task);
-    }
+    if (!background(actor)) return null;
+    const delegated = settings.watches?.role === "worker" ? await settings.watches.grant(actor) : undefined;
+    const grant = settings.watches ? delegated?.token : settings.backgroundGrants?.[actor];
+    if (!grant) { pending.delete(actor); return null; }
+    let cached = pending.get(actor);
     try {
-      const result = await task;
-      if (result.until > Date.now() + 30_000) return result.token;
+      if (cached && cached.id === delegated?.id && (await cached.task).until <= Date.now() + 30_000) {
+        if (pending.get(actor) === cached) pending.delete(actor);
+        cached = pending.get(actor);
+      }
+      if (!cached || cached.id !== delegated?.id) {
+        cached = { id: delegated?.id, task: accounts.background(actor, grant, !!policy?.groups?.length, delegated?.rotate) };
+        pending.set(actor, cached);
+      }
+      const result = await cached.task;
+      if (result.until > Date.now() + 30_000 && background(actor) &&
+          (!delegated || await delegated.current())) return result.token;
     } catch (error) {
-      pending.delete(actor);
+      if (pending.get(actor) === cached) pending.delete(actor);
       throw error;
     }
-    pending.delete(actor);
+    if (pending.get(actor) === cached) pending.delete(actor);
     return null;
   }
   const authorize: Host["brain"]["authorize"] = async (scope, action, q) => {
@@ -42,7 +45,8 @@ export function access(role: ProcessRole, settings: Settings) {
     if (!["read", "generate", "compare"].includes(action) || !q.audience.includes(q.actor)) return false;
     if (role === "worker" && !background(q.actor)) return false;
     if (!/^[0-9a-f-]{36}$/i.test(q.assignment) || !/^[1-9]\d*$/.test(q.assignmentRevision)) return false;
-    if (!(await Promise.all(q.audience.map(enabled))).every((v) => v === true)) return false;
+    const check = action === "read" && q.audience.length === 1 && internal ? internal : enabled;
+    if (!(await Promise.all(q.audience.map(check))).every((v) => v === true)) return false;
     const {
       rows: [assignment],
     } = await db.query<{ owner_id: string; destination: string; audience: string[] }>(
@@ -66,7 +70,7 @@ export function access(role: ProcessRole, settings: Settings) {
     if (
       scope.tenant !== tenant ||
       !drives.includes(scope.drive) ||
-      !(await enabled(q.actor)) ||
+      !(await (internal ?? enabled)(q.actor)) ||
       (role === "worker" && !background(q.actor))
     )
       return null;
@@ -175,6 +179,8 @@ export function access(role: ProcessRole, settings: Settings) {
         if (target.tenant !== tenant || !drives.includes(target.drive) || !(await enabled(target.actor)))
           return false;
         if (action === "stop") return role === "application";
+        if (settings.watches?.role === "application" && !await settings.watches.connected(target.actor))
+          return false;
         if (
           (action === "resume") !== (role === "worker") ||
           !background(target.actor) ||

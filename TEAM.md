@@ -4,7 +4,7 @@
 
 **First shared goal** — An employee asks a question in Teams about an authorised SharePoint PDF. Diraya answers using the organisation’s AI connection and cites the correct page. A colleague without access cannot see the restricted material.
 
-**Status** — Company Brain implementation has started. All live checkpoints are pending. Minha owns all three core features. The complementary split for her teammate is proposed. Each owner builds the complete experience, including the user interaction, service logic, persistence, permissions, failure handling, automated tests, deployment and live demonstration. The other person reviews the change and tests it as a user.
+**Status** — Two employees received cited answers in the [live Teams pilot](#live-teams-pilot). Both employees completed the retest without an extra bot sign-in click or a repeated question. Full release checks remain open. Minha owns all three core features. The complementary split for her teammate is proposed. Each owner builds the complete experience, including the user interaction, service logic, persistence, permissions, failure handling, automated tests, deployment and live demonstration. The other person reviews the change and tests it as a user.
 
 ## Who owns what
 
@@ -18,7 +18,35 @@
 
 **Boundary decisions.** The teammate owns Teams installation and sign-in. Minha owns the employee conversation and all knowledge retrieval, including Teams history and Outlook reading. Minha decides when an authorised action is needed and evaluates the result. The teammate owns the live Outlook write and read-back integration using the server adapter. Keep reading, drafting and sending independently authorised.
 
+## Live Teams pilot
+
+**29–30 December 2026 · Partial evidence for checks 01, 02, 08 and 12.** Two non-admin employees used separate private Teams conversations in one Microsoft 365 trial tenant. Each manually installed Diraya 0.2.0. The Azure app and workers used two public Diraya PDFs indexed from SharePoint and Cloudflare Workers AI Free.
+
+| Employee | Question | Verified answer and SharePoint citation | Original | Retest |
+| --- | --- | --- | ---: | ---: |
+| 1 | English ranking constant | 60 · Retrieval, p. 2 | 79.5 s | 11.7 s |
+| 1 | Arabic sharing rule | كل قارئ · Sharing, p. 3 | 78.5 s | 10.9 s |
+| 2 | Arabic ranking constant | 60 · Retrieval, p. 2 | 81.0 s | 13.9 s |
+| 2 | English sharing rule | Every reader must have file access · Sharing, p. 3 | 79.4 s | 12.9 s |
+
+**Retest.** After clearing the two bot grants, employee 2 tested on 29 December and employee 1 on 30 December. Both were already signed into Teams. Neither employee had to click a sign-in button or resend the question. Both exchanges produced an unconfirmed response. [Diraya recovered the grant](packages/teams-host/src/deployment.ts), verified the same employee with Graph and resumed the original question. The underlying reason for the unexpected exchange responses remains unknown.
+
+All four questions received exactly one visible answer on the first submission. Each had one run, one verified step, six recorded calls, a verified objective and a confirmed Teams reply. The mean time from assignment creation to [starting delivery](packages/teams-host/src/deliveries.ts) fell from 79.6 to 12.4 seconds across these four matched questions. This excludes sign-in and client rendering. Including time from saving the first prompt, dispatch took approximately 18.6 seconds for employee 1 and 21.1 seconds for employee 2. These results cover one tenant and two PDFs.
+
+**Controlled check.** A [single-question comparison](packages/teams-host/test/signin.test.ts) reduced directory eligibility calls from 433 to 28 while retaining all eight delegated SharePoint checks. This count comes from the isolated test. The [live configuration](packages/teams-host/src/production.ts) still checks employee selection, session expiry and tenant revision on internal reads. The two packages passed 396 Company Brain and 128 Teams host tests plus both type checks. The [container smoke test](deploy/azure/smoke.sh) passed.
+
+**Original run, 29 December.** Both greetings worked. Two of four questions succeeded on the first submission. Both first-use sign-ins failed before search and discarded the pending question. Employee 1 selected their work account. Employee 2 saw an error on the permissions card. Both retried successfully. Four of six document submissions produced a cited answer. Each successful run had a verified objective, one Teams delivery receipt and one visible answer. Timings run from assignment creation to the start of delivery, excluding sign-in and display. Both documents were version 1.
+
+**Next check** — Test an account where Microsoft requires interactive verification. Confirm that one cited reply reaches the original private chat. Check restricted documents with a reader who lacks access before claiming isolation. Automatic installation, group collaboration, revocation, external actions and recovery were outside this run.
+
 ## Self-service onboarding
+
+**29 December 2026 · Work settings and pilot readiness · Partial checks 01, 03–10 and 12.** The [admin form](packages/web/app/setup/WorkFields.tsx) and [server checks](packages/teams-host/src/enrol-work.ts) support existing groups, private Outlook and Teams search, explicit sharing, named destinations and time-limited background research. [Employee consent](packages/teams-host/src/watch-consent.ts) uses a separate delegated Microsoft sign-in. A single-tenant pilot can restrict setup and worker selection to the bot home directory.
+
+- Type checks, **392 Company Brain** and **110 Teams host** tests passed. Tests included policy removal, denied access, changed identity, private consent, offline credential rotation and withdrawal, stale callbacks, card delivery and confirmation at controlled destinations.
+- The web build and **29 Chromium tests** passed. After adding consent guidance and the preview check for `/setup/watch`, the production build and **nine setup and startup tests** passed. These exercised keyboard form controls, Arabic editing at narrow widths, policy removal, form size and signed-out behaviour with controlled sessions.
+- The deployment template compiled. Both local images passed [provisioning](deploy/azure/provision-test.sh) and [startup](deploy/azure/smoke.sh) on isolated PostgreSQL with TLS. Three configurations restarted, one with group, mail, chat, draft and background policy. The separately hosted pilot passed the read-only check for 21 tables, TLS and pgvector. The separate onboarding databases and roles were absent at inspection.
+- [Live steps](deploy/azure/onboarding.md#work-settings) remain open. No production rollout, live identity check, Teams delivery, private message search or external action was demonstrated by the local rehearsal.
 
 **29 December 2026 · Automatic installation and model selection · Checks 01, 05, 06, 09, 10 and 12.** Local verification only. No live installation, provider call, cloud deployment or billing change.
 
@@ -127,6 +155,12 @@ The isolated run extracted 33 passages from the original 12-page PDF. It indexed
 - **4/4** final answers matched the expected fact, original text, document, page and version. Both unsupported questions received explicit refusals. One intermediate run withheld the English access answer at verification. After reducing randomness, both access questions passed a focused retest and the full run. The final English answer preserved “each reader” but used the less precise “eligibility” for access permission.
 - Workers Free returned HTTP 200 for all 80 requests across four full runs and one focused run, including 18 requests in the final run. The dashboard showed 478.11 of 10,000 daily Neurons at review. Llama response counts for the retests alone summed to 502.23 Neurons, excluding embeddings. These readings differ. No paid provider was used.
 - Type checks, 388 Company Brain tests and three Teams provider tests passed locally, including [invalid selections](packages/company-brain/test/cloudflare.test.ts) and [access changes](packages/company-brain/test/brain.test.ts). The models were live. The library and identities were controlled. Deployment and a live Microsoft tenant walkthrough remain untested.
+
+### Workers AI assignment retest
+
+**29 December 2026 · Live model only · Partial checks 02, 03 and 05.** [Public assignment tests](packages/company-brain/test/provider-cases.ts) exercised Workers Free, Poppler and isolated PGlite with pgvector. Earlier attempts lost the opening text, repeated searches, produced unusable objective checks or misclassified Arabic intent. Cloudflare now keeps direct questions intact, selects permitted operations and maps numbered evidence back to original sources for the research objective. Action verification still requires independent destination evidence.
+
+Four final runs used 49 requests. All **4/4** bilingual questions about two facts produced verified replies and citations with locally rendered Teams cards. One combined question ran two overlapping specialist searches and verified both citations. Both missing facts paused for input. Across all eight iterations, 97 requests succeeded at the HTTP level and Llama reported 647.40 Neurons excluding embeddings. This covers a search-only profile with controlled permissions. It does not verify other tools, new questions, live employee access or Teams delivery.
 
 ### Before multiplayer
 
@@ -509,6 +543,26 @@ Before the walkthrough, Minha and her teammate review the authorised library IDs
 - [ ] **Minha** — Verify database grants, worker recovery, model inputs, source and assignment isolation in two authorised directories. Confirm that a revoked grant blocks the affected work through a restart. Compare delivery latency, memory, throttling, sync backlog and provider spend under simultaneous workloads at each size.
 - [ ] **Teammate** — Validate both installations, consent and admin redirects in Microsoft 365. Verify a real private question and an approved group turn in each. Confirm that switching or removing an organisation cannot reopen another organisation’s sources.
 - [ ] **Both** — Verify destination receipts, removal of the first registration and continuity in the second. Record actual infrastructure and support cost per organisation before offering a capacity or margin commitment.
+
+### Immediate organisation setup · 29 December 2026
+
+Partial evidence for checks 01, 05, 06, 09 and 12. Employee acceptance remains open.
+
+- **Activation** — A committed setup change wakes the provisioner or the existing organisation’s services using [empty database notifications](packages/company-brain/src/enrolment.ts). The [recovery loop](packages/company-brain/src/control.ts) still handles restarts and missed notifications. The bilingual [setup page](packages/web/app/setup/SetupScreen.tsx) first checks again after 750 ms and confirms both services for the saved version.
+- **Isolated release checks** — 393 Company Brain tests and all 34 browser tests passed. One [disposable PostgreSQL run](deploy/azure/provision-test.sh) measured 432 ms from the first save to both service heartbeats and the installer waking up. No live Teams installation was included.
+- **Azure trial** — The [deployment](deploy/azure/onboarding.bicep) initially passed an incorrectly capitalised free-provider flag. After correction, the administrator selected the free provider and a single library. All three new revisions were healthy. One unchanged save in an existing directory took 99 ms to the application heartbeat and 175 ms to the worker heartbeat from the database change timestamp. This excludes the form submission, first-time provisioning, page refresh and Teams distribution. The English and Arabic pages showed both services online. SharePoint synchronisation discovered two approved public PDFs and indexed ten passages. There were zero employee assignments.
+- **Teams** — The channel and messaging endpoint were connected. The published app was available to both approved test accounts. Microsoft rejected admin installation for both together and for one alone, with no specific cause. The final catalogue view showed no installations. No extra Graph installation grants were requested. Confirm private delivery in both employee clients before testing a shared group, citations, corrections or orchestration.
+- **Local follow-up** — The worker now checks for an exit during its database probe. A bilingual warning after two minutes keeps checking without prompting another save. 394 Company Brain tests, 111 Teams host tests and nine isolated setup browser tests passed. The browser run was isolated after concurrent web builds interfered with the first run. A second disposable provisioning run took 677 ms using the updated worker and the earlier application image. These follow-up changes were not part of the trial deployment.
+
+### Employee sign-in in Teams · 29 December 2026
+
+Partial evidence for 01, 05, 06 and 12.
+
+- **Live trial** — One of the two test users installed the published app in their personal chat. A greeting arrived while the services were stopped. After startup one document question reached the bot. Teams displayed two consent cards and an error. The request created zero assignments and produced no answer. Microsoft did not give a precise error. The bot had no OAuth connection. All three services were stopped and all temporary database rules removed.
+- **Local fix** — [Employee sign-in](packages/teams-host/README.md#employee-sign-in) uses a named Microsoft connection, silent sign-in first and an interactive button when required. [Tests](packages/teams-host/test/signin.test.ts) cover the first question, a failed exchange followed by a button and restart, a duplicate callback, an incorrect identity and a lost delivery receipt. A greeting gets help without starting a search.
+- **Offline checks** — 396 Company Brain and 124 Teams tests passed. The [Teams schema](packages/teams-host/schema.sql) passed fresh setup and a repeated upgrade after fixing the order of the group column and index. The template compiled. All four [startup and Teams browser checks](packages/web/startup.spec.ts) passed. The wider browser suite passed 37 of 38 together. Chromium crashed in an unrelated animation check, which passed separately.
+- [x] **Both** — Both employees manually installed Diraya. The [private retest](#live-teams-pilot) verified automatic bot sign-in and exactly one cited reply to each English and Arabic question.
+- [ ] **Both** — Verify an interaction-required sign-in in live Teams. Check each reader’s access before sharing a result. Group work and multi-step orchestration remain open.
 
 ## Checkpoints
 

@@ -29,6 +29,7 @@ export interface Library extends Scope {
 export type Evidence = { id: number; text: string };
 export type Claim = { statement: string; evidence: number; quote: string };
 export interface Models {
+  baseline?(question: string): Promise<string>;
   interpret?: import("./intake.ts").Interpreter;
   planDraft?: import("./draft-planning.ts").DraftPlanner;
   plan?: import("./planning.ts").Planner;

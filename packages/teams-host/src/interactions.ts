@@ -92,6 +92,26 @@ export function interactions<Admin>(
       return row;
     }
     try {
+      const consent = settings.watches?.role === "application" ? settings.watches : undefined;
+      if (!to.group && cmd === "/disconnect-watch") {
+        requireAccess(consent && await consent.disconnect(actor));
+        return note("Diraya removed your offline access. Use /connect-watch to authorise it again.",
+          "أزالت دراية إذن الوصول في غيابك. استخدم ‎/connect-watch لمنحه مجددًا.");
+      }
+      if ((!to.group && cmd === "/connect-watch") ||
+          (action === "watch" && consent && !await consent.connected(actor))) {
+        if (to.group) return note("Open your private chat with Diraya and send /connect-watch first.",
+          "افتح محادثتك الخاصة مع دراية وأرسل ‎/connect-watch أولًا.");
+        const url = await consent?.link(actor, locale);
+        requireAccess(url);
+        return card({ contentType: "application/vnd.microsoft.card.adaptive", content: {
+          type: "AdaptiveCard", version: "1.2",
+          body: [{ type: "TextBlock", wrap: true, text: local(
+            "Allow Diraya to recheck files for watched assignments while you’re away. Group work also requires checking chat membership. Return here and choose Watch changes after signing in. Use /disconnect-watch to withdraw access.",
+            "اسمح لدراية بمراجعة ملفات المهام التي تتابعها في غيابك. يتطلب العمل الجماعي التحقق من عضوية المحادثة أيضًا. بعد تسجيل الدخول، اختر متابعة التغييرات. استخدم ‎/disconnect-watch لإلغاء الإذن.") }],
+          actions: [{ type: "Action.OpenUrl", title: local("Review Microsoft permissions", "مراجعة أذونات Microsoft"), url }],
+        } });
+      }
       if (action === "watch") {
         const { id, revision, version, planRevision } = data;
         requireAccess(

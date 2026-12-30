@@ -27,6 +27,8 @@ param botAppId string
 @minLength(36)
 @maxLength(36)
 param botTenantId string
+@description('Limit setup to the bot home directory for single-tenant Microsoft trial registrations.')
+param singleTenantPilot bool = false
 @minLength(1)
 param defaultOpenAIModel string
 @minLength(1)
@@ -36,6 +38,10 @@ param defaultClaudeModel string = ''
 param defaultGrokModel string = ''
 @description('Published Teams package manifest ID. Leave empty to keep installation manual.')
 param teamsManifestId string = ''
+@description('Existing Azure Bot OAuth connection for Teams employee sign-in.')
+@minLength(1)
+@maxLength(64)
+param teamsOAuthConnection string = 'Diraya'
 @description('Enable only with a dedicated Cloudflare Workers Free account and no paid upgrade.')
 param workersFreeConfirmed bool = false
 @description('Initial retention choice shown to administrators. Use none or a positive day count.')
@@ -87,13 +93,16 @@ var provisionerSecrets = concat(sharedSecrets, [
   { name: 'DIRAYA_PROVISION_URL', secretRef: 'diraya-provision-url' }
 ])
 var roleSecrets = { application: runtimeSecrets, worker: runtimeSecrets, provisioner: provisionerSecrets }
-var sharedEnv = [
+var sharedEnv = concat([
   { name: 'DIRAYA_MAX_ORGANISATIONS', value: string(maxOrganisations) }
-]
+], singleTenantPilot ? [
+  { name: 'DIRAYA_SETUP_TENANT_ID', value: toLower(botTenantId) }
+] : [])
 var runtimeEnv = concat(sharedEnv, empty(teamsManifestId) ? [] : [
   { name: 'DIRAYA_TEAMS_MANIFEST_ID', value: toLower(teamsManifestId) }
 ], [
-  { name: 'DIRAYA_WORKERS_FREE_CONFIRMED', value: string(workersFreeConfirmed) }
+  // ARM string(bool) emits True or False. The runtime requires a lowercase literal.
+  { name: 'DIRAYA_WORKERS_FREE_CONFIRMED', value: workersFreeConfirmed ? 'true' : 'false' }
   { name: 'DIRAYA_ADMIN_ORIGIN', value: origin }
   { name: 'DIRAYA_APP_ID', value: toLower(botAppId) }
   { name: 'DIRAYA_BOT_TENANT_ID', value: toLower(botTenantId) }
@@ -108,6 +117,7 @@ var appEnv = concat(runtimeEnv, empty(defaultClaudeModel) ? [] : [
   { name: 'DIRAYA_DEFAULT_GROK_MODEL', value: defaultGrokModel }
 ], [
   { name: 'PORT', value: '3000' }
+  { name: 'DIRAYA_TEAMS_OAUTH_CONNECTION', value: teamsOAuthConnection }
   { name: 'DIRAYA_DEFAULT_OPENAI_MODEL', value: defaultOpenAIModel }
   { name: 'DIRAYA_DEFAULT_GEMINI_MODEL', value: defaultGeminiModel }
   { name: 'DIRAYA_DEFAULT_RETENTION_DAYS', value: defaultRetentionDays }
@@ -188,4 +198,5 @@ output adminRedirect string = '${origin}/admin/sign-in'
 output setup string = '${origin}/setup'
 output setupRedirect string = '${origin}/setup/microsoft'
 output consentRedirect string = '${origin}/setup/consent'
+output watchRedirect string = '${origin}/setup/watch'
 output readiness string = '${origin}/api/ready'

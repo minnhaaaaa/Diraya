@@ -121,3 +121,106 @@ test("daily quota stops all clients on that account until UTC reset, with no pai
   await assert.rejects(malformed.embed(["x"],"passage"),/Invalid embeddings/);
   assert.throws(() => workersAI("../",async () => "bad"),/Invalid Workers/);
 });
+
+test("Workers AI preserves question wording and cannot invent planner steps or operations", async () => {
+  const first = "Which clauses apply? Answer in one sentence.";
+  const second = "من يملك الصلاحية؟";
+  const message = first + " " + second;
+  let response: unknown = { intent: "question" };
+  let input: Record<string, unknown> = {};
+  const model = workersAI(
+    "d".repeat(32),
+    async () => "test-only",
+    async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.temperature, 0);
+      input = JSON.parse(body.messages[1].content);
+      return Response.json({ success: true, result: { response } });
+    },
+  );
+  const question = first.split("? ")[0]! + "?";
+  assert.deepEqual(await model.interpret!(question), {
+    intent: "question",
+    parts: [{ role: "objective", text: question }],
+  });
+  assert.equal(input.message, question);
+  response = { intent: "question", parts: [] };
+  assert.equal(await model.interpret!(question), null);
+  const brief = {
+    objective: message,
+    constraints: [],
+    interpretation: { intent: "question" as const, constraintRoles: [], explicitCompletion: false },
+  };
+  const plan = () => model.plan!(brief, ["search"], 2);
+  for (response of [
+    { steps: [] },
+    { steps: ["search"] },
+    { steps: ["outlook", "search"] },
+    { steps: ["search", "search", "search"] },
+    { steps: ["search", "search"], tool: "other" },
+  ])
+    assert.equal(await plan(), null);
+  response = { steps: ["search", "unavailable"] };
+  assert.deepEqual(await plan(), [
+    { tool: "search", question: first, dependencies: [] },
+    { tool: "unavailable", question: second, dependencies: [] },
+  ]);
+  assert.deepEqual(input.questions, [first, second]);
+  // A different capability set requires the full planner, including the message search query.
+  const steps = [{ tool: "outlook", question: first, query: "clauses", dependencies: [] }];
+  response = { steps };
+  assert.deepEqual(await model.plan!(brief, ["search", "outlook"], 2), steps);
+  assert.equal(input.objective, message);
+});
+
+test("Workers AI only binds complete objective results to exact numbered sources", async () => {
+  let response: unknown;
+  const model = workersAI(
+    "e".repeat(32),
+    async () => "test-only",
+    async () => Response.json({ success: true, result: { response } }),
+  );
+  const requirements = [{ kind: "objective" as const, text: "Find the evidence" }];
+  const first = { text: "Original source text", partial: false };
+  const second = { text: "مصدر ثانٍ", partial: false };
+  const verify = () => model.verifyObjective!(requirements, [first, second]);
+  for (response of [
+    { checks: [] },
+    { checks: [1] },
+    { checks: ["0"] },
+    { checks: ["3"] },
+    { checks: ["1", "1"] },
+    { checks: ["1"], quote: "invented" },
+    { checks: [",1"] },
+    { checks: ["1,2"] },
+  ])
+    assert.equal(await verify(), null);
+  response = { checks: ["all"] };
+  assert.equal(await model.verifyObjective!(requirements, [first]), null);
+  assert.deepEqual(await verify(), {
+    checks: [
+      {
+        requirement: 1,
+        verdict: "supported",
+        gap: "",
+        evidence: [
+          { source: 1, quote: first.text },
+          { source: 2, quote: second.text },
+        ],
+      },
+    ],
+  });
+  for (const verdict of ["destination_required", "missing"]) {
+    response = { checks: [verdict] };
+    assert.deepEqual(await verify(), {
+      checks: [
+        {
+          requirement: 1,
+          verdict,
+          gap: requirements[0]!.text,
+          evidence: [],
+        },
+      ],
+    });
+  }
+});

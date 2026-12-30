@@ -2,14 +2,13 @@ import { decodeProtectedHeader } from "jose";
 import * as oidc from "openid-client";
 import { cookie, sessionCookie } from "./admin.ts";
 
-type Settings = { origin: string; appId: string; secret: string };
+type Settings = { origin: string; appId: string; secret: string; setupTenant?: string };
 export type EnrolSession = { tenant: string; actor: string; access: string; csrf: string };
 type Attempt = {
   expectedState: string; expectedNonce: string; pkceCodeVerifier: string;
   previous: string | undefined; until: number; language: string;
 };
 
-const login = "https://login.microsoftonline.com/organizations";
 const issuer = "https://login.microsoftonline.com/{tenantid}/v2.0";
 const graph = "https://graph.microsoft.com";
 const permissions = ["User.Read", "Sites.Read.All", "Files.Read.All"];
@@ -35,13 +34,17 @@ function language(req: Request) {
 }
 
 export function enrolAuth(
-  { origin, appId, secret }: Settings,
+  { origin, appId, secret, setupTenant }: Settings,
   request: typeof fetch = fetch,
   firstRun?: (session: EnrolSession, lang: string) => Promise<string | undefined>,
 ) {
   if (!origin.startsWith("https://") || new URL(origin).origin !== origin || !guid.test(appId) || !secret.trim())
     throw new Error("Invalid Microsoft setup configuration");
   const redirect = origin + "/setup/microsoft";
+  if (setupTenant !== undefined && (!guid.test(setupTenant) || setupTenant === personalAccounts))
+    throw new Error("Invalid setup directory");
+  const login = "https://login.microsoftonline.com/" + (setupTenant ?? "organizations");
+  const expectedIssuer = setupTenant ? issuer.replace("{tenantid}", setupTenant) : issuer;
   const attempts = new Map<string, Attempt>();
   const sessions = new Map<string, EnrolSession & { until: number; subject: string }>();
   let discovery: Promise<oidc.Configuration> | undefined;
@@ -56,7 +59,7 @@ export function enrolAuth(
         }),
       }).then((client) => {
         const metadata = client.serverMetadata();
-        if (metadata.issuer !== issuer || metadata.authorization_endpoint !== login + "/oauth2/v2.0/authorize"
+        if (metadata.issuer !== expectedIssuer || metadata.authorization_endpoint !== login + "/oauth2/v2.0/authorize"
           || metadata.token_endpoint !== login + "/oauth2/v2.0/token" || metadata.jwks_uri !== login + "/discovery/v2.0/keys")
           throw new Error("Unexpected Microsoft identity endpoints");
         return client;
@@ -125,6 +128,7 @@ export function enrolAuth(
       const tenant = claims?.tid;
       const actor = claims?.oid;
       if (!claims || !tokens.id_token || typeof tenant !== "string" || !guid.test(tenant) || tenant === personalAccounts
+        || (setupTenant !== undefined && tenant !== setupTenant)
         || typeof actor !== "string" || !guid.test(actor) || claims.ver !== "2.0" || claims.aud !== appId
         || (claims.azp !== undefined && claims.azp !== appId) || claims.iss !== issuer.replace("{tenantid}", tenant)
         || !acceptsIssuer(client, tokens.id_token, claims.iss)

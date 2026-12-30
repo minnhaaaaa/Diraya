@@ -38,6 +38,10 @@ const notices = {
     "I couldn’t finish checking that. Please ask me again later.",
     "تعذّر إكمال التحقق. يرجى إعادة السؤال لاحقًا.",
   ],
+  sign_in_pending: [
+    "Please finish the Microsoft sign-in above for your first question, then send this new message again.",
+    "يرجى إكمال تسجيل الدخول إلى Microsoft للسؤال الأول، ثم إرسال الرسالة الجديدة مرة أخرى.",
+  ],
   sign_in_failed: [
     "I couldn’t confirm your Microsoft account, so I haven’t searched anything. Please ask again. If this keeps happening, contact your IT administrator.",
     "تعذّر التحقق من حسابك في Microsoft، لذلك لم أبحث في أي مصدر. يرجى إعادة السؤال. إذا تكرر ذلك، تواصل مع مسؤول تقنية المعلومات.",
@@ -55,7 +59,9 @@ export function notice(kind: Notice, locale: Locale): Reply {
 
 // Teams answers this card by itself with a token for `resource`. The employee
 // sees the button only if that silent sign-in fails.
-export function signInCard(id: string, resource: string, link: string, locale: Locale): Reply {
+export function signInCard(connectionName: string,
+  resource: import("./bot-oauth.ts").SignInResource,
+  locale: Locale): Reply {
   const ar = locale === "ar";
   return {
     attachments: [
@@ -63,10 +69,10 @@ export function signInCard(id: string, resource: string, link: string, locale: L
         contentType: "application/vnd.microsoft.card.oauth",
         content: {
           text: ar ? "سجّل الدخول لأبحث في المستندات المتاحة لك." : "Sign in so I can search the documents you can open.",
-          // Diraya exchanges the token itself, so no Azure Bot OAuth connection is named.
-          connectionName: "",
-          tokenExchangeResource: { id, uri: resource },
-          buttons: [{ type: "signin", title: ar ? "تسجيل الدخول" : "Sign in", value: link }],
+          connectionName,
+          tokenExchangeResource: resource.tokenExchangeResource,
+          tokenPostResource: resource.tokenPostResource,
+          buttons: [{ type: "signin", title: ar ? "تسجيل الدخول باستخدام Microsoft" : "Sign in with Microsoft", value: resource.signInLink }],
         },
       },
     ],

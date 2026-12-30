@@ -13,6 +13,7 @@ export function entraKeys(tenant: string): EntraKeys {
 // Entra refused this employee, for example because consent is missing. Carries
 // only Microsoft's numeric error code, never its description.
 export class SignInRefused extends Error {}
+export class VerificationUnavailable extends Error {}
 
 type App = Readonly<{
   appId: string;
@@ -68,8 +69,33 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
       if (!got.has(name.toLowerCase())) throw new SignInRefused("Microsoft sign-in refused: missing " + name);
     }
   }
+  type Grant = { token: string; until: number };
+  function remember(actor: string, grant: Grant) {
+    const now = Date.now();
+    for (const [id, saved] of employees) if (saved.until <= now) employees.delete(id);
+    employees.set(actor, { token: grant.token, until: grant.until });
+  }
+
+  // Microsoft Graph tokens are opaque. Only Graph can confirm their subject.
+  async function fromBot(actor: string, grant: Grant) {
+    const response = await request(graph + "v1.0/me?$select=id,userType", {
+      headers: { Authorization: "Bearer " + grant.token },
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(5_000),
+    }).catch(() => { throw new VerificationUnavailable(); });
+    if (response.status === 429 || response.status >= 500) throw new VerificationUnavailable();
+    const me = response.ok ? await response.json().catch(() => { throw new VerificationUnavailable(); }) : undefined;
+    if (me?.id !== actor || me.userType !== "Member" || !(grant.until > Date.now()))
+      throw new Forbidden("Microsoft account does not match the Teams employee");
+    remember(actor, grant);
+  }
+  const usesBotGrant = (actor: string) => scopes(policy, actor).every(
+    scope => scope === "Files.Read.All" || scope === "Chat.ReadBasic",
+  );
   return {
-    async signIn(actor: string, assertion: string) {
+    fromBot, usesBotGrant,
+    async signIn(actor: string, assertion: string, exchange: () => Promise<Grant | null>) {
       const { payload } = await jwtVerify(assertion, keys, {
         issuer: `${login}${tenant}/v2.0`,
         audience: appId,
@@ -92,6 +118,13 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
       )
         throw new Forbidden("Employee token does not match the message");
       const needed = scopes(policy, actor);
+      // The shared Bot connection is read-only. Keep privileged scopes on
+      // the per-employee on-behalf-of flow, never on every employee's connection.
+      if (usesBotGrant(actor)) {
+        const grant = await exchange();
+        if (!grant) throw new SignInRefused("Microsoft requires interactive sign-in");
+        return fromBot(actor, grant);
+      }
       const granted = await acquire({
         grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
         requested_token_use: "on_behalf_of",
@@ -99,21 +132,19 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
         scope: needed.map((name) => graph + name).join(" "),
       });
       checked(granted, needed);
-      const now = Date.now();
-      for (const [id, saved] of employees) if (saved.until <= now) employees.delete(id);
-      employees.set(actor, { token: granted.token, until: granted.until });
+      remember(actor, granted);
     },
     employee(actor: string, remainingMs = 0) {
       const saved = employees.get(actor);
       return saved && saved.until - remainingMs > Date.now() ? saved.token : null;
     },
-    // Separate, operator-provisioned offline consent for worker processes.
+    // Separate offline consent for worker processes.
     // No chat assertion, service credential or message access may replace it.
-    async background(actor: string, refresh: string, roster: boolean) {
+    async background(actor: string, refresh: string, roster: boolean, rotate?: (token: string) => Promise<boolean>) {
       const needed = ["User.Read", "Files.Read.All", ...(roster ? ["Chat.ReadBasic"] : [])];
       const grant = await acquire({
         grant_type: "refresh_token",
-        refresh_token: refreshed.get(actor) ?? refresh,
+        refresh_token: rotate ? refresh : refreshed.get(actor) ?? refresh,
         scope: needed.map((name) => graph + name).join(" "),
       });
       checked(grant, needed);
@@ -125,7 +156,10 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
       });
       if (!response.ok || (await response.json()).id !== actor)
         throw new SignInRefused("Worker identity mismatch");
-      if (grant.next) refreshed.set(actor, grant.next);
+      if (grant.next) {
+        if (!rotate) refreshed.set(actor, grant.next);
+        else if (!await rotate(grant.next)) throw new SignInRefused("Worker approval changed");
+      }
       return { token: grant.token, until: grant.until };
     },
     forget: (actor: string) => void employees.delete(actor),
