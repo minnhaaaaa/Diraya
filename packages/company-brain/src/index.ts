@@ -514,12 +514,26 @@ export function companyBrain({
       // A discarded page can no longer be used as a bridge to another record.
       for (const [id, origin] of origins) if (!passages.includes(origin)) origins.delete(id);
     }
+    async function modelReady() {
+      if (!(await stillConnected("generate"))) return false;
+      // For one direct source without question-dependent authority, a fresh
+      // PDF check after the roster lookup can cover both questions.
+      const page = evidence[0];
+      const direct = !compare && evidence.length === 1 && saved?.directPage;
+      if (direct) await direct.checkAudience();
+      const links = await currentLinks();
+      if (!links) return false;
+      if (direct) {
+        if (!page || !(await permittedText(direct.objective, "question"))) return false;
+        await direct.confirm(key(page), { ...citation(page, links), quote: page.passage });
+      } else await saved?.checkAudience?.();
+      return true;
+    }
+
     // Repeat only the interrupted stage. A delay can invalidate both the evidence
     // and the authority to send it, even if the first call was authorised.
     async function runModel<T>(operation: () => Promise<T>, retryOn: (new () => Error) | undefined) {
-      if (!(await stillConnected("generate")) || !(await currentLinks()))
-        return { blocked: "evidence_changed" } as const;
-      await saved?.checkAudience?.();
+      if (!(await modelReady())) return { blocked: "evidence_changed" } as const;
       try {
         return { value: await operation() };
       } catch (error) {
@@ -527,9 +541,7 @@ export function companyBrain({
       }
       await delay(1000);
       if (!(await permittedText(originalQuestion, "question"))) return { blocked: "unavailable" } as const;
-      if (!(await stillConnected("generate")) || !(await currentLinks()))
-        return { blocked: "evidence_changed" } as const;
-      await saved?.checkAudience?.();
+      if (!(await modelReady())) return { blocked: "evidence_changed" } as const;
       return { value: await operation() };
     }
 

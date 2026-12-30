@@ -474,9 +474,9 @@ export function microsoft365<Session, AdminSession = Session>(
     return {
       ...options,
       chat: { tenant, actor, conversation, kind },
-      authorize: async (access) => {
+      authorize: async (access, phase) => {
         await check();
-        return options.authorize(access);
+        return options.authorize(access, phase);
       },
       members: teamsRoster(async (org, reader) => {
         await check();

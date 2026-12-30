@@ -121,6 +121,7 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
   let roster = [...people],
     forbid = "",
     role = "",
+    denyLiveRead = false,
     rejectText = "",
     label = "guide",
     etag = "1";
@@ -209,7 +210,9 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
         assert.equal(where.destination, destination);
         return roster;
       },
-      authorize: async (access) => role !== access.chat.actor + "/" + access.action,
+      authorize: async (access, phase) =>
+        !(denyLiveRead && phase === "live" && access.action === "read") &&
+        role !== access.chat.actor + "/" + access.action,
       allowText: async (_, text) => text !== rejectText,
     });
   }
@@ -404,6 +407,12 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
             (await client(owner).ask(shared, privateQuestion, proposed.id)).status,
             "insufficient_evidence",
           );
+          const calls = inputs.length;
+          denyLiveRead = true;
+          await assert.rejects(client(owner).ask(shared, followUp, { index: 0 }), denied);
+          await assert.rejects(client(owner).ask(shared, followUp), denied);
+          assert.equal(inputs.length, calls);
+          denyLiveRead = false;
           role = "owner/read";
           await assert.rejects(client(owner).ask(shared, followUp, proposed.id), denied);
           role = "";

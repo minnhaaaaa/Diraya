@@ -127,19 +127,29 @@ export function sourceReader(
       return standing.get(id) !== "withdrawn";
     }
     const governs = (hit: Hit) => standing.get(key(hit)) === "authoritative";
-    async function visible(files: Candidate[]) {
+    async function visible(files: Candidate[], alreadyVisible = false) {
       const permitted = new Map<string, Link>();
       const unique = [...new Map(files.map((file) => [file.revision, file])).values()];
-      for (let start = 0; start < unique.length; start += 5) {
+      // Share the existing five-request limit across files and readers. No
+      // permission or metadata result survives this visibility check.
+      const readers = [...context.readers];
+      // For new candidates check the requester first, before involving peers.
+      const perFile = alreadyVisible ? Math.min(5, readers.length) : 1;
+      const batch = Math.floor(5 / perFile);
+      for (let start = 0; start < unique.length; start += batch) {
         await check("read");
         await Promise.all(
-          unique.slice(start, start + 5).map(async (file) => {
+          unique.slice(start, start + batch).map(async (file) => {
             const { library } = get(file);
             let link: Link | null = null;
-            for (const reader of context.readers) {
-              const current = await library.inspect({ item: file.item, etag: file.etag }, reader);
-              if (!current || (link && (link.title !== current.title || link.url !== current.url))) return;
-              link = { title: current.title, url: current.url };
+            for (let at = 0; at < readers.length; at += perFile) {
+              const results = await Promise.all(readers.slice(at, at + perFile).map(reader =>
+                library.inspect({ item: file.item, etag: file.etag }, reader),
+              ));
+              for (const current of results) {
+                if (!current || (link && (link.title !== current.title || link.url !== current.url))) return;
+                link = { title: current.title, url: current.url };
+              }
             }
             if (link) permitted.set(file.revision, link);
           }),
@@ -149,7 +159,7 @@ export function sourceReader(
     }
 
     async function recheck(passages: Hit[]) {
-      const links = await visible(passages);
+      const links = await visible(passages, true);
       if (passages.some((p) => !links.has(p.revision))) return null;
       for (const p of passages) {
         if (!(await permitted(p))) return null;

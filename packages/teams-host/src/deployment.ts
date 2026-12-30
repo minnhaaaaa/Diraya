@@ -64,7 +64,7 @@ export type Settings = {
   limits: ProductionProfile["limits"];
   // A live check that this employee may use Diraya.
   eligible: Eligible;
-  // Internal checks during a personal read-only turn still verify the tenant
+  // Internal checks during a read-only turn still verify the tenant
   // revision, employee selection and session. External boundaries use eligible.
   enrolled?: Eligible;
   allowText: (text: string) => Promise<boolean>;
@@ -103,7 +103,7 @@ export function teamsDeployment<Admin = Session>(
   const internal = enrolled
     ? async (actor: string) => !!accounts.employee(actor) && await enrolled(tenant, actor) === true
     : enabled;
-  const permissions = access(role, settings, internal);
+  const permissions = access(role, settings, internal, enrolled);
 
   // Only a verified employee turn can establish this tenant-local Bot Service
   // identity. A chat roster or assignment alone must never supply a sender ID.
@@ -435,7 +435,7 @@ export function teamsDeployment<Admin = Session>(
           return {
             ...identity,
             current: async () => !!accounts.employee(to.actor) &&
-              (await (session.privateQuestion ? internal : enabled)(to.actor)),
+              (await (to.group || session.privateQuestion ? internal : enabled)(to.actor)),
           };
         },
         opening: async (_, session) => ({

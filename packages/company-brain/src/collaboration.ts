@@ -63,7 +63,9 @@ export type CollaborationOptions = {
   ) => Promise<boolean>;
   chat: Chat;
   // Host resolves current eligibility, assignment and source disclosure policy.
-  authorize: (access: Access) => Promise<boolean>;
+  // Only an explicit internal check may use a cheaper enrolment lookup.
+  // The default, including callers outside this module, is a live decision.
+  authorize: (access: Access, phase?: "internal" | "live") => Promise<boolean>;
   allowText: (access: Access, text: string) => Promise<boolean>;
   members: Roster;
 };
@@ -76,6 +78,11 @@ export type EvidenceKeys = {
 export type AnswerReceipt = EvidenceKeys & {
   check: () => Promise<void>;
   checkAudience?: () => Promise<void>;
+  directPage?: {
+    objective: string;
+    checkAudience: () => Promise<void>;
+    confirm: (id: string, page: Passage) => Promise<void>;
+  };
   focus?: Map<string, Passage>;
   evidenceChanged?: boolean;
   needsEvidence?: boolean;
@@ -162,10 +169,10 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     return Object.freeze({ ...a, action: "read", target: undefined, report: undefined });
   }
 
-  async function guard(a: Access) {
+  async function guard(a: Access, phase: "internal" | "live" = "live") {
     if (a.action !== "invite" && a.action !== "read")
-      requireAccess((await authorize(readAccess(a))) === true);
-    requireAccess((await authorize(a)) === true);
+      requireAccess((await authorize(readAccess(a), phase)) === true);
+    requireAccess((await authorize(a, phase)) === true);
   }
 
   async function screened(a: Access, value: string) {
@@ -179,7 +186,9 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
   }
 
   async function verify(group: Proposal, a: Access) {
-    await guard(a);
+    // The roster grant independently checks the sender. Revalidate all
+    // readers live after matching the exact roster, before releasing anything.
+    await guard(a, "internal");
     const roster = sorted(await members({ tenant, actor, destination: a.destination }));
     requireAccess(same(roster, a.audience));
     requireAccess(await screened(a, group.objective));
@@ -332,7 +341,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     Object.freeze(group.audience);
     const a = access(group, action, target, report);
     const check = async () => {
-      await guard(a);
+      await guard(a, "internal");
       if (action === "propose" || action === "orchestrate") await guard(access(group, "ask"));
       const current = await db.query(
         `SELECT 1 FROM ${currentGroup} WHERE a.tenant=$1 AND a.id=$2
@@ -414,28 +423,34 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       preferred: proof.preferred,
     };
     const [page] = await reader.reopen(s.request(true), s.group.objective, keys, s.check);
-    if (!page) return;
+    return page && screenPage(s, page);
+  }
+
+  async function screenPage(s: Session, page: Passage) {
     const fields = [page.quote, page.title, page.url];
     if (page.via) fields.push(page.via.source.title, page.via.source.url, page.via.recordId);
     for (const field of fields) if (!(await screened(s.a, field))) return;
     return page;
   }
 
+  async function* visibleFindings(s: Session) {
+    if (s.group.status === "cancelled") return;
+    const { rows } = await db.query<Finding>(
+      `SELECT id,actor,passage,origin,preferred,mail_excerpt,fingerprint,shared_at AS "sharedAt" FROM assignment_findings
+       WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL ORDER BY shared_at,id`,
+      [tenant, s.group.id],
+    );
+    for (const finding of rows) {
+      const citation = await disclose(s, finding);
+      if (citation && fingerprint(citation) === finding.fingerprint) yield { finding, citation };
+    }
+  }
+
   async function sharedWork(s: Session) {
     const { group } = s;
     const findings: SharedFinding[] = [];
-    if (group.status !== "cancelled") {
-      const { rows } = await db.query<Finding>(
-        `SELECT id,actor,passage,origin,preferred,mail_excerpt,fingerprint,shared_at AS "sharedAt" FROM assignment_findings
-         WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL ORDER BY shared_at,id`,
-        [tenant, group.id],
-      );
-      for (const finding of rows) {
-        const citation = await disclose(s, finding);
-        if (citation && fingerprint(citation) === finding.fingerprint)
-          findings.push({ id: finding.id, actor: finding.actor, sharedAt: finding.sharedAt, citation });
-      }
-    }
+    for await (const { finding, citation } of visibleFindings(s))
+      findings.push({ id: finding.id, actor: finding.actor, sharedAt: finding.sharedAt, citation });
     const available = new Set(findings.map((f) => f.id));
     const items = await visibleWork(db, tenant, group.id, available, (text) => screened(s.a, text));
     return { findings, available, items };
@@ -450,36 +465,60 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     return { ...shared, findings, ...changes };
   }
 
-  async function run(s: Session, question: string, finding?: Finding) {
+  async function run(s: Session, question: string, finding?: Finding, selected?: Passage) {
     requireAccess(s.group.status === "active");
-    async function approved() {
+    // A single direct PDF can use the exact full page already revalidated
+    // for this step. Linked sources, authority decisions and mail require
+    // separate proof under the original sharing context.
+    const direct = finding && !finding.mail_excerpt && !isMessageKey(finding.passage) &&
+      !finding.origin && !finding.preferred.length;
+    async function approved(page?: Passage) {
       if (!finding) return;
-      const citation = await disclose(s, finding);
+      const citation = direct && page ? await screenPage(s, page) : await disclose(s, finding);
       requireAccess(citation && fingerprint(citation) === finding.fingerprint);
       return new Map([[finding.passage, citation]]);
     }
+    const checkAudience = async () => {
+      await s.checkAudience();
+      if (finding) await approved();
+    };
     const receipt: AnswerReceipt = {
       evidence: [],
       origins: {},
       preferred: [],
       check: s.check,
-      focus: await approved(),
-      checkAudience: async () => {
-        await s.checkAudience();
-        if (finding) await approved();
-      },
+      focus: await approved(selected),
+      directPage: direct ? {
+        objective: s.group.objective,
+        checkAudience: s.checkAudience,
+        async confirm(id, page) {
+          requireAccess(id === finding.passage);
+          await approved(page);
+        },
+      } : undefined,
+      checkAudience,
     };
     const result = await reader.answer(s.request(kind === "group"), question, receipt);
-    if (finding) await approved();
     if (finding?.mail_excerpt && result.status === "answered")
       for (const claim of result.claims) requireAccess(await screened(s.a, claim.statement));
-    await s.checkAudience();
+    // A file can be withdrawn during the final roster lookup.
+    await checkAudience();
     return { result, receipt };
   }
 
-  async function ask(ref: SharedRef, question: string, findingId?: string) {
+  async function ask(ref: SharedRef, question: string, findingId?: string | { index: number }) {
     const s = await session(ref.id, "ask", refOf(ref));
     if (findingId === undefined) return (await run(s, question)).result;
+    if (typeof findingId === "object") {
+      // Count only visible findings, exactly as on the board. Stop at the selected
+      // one and re-authorize it for asking, which may be stricter than reading.
+      let { index } = findingId;
+      requireAccess(kind === "group" && Number.isSafeInteger(index) && index >= 0);
+      for await (const { finding, citation } of visibleFindings({ ...s, a: readAccess(s.a) })) {
+        if (index-- === 0) return (await run(s, question, finding, citation)).result;
+      }
+      throw new Error(unavailable);
+    }
     valid(findingId);
     // An explicit follow-up sees the one shared passage, never its author's question.
     const { rows } = await db.query<Finding>(

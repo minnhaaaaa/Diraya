@@ -4,9 +4,17 @@ import type { Session, Settings } from "./deployment.ts";
 import { destination, mailbox } from "./permissions.ts";
 
 type Host = ProductionHost<Session>;
-export function access(role: ProcessRole, settings: Settings, internal?: (actor: string) => Promise<boolean>) {
+export function access(
+  role: ProcessRole,
+  settings: Settings,
+  internal?: (actor: string) => Promise<boolean>,
+  enrolled?: Settings["enrolled"],
+) {
   const { db, tenant, drives, accounts, policy, limits, request } = settings;
   const enabled = (actor: string) => settings.eligible(tenant, actor);
+  // Readers can be idle. Their own delegated grants are refreshed by fileReader,
+  // which checks directory membership again before every SharePoint request.
+  const selected = enrolled ? (actor: string) => enrolled(tenant, actor) : enabled;
   const namedGroup = (id: string) => policy?.groups?.some((g) => g.id === id) === true;
   const group = (id: string) => namedGroup(id) || (policy?.autoGroups === true && isGroupChatId(id));
   const background = (actor: string) =>
@@ -60,7 +68,8 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
     // Private contribution previews also have an audience of one.
     const privateRead = action === "read" && q.audience.length === 1 &&
       assignment.owner_id === q.actor && !assignment.destination;
-    const check = privateRead && internal ? internal : enabled;
+    const sharedRead = action === "read" && q.audience.length > 1 && group(assignment.destination);
+    const check = privateRead && internal ? internal : sharedRead ? selected : enabled;
     if (!(await Promise.all(q.audience.map(check))).every((v) => v === true)) return false;
     if (q.audience.length === 1 && assignment.owner_id === q.actor) return true;
     if (!group(assignment.destination) || !assignment.audience.includes(q.actor)) return false;
@@ -150,7 +159,7 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
           const token = org === tenant ? await reader(actor) : null;
           return token ? { tenant, actor, token } : null;
         },
-        async authorize({ chat, destination, audience, action, lead }) {
+        async authorize({ chat, destination, audience, action, lead }, phase) {
           if (
             chat.tenant !== tenant ||
             !group(destination) ||
@@ -162,7 +171,8 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
           const backup = policy.groups?.find((g) => g.id === destination)?.backup;
           if (action === "redirect" && chat.actor !== lead && chat.actor !== backup) return false;
           if (action === "takeover" && backup !== chat.actor) return false;
-          return (await Promise.all(audience.map(enabled))).every((v) => v === true);
+          const check = phase === "internal" && (action === "read" || action === "ask") ? selected : enabled;
+          return (await Promise.all(audience.map(check))).every((v) => v === true);
         },
         allowText: (_, text) => settings.allowText(text),
         async authorizeMailbox({ chat, audience, destination }, { contributor, source, phase, excerpt }) {

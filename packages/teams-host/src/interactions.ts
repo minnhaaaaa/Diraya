@@ -186,6 +186,7 @@ export function interactions<Admin>(
       const group = connection.session;
       // Only a signed group activity can introduce an unnamed destination.
       // The employee still approves the precise goal and live roster privately.
+      const isQuestion = cmd === "/ask" || (!!text && !text.startsWith("/"));
       let labels = new Map<string, string>();
       let discoveredBoard: SharedRef | undefined;
       if (to.group && policy?.autoGroups && (cmd === "/work" || cmd === "/share")) {
@@ -200,7 +201,7 @@ export function interactions<Admin>(
               room.key + ". راجع الهدف والمشاركين قبل المشاركة.",
           );
         }
-      } else if (to.group) {
+      } else if (to.group && !isQuestion) {
         labels = (await discovery.inspect(actor, conversation)).labels;
       }
       function cards(ids: readonly string[]) {
@@ -333,17 +334,10 @@ export function interactions<Admin>(
             const finding = view.findings[boardIndex(key)];
             requireAccess(finding && finding.actor === actor);
             ref = await group.change(ref, to.id, { kind: "withdraw", finding: finding.id });
-          } else if (cmd === "/ask" || (text && !text.startsWith("/"))) {
-            const before = await group.summary(ref.id);
-            const finding = cmd === "/ask" ? before.findings[boardIndex(key)] : undefined;
-            requireAccess(cmd !== "/ask" || (finding && content));
-            const answer = await group.ask(ref, finding ? content : text, finding?.id);
-            const after = await group.summary(ref.id);
-            requireAccess(
-              after.version === ref.version &&
-                after.revision === ref.revision &&
-                (!finding || after.findings.some((f) => f.id === finding.id)),
-            );
+          } else if (isQuestion) {
+            const finding = cmd === "/ask" ? { index: boardIndex(key) } : undefined;
+            requireAccess(!finding || (finding.index >= 0 && content));
+            const answer = await group.ask(ref, finding ? content : text, finding);
             return send(answerReply(answer, locale));
           } else if (cmd !== "/work" && cmd !== "/run") {
             return note(

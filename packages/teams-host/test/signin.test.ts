@@ -76,6 +76,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     destination: undefined as undefined | ((path: string, init?: RequestInit) => Response | undefined),
     drafts: [] as object[],
     members: [sara,omar],
+    onRoster: undefined as undefined | (() => void),
     lastQuestion: "",
     statement: fact,
     workerId: sara,
@@ -155,10 +156,14 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     graphCalls.push({ bearer, path: pathname });
     const root = "/v1.0/chats/" + encodeURIComponent(room);
     if (pathname === root) return Response.json({id:room,chatType:"group",tenantId:tenant,topic:"Delivery planning"});
-    if (pathname === root + "/members") return Response.json({value:state.members.map(userId => ({
-      "@odata.type":"#microsoft.graph.aadUserConversationMember",userId,tenantId:tenant,
-      displayName: userId === sara ? "Sara" : userId === omar ? "Omar" : undefined,
-    }))});
+    if (pathname === root + "/members") {
+      const roster = Response.json({value:state.members.map(userId => ({
+        "@odata.type":"#microsoft.graph.aadUserConversationMember",userId,tenantId:tenant,
+        displayName: userId === sara ? "Sara" : userId === omar ? "Omar" : undefined,
+      }))});
+      state.onRoster?.();
+      return roster;
+    }
     const destination = state.destination?.(pathname, init);
     if (destination) return destination;
     const allowed = bearer === "service" || bearer === "delegated-worker" || [...state.readers].some((id) => bearer === "graph-" + id);
@@ -189,7 +194,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     if (pathname.endsWith("/content")) return new Response(new Uint8Array(pdf(fact)));
     return Response.json(file);
   };
-  const models: Models = {
+  const models = {
     space: "simulated",
     dimensions: 2,
     embed: async (texts) => texts.map(() => [1, 0]),
@@ -218,7 +223,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
         evidence: [{ source: 1, quote: fact }],
       })),
     }),
-  };
+  } satisfies Models;
   const replacements:string[] = [];
   const send: Send = async (to, reply, updateId) => {
     if (updateId) replacements.push(updateId);
@@ -351,7 +356,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
   }
   const text = (index = -1) => JSON.stringify(sent.at(index)?.reply);
   return {
-    start, file, replacements, db, state, exchanges, graphCalls, sent, events, modelInput, envelope, post, ask, answerCard, card, settle, text,
+    start, file, replacements, db, state, exchanges, graphCalls, sent, events, models, modelInput, envelope, post, ask, answerCard, card, settle, text,
     app: () => app, route: (api: typeof app.api) => { router = api; },
     restart: async () => void (app = await launch()),
     closed: () => closed,
@@ -754,6 +759,136 @@ test("autoGroups discovers a Teams chat from /work and shares an assignment and 
   assert.equal(w.modelInput.length, calls);
 });
 
+test("numbered group answers keep checks bounded and stop on lost access", async t => {
+  const w = await world({ revision: "pilot", autoGroups: true });
+  w.state.readers.add(omar);
+  w.state.cached = true;
+  const message = (actor: string, id: string, text: string) => w.post({
+    ...w.envelope(actor, id), type: "message",
+    conversation: { id: room, conversationType: "groupChat", tenantId: tenant },
+    text: "<at>Diraya</at> " + text,
+    entities: [{ type: "mention", text: "<at>Diraya</at>", mentioned: { id: "28:" + appId } }],
+  });
+  await w.ask(sara, "question");
+  await message(sara, "discover", "/work");
+  await w.ask(sara, "invite", "/share");
+  await w.post({ ...w.envelope(sara, "approve"), type: "message", value: button(w, "confirm") });
+  await message(omar, "join", "/work");
+  await w.ask(omar, "propose", "/contribute " + question);
+  await w.post({ ...w.envelope(omar, "publish"), type: "message", value: button(w, "publish") });
+  await message(sara, "read", "/work");
+  assert.match(w.text(), /14 March/);
+
+  const ask = (id: string) => message(sara, id, "/ask 1 " + question);
+  let start = w.state.liveChecks;
+  w.graphCalls.length = 0;
+  const steps: string[] = [];
+  let onModel = (step: string) => {
+    t.diagnostic(JSON.stringify({ step, directory: w.state.liveChecks - start, delegated: w.graphCalls.length }));
+  };
+  const { models } = w;
+  const modelMethods = ["embed", "interpret", "plan", "planDraft", "generate", "verify", "verifyObjective"] as const;
+  for (const method of modelMethods) {
+    const original = models[method];
+    t.mock.method(models, method, (...args: unknown[]) => {
+      steps.push(method);
+      onModel(method);
+      return Reflect.apply(original, models, args);
+    });
+  }
+  function checkReads(maxDirectory: number, maxDelegated: number, maxFiles: number, maxRosters: number) {
+    const directory = w.state.liveChecks - start;
+    const delegated = w.graphCalls.length;
+    const files = w.graphCalls.filter(c => c.path.startsWith("/v1.0/drives/"));
+    const rosters = w.graphCalls.filter(c => c.path.endsWith("/members"));
+    t.diagnostic(JSON.stringify({ directory, delegated, files: files.length, rosters: rosters.length, steps }));
+    assert.ok(directory > 0 && directory <= maxDirectory);
+    assert.ok(delegated <= maxDelegated);
+    assert.ok(files.length <= maxFiles);
+    // Both readers must check the file with their own grant. Only Sara asked to read the roster.
+    assert.deepEqual(new Set(files.map(c => c.bearer)), new Set(["graph-" + sara, "graph-" + omar]));
+    assert.ok(rosters.length > 0 && rosters.length <= maxRosters);
+    assert.ok(rosters.every(c => c.bearer === "graph-" + sara));
+  }
+  await ask("baseline");
+  assert.match(w.text(), /14 March/);
+  assert.ok(w.text().includes(w.file.webUrl + "#page=1"));
+  assert.deepEqual(steps, ["generate", "verify"]);
+  checkReads(43, 24, 16, 4);
+
+  // A plain question needs retrieval but no board summary or display-name lookup.
+  start = w.state.liveChecks;
+  w.graphCalls.length = 0;
+  steps.length = 0;
+  await message(sara, "plain", question);
+  assert.match(w.text(), /14 March/);
+  assert.deepEqual(steps, ["embed", "generate", "verify"]);
+  checkReads(42, 18, 8, 5);
+
+  for (const ordinal of [0, 2]) {
+    w.graphCalls.length = 0;
+    steps.length = 0;
+    await message(sara, "missing-" + ordinal, "/ask " + ordinal + " " + question);
+    assert.match(w.text(), /Unable to confirm/);
+    assert.deepEqual(steps, []);
+    if (ordinal === 0) assert.equal(w.graphCalls.length, 0);
+  }
+
+  async function withheld(id: string, expected: readonly string[]) {
+    steps.length = 0;
+    const before = w.sent.length;
+    await ask(id);
+    assert.deepEqual(steps, expected, id);
+    assert.equal(w.sent.length, before + 1, id);
+    assert.doesNotMatch(JSON.stringify(w.sent.slice(before)), /14 March|agreement\.pdf|unit\.sharepoint\.com/i, id);
+  }
+
+  // The initial roster is followed by checks before generation, verification and
+  // delivery. File access can be lost while any of those checks is in flight.
+  onModel = () => {};
+  for (const [target, expected] of [
+    [2, []],
+    [3, ["generate"]],
+    [4, ["generate", "verify"]],
+  ] as const) {
+    let reads = 0;
+    w.state.onRoster = () => {
+      if (++reads === target) w.state.readers.delete(omar);
+    };
+    await withheld("during-roster-" + target, expected);
+    assert.ok(reads >= target);
+    w.state.readers.add(omar);
+  }
+  w.state.onRoster = undefined;
+
+  // A move changes the approved citation even when both readers still have access.
+  // No later model or Teams reply may receive changed or revoked evidence.
+  const originalUrl = w.file.webUrl;
+  for (const loss of ["file", "roster", "employee", "moved"]) {
+    const revoke = () => {
+      if (loss === "file") w.state.readers.delete(omar);
+      else if (loss === "roster") w.state.members = [sara];
+      else if (loss === "moved") w.file.webUrl = `https://${host}/archive/agreement.pdf`;
+      else w.state.enabled.delete(omar);
+    };
+    for (const [at, expected] of [
+      ["start", []],
+      ["generate", ["generate"]],
+      ["verify", ["generate", "verify"]],
+    ] as const) {
+      if (at === "start") revoke();
+      onModel = step => {
+        if (at === step) revoke();
+      };
+      await withheld(loss + "-" + at, expected);
+      w.state.readers.add(omar);
+      w.state.members = [sara, omar];
+      w.state.enabled.add(omar);
+      w.file.webUrl = originalUrl;
+    }
+  }
+});
+
 test("a returning teammate can read a shared PDF after the other reader's 12-minute grant expires", async t => {
   const w = await world({ revision: "pilot", groups });
   w.state.readers.add(omar);
@@ -883,7 +1018,6 @@ test("integration with Teams group SSO, preview, second employee, updates, share
     type: "message",
   });
   await signed(w);
-  const privateChecks = w.state.internalChecks;
   await w.ask(sara, "share", "/share ops");
   assert.match(w.text(), /Review before sharing/);
   const confirm = button(w, "confirm");
@@ -926,9 +1060,14 @@ test("integration with Teams group SSO, preview, second employee, updates, share
   assert.match(w.text(), /14 March/);
   await w.post({ ...chat("forged"), value: { action: "approveSend", operation: "unknown" } });
   assert.doesNotMatch(w.text(), /14 March|Confirm dates/);
+  const before = w.modelInput.length;
+  w.state.enabled.delete(sara);
+  await w.ask(omar, "disabled-reader", "/contribute ops " + question);
+  assert.match(w.text(), /Unable to confirm/);
+  assert.equal(w.modelInput.length, before);
+  w.state.enabled.add(sara);
   await w.ask(omar, "propose", "/contribute ops " + question);
   const publish = button(w, "publish");
-  assert.equal(w.state.internalChecks, privateChecks);
   const count = w.modelInput.length;
   w.state.members.push("new-user");
   await w.post({ ...w.envelope(omar, "publish"), type: "message", value: publish });
