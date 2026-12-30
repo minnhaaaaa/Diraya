@@ -76,6 +76,8 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     destination: undefined as undefined | ((path: string, init?: RequestInit) => Response | undefined),
     drafts: [] as object[],
     members: [sara,omar],
+    lastQuestion: "",
+    statement: fact,
     workerId: sara,
     tool: "search" as "search" | "teams" | "outlook",
     lifetime: 3600,
@@ -93,6 +95,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     brokerDown: false,
     brokerExchanges: 0,
     lookups: 0,
+    lookupSenders: [] as string[],
     codes: [] as string[],
     receipts: [] as object[],
     scope: policy ? "Files.Read.All Mail.Read Mail.ReadWrite Mail.Send Chat.Read Chat.ReadBasic User.Read Files.ReadWrite.All" :
@@ -151,9 +154,10 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     const bearer = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
     graphCalls.push({ bearer, path: pathname });
     const root = "/v1.0/chats/" + encodeURIComponent(room);
-    if (pathname === root) return Response.json({id:room,chatType:"group",tenantId:tenant});
+    if (pathname === root) return Response.json({id:room,chatType:"group",tenantId:tenant,topic:"Delivery planning"});
     if (pathname === root + "/members") return Response.json({value:state.members.map(userId => ({
       "@odata.type":"#microsoft.graph.aadUserConversationMember",userId,tenantId:tenant,
+      displayName: userId === sara ? "Sara" : userId === omar ? "Omar" : undefined,
     }))});
     const destination = state.destination?.(pathname, init);
     if (destination) return destination;
@@ -197,11 +201,12 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     planDraft: async (_,__,operation) => ({operation,subject:"Review",body:fact,citations:[{source:1,quote:fact}]}),
     plan: async (brief) => [{ tool: state.tool, question: brief.objective, dependencies: [],
       ...(state.tool !== "search" ? {query:"Delivery"} : {}) }],
-    async generate(_, evidence) {
+    async generate(prompt, evidence) {
+      state.lastQuestion = prompt;
       modelInput.push(...evidence.map((e) => e.text));
       await state.hold;
       const match = evidence.find((e) => e.text.includes(fact));
-      return match ? [{ statement: fact, quote: fact, evidence: match.id }] : [];
+      return match ? [{ statement: state.statement, quote: fact, evidence: match.id }] : [];
     },
     verify: async (_, claims) => claims.map(() => true),
     verifyObjective: async (requirements) => ({
@@ -239,6 +244,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
         },
         async get(to, code) {
           state.lookups++;
+          state.lookupSenders.push(to.from.id);
           if (state.lookupDown) throw new Error("PRIVATE");
           if (code) state.codes.push(code);
           if (!state.cached && code !== "verified") return null;
@@ -683,6 +689,184 @@ async function select(w: World, source: string, resources: string[]) {
   ]);
 }
 const groups = [{ id: room, key: "ops", label: "Operations" }];
+test("autoGroups discovers a Teams chat from /work and shares an assignment and passage without aliases", async () => {
+  const w = await world({ revision: "pilot", autoGroups: true });
+  w.state.readers.add(omar);
+  const chat = (actor: string, id: string) => ({
+    ...w.envelope(actor, id),
+    conversation: { id: room, conversationType: "groupChat", tenantId: tenant },
+  });
+  const mention = "<at>Diraya</at>";
+  const board = (actor: string, id: string) => w.post({
+    ...chat(actor, id), type: "message", text: mention + " /work",
+    entities: [{ type: "mention", text: mention, mentioned: { id: "28:" + appId } }],
+  });
+  await signed(w);
+  assert.match(w.text(), /14 March/);
+  assert.ok(w.text().includes(w.file.webUrl + "#page=1"));
+  await w.ask(sara, "unknown", "/share");
+  assert.match(w.text(), /\/work/);
+  assert.ok(!w.graphCalls.some(c => c.path.startsWith("/v1.0/chats/")));
+  await board(sara, "discover");
+  assert.match(w.text(), /\/share/);
+  assert.doesNotMatch(w.text(), /supplier agreement|14 March/i);
+  await w.ask(sara, "preview", "/share");
+  for (const label of ["Delivery planning", "Sara", "Omar", "Share assignment"])
+    assert.ok(w.text().includes(label), w.text());
+  assert.doesNotMatch(w.text(), /14 March/);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_groups")).rows.length, 0);
+  await w.post({ ...w.envelope(sara, "approve"), type: "message", value: button(w, "confirm") });
+  assert.match(w.text(), /Shared/);
+
+  const before = w.sent.length;
+  await board(omar, "join");
+  const token = w.card().id;
+  assert.equal(await w.post({
+    ...chat(omar, "exchange"), type: "invoke", name: "signin/tokenExchange",
+    value: { id: token, connectionName: "Diraya", token: await sign(employeeClaims(omar)) },
+  }), 200);
+  await w.settle(before + 2);
+  assert.match(w.text(), /In progress/);
+  assert.doesNotMatch(w.text(), /14 March/);
+  const shared = button(w, "refresh");
+  assert.equal(w.state.brokerExchanges, 2);
+  const prompt = "Which delivery date appears in the supplier agreement?";
+  await w.ask(omar, "propose", "/contribute " + prompt);
+  assert.match(w.text(), /Share passage/);
+  assert.ok(w.text().includes(w.file.webUrl + "#page=1"));
+  assert.equal(w.state.lastQuestion, prompt);
+  await w.post({ ...w.envelope(omar, "publish"), type: "message", value: button(w, "publish") });
+  assert.match(w.text(), /Shared/);
+  await board(sara, "read");
+  assert.deepEqual(button(w, "refresh"), shared);
+  assert.match(w.text(), /14 March/);
+  assert.ok(w.text().includes(w.file.webUrl + "#page=1"));
+  assert.ok(!w.text().includes(prompt));
+  const roster = w.graphCalls.filter(c => c.path.endsWith("/members"));
+  assert.deepEqual(new Set(roster.map(c => c.bearer)), new Set(["graph-" + sara, "graph-" + omar]));
+  assert.ok(!w.graphCalls.some(c => c.path.includes("/messages")));
+
+  w.state.members = [sara];
+  const calls = w.modelInput.length;
+  await w.ask(omar, "removed", "/contribute " + prompt);
+  assert.match(w.text(), /Unable to confirm/);
+  assert.doesNotMatch(w.text(), /14 March|Share passage/);
+  assert.equal(w.modelInput.length, calls);
+});
+
+test("a returning teammate can read a shared PDF after the other reader's 12-minute grant expires", async t => {
+  const w = await world({ revision: "pilot", groups });
+  w.state.readers.add(omar);
+  w.state.lifetime = 12 * 60;
+  await signed(w);
+  w.state.cached = true;
+  await w.ask(sara, "invite", "/share ops");
+  await w.post({ ...w.envelope(sara, "approve"), type: "message", value: button(w, "confirm") });
+  const grant = () => w.app().deployment.host.sharePoint.grant({ tenant, actor: omar, drive });
+  w.state.lookupSenders.length = 0;
+  assert.equal(await grant(), null);
+  assert.deepEqual(w.state.lookupSenders, []);
+  const message = (actor: string, id: string, text: string) => w.post({
+    ...w.envelope(actor, id), type: "message",
+    conversation: { id: room, conversationType: "groupChat", tenantId: tenant },
+    text: "<at>Diraya</at> " + text,
+    entities: [{ type: "mention", text: "<at>Diraya</at>", mentioned: { id: "28:" + appId } }],
+  });
+  await message(sara, "first", "/work");
+  assert.match(w.text(), /In progress/);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(8 * 60_000);
+  w.state.lifetime = 3600;
+  await w.ask(omar, "propose", "/contribute ops " + question);
+  await w.post({ ...w.envelope(omar, "publish"), type: "message", value: button(w, "publish") });
+  await message(omar, "read", "/work");
+  assert.match(w.text(), /14 March/);
+
+  // Only the owner has gone idle. The active user still has a signed grant.
+  t.mock.timers.tick(4 * 60_000 + 1);
+  w.state.lifetime = 12 * 60;
+  w.state.lookupSenders.length = 0;
+  const before = w.modelInput.length;
+  await message(omar, "follow", "/ask 1 " + question);
+  assert.match(w.text(), /14 March/);
+  assert.equal(w.modelInput.length, before + 1);
+  assert.deepEqual(w.state.lookupSenders, ["29:" + sara]);
+  assert.ok(!w.graphCalls.some(c => c.bearer === "service"));
+  await message(omar, "refresh", "/work");
+  assert.match(w.text(), /14 March/);
+
+  w.state.statement = "تحدد اتفاقية المورد تاريخ التسليم في 14 مارس.";
+  await message(omar, "arabic", "/ask ١ ما تاريخ التسليم؟");
+  assert.match(w.text(), /14 مارس/);
+  w.state.statement = fact;
+  assert.match(w.state.lastQuestion, /ما تاريخ التسليم/);
+
+  // An absent grant must never let the other employee read on the owner's behalf.
+  t.mock.timers.tick(12 * 60_000 + 1);
+  w.state.cached = false;
+  const calls = w.modelInput.length;
+  w.state.lookupSenders.length = 0;
+  await message(omar, "absent", "/ask 1 " + question);
+  assert.match(w.text(), /Unable to confirm/);
+  assert.doesNotMatch(w.text(), /14 March/);
+  assert.deepEqual(w.state.lookupSenders, ["29:" + sara]);
+  w.state.cached = true;
+  w.state.graphActor = omar;
+  await message(omar, "wrong-reader", "/ask 1 " + question);
+  assert.match(w.text(), /Unable to confirm/);
+  assert.doesNotMatch(w.text(), /14 March/);
+  assert.equal(w.modelInput.length, calls);
+  w.state.graphActor = "";
+  w.state.readers.delete(sara);
+  await message(omar, "lost-file", "/ask 1 " + question);
+  assert.doesNotMatch(w.text(), /14 March/);
+  assert.equal(w.modelInput.length, calls);
+  assert.ok(!w.graphCalls.some(c => c.bearer === "service"));
+});
+
+test("same-name group choices stay distinct and revocation never silently picks a destination", async () => {
+  const w = await world({ revision: "pilot", autoGroups: true });
+  await signed(w);
+  const other = "19:second@thread.v2";
+  const root = "/v1.0/chats/" + encodeURIComponent(other);
+  let revoked = false;
+  w.state.destination = path => {
+    if (path === root) return revoked ? new Response(null, { status: 403 }) :
+      Response.json({ id: other, chatType: "group", tenantId: tenant, topic: "Delivery planning" });
+    if (path === root + "/members") return Response.json({ value: w.state.members.map(userId => ({
+      "@odata.type": "#microsoft.graph.aadUserConversationMember", userId, tenantId: tenant,
+      displayName: userId === sara ? "Sara" : "Omar",
+    })) });
+  };
+  async function discover(conversation: string, command: string) {
+    const mention = "<at>Diraya</at>";
+    await w.post({
+      ...w.envelope(sara, conversation + command), type: "message", text: mention + " " + command,
+      conversation: { id: conversation, conversationType: "groupChat", tenantId: tenant },
+      entities: [{ type: "mention", text: mention, mentioned: { id: "28:" + appId } }],
+    });
+    const key = /\/share (#[a-f0-9]{8})/.exec(w.text())?.[1];
+    assert.ok(key);
+    assert.doesNotMatch(w.text(), /supplier agreement|14 March/i);
+    return key;
+  }
+  const a = await discover(room, "/work");
+  const b = await discover(other, "/share");
+  assert.notEqual(a, b);
+  await w.ask(sara, "choose", "/share");
+  for (const label of ["Choose a chat", "Delivery planning", "Sara", "Omar", a, b]) assert.ok(w.text().includes(label));
+  assert.doesNotMatch(w.text(), /Share assignment/);
+  revoked = true;
+  await w.ask(sara, "choose-again", "/share");
+  assert.ok(w.text().includes(a) && !w.text().includes(b));
+  assert.match(w.text(), /Choose a chat/);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_invitations")).rows.length, 0);
+  await w.ask(sara, "choose-explicit", "/share " + a);
+  assert.ok(w.text().includes(a) && !w.text().includes(b));
+  assert.match(w.text(), /Share assignment/);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_groups")).rows.length, 0);
+});
+
 test("integration with Teams group SSO, preview, second employee, updates, shared run and changed roster", async () => {
   const w = await world({
     revision: "pilot",
@@ -699,6 +883,7 @@ test("integration with Teams group SSO, preview, second employee, updates, share
     type: "message",
   });
   await signed(w);
+  const privateChecks = w.state.internalChecks;
   await w.ask(sara, "share", "/share ops");
   assert.match(w.text(), /Review before sharing/);
   const confirm = button(w, "confirm");
@@ -741,8 +926,14 @@ test("integration with Teams group SSO, preview, second employee, updates, share
   assert.match(w.text(), /14 March/);
   await w.post({ ...chat("forged"), value: { action: "approveSend", operation: "unknown" } });
   assert.doesNotMatch(w.text(), /14 March|Confirm dates/);
+  await w.ask(omar, "propose", "/contribute ops " + question);
+  const publish = button(w, "publish");
+  assert.equal(w.state.internalChecks, privateChecks);
   const count = w.modelInput.length;
   w.state.members.push("new-user");
+  await w.post({ ...w.envelope(omar, "publish"), type: "message", value: publish });
+  assert.match(w.text(), /Unable to confirm/);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_findings WHERE shared_at IS NOT NULL")).rows.length, 0);
   await w.post({ ...chat("revoked"), text: "/run" });
   assert.match(w.text(), /Unable to confirm/);
   assert.equal(w.modelInput.length, count);
@@ -1248,14 +1439,14 @@ test("a verification racing a failed exchange resumes the original question once
 });
 
 test("private read-only turns avoid repeated directory requests and keep delegated checks", async t => {
-  for (const fast of [false, true]) {
-    const w = await world(undefined, true, defaults, undefined, fast);
+  for (const [fast, policy] of [[false, undefined], [true, undefined], [true, { revision: "pilot", groups }]] as const) {
+    const w = await world(policy, true, defaults, undefined, fast);
     w.state.cached = true;
     await w.ask(sara, "original");
     await w.settle(1);
     assert.match(w.text(), /14 March/);
     const { liveChecks, internalChecks } = w.state;
-    t.diagnostic(JSON.stringify({fast, liveChecks, internalChecks, delegated: w.graphCalls.length}));
+    t.diagnostic(JSON.stringify({fast, groups: !!policy, liveChecks, internalChecks, delegated: w.graphCalls.length}));
     assert.ok(fast ? liveChecks <= 32 && internalChecks > 0 : liveChecks > 300 && internalChecks === 0);
     assert.ok(liveChecks > w.graphCalls.length);
     assert.equal(w.graphCalls.length, 8);

@@ -32,7 +32,8 @@ export async function Panels({ panel, admin, ar }: {panel?: string; admin: Admin
     case "team": return screen(t("Team","الفريق"), <>
       {row(t("Teams audience","مستخدمو Teams"), admin.audience === "selected" ? t("Selected employees","موظفون محددون") : t("All active members","كل الأعضاء النشطين"))}
       {row(t("Verified installations","عمليات التثبيت المؤكدة"), admin.installation ? admin.installation.verified + " / " + admin.installation.total : none)}
-      {row(t("Shared assignment groups","مجموعات المهام المشتركة"), admin.work?.groups?.length ?? 0)}
+      {row(t("Shared assignment groups","مجموعات المهام المشتركة"), admin.work?.autoGroups
+        ? t("All eligible group chats","كل المحادثات الجماعية المؤهلة") : admin.work?.groups?.length ?? 0)}
       {admin.work?.groups?.map(group => <div className="console-row" key={group.key}>{group.label}</div>)}
       {link(t("Manage work settings","إدارة إعدادات العمل"),settings)}
     </>);

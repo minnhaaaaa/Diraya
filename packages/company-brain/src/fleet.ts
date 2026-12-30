@@ -168,7 +168,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
     let watches: WatchAccess | undefined;
     if (background) {
       const store = registry.watches(r, background);
-      const roster = !!c.work?.policy.groups?.length;
+      const roster = !!(c.work?.policy.groups?.length || c.work?.policy.autoGroups);
       watches = role === "worker" ? { role, grant: store.grant } : {
         role, disconnect: store.disconnect,
         connected: async actor => !!(await store.status(actor))?.connected,

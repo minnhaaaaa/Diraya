@@ -25,12 +25,12 @@ function Addresses({ label, value, onChange, required = true }: {
 }
 
 export function WorkFields({ saved, features, arabic }: {
-  saved?: WorkOptions; features: WorkFeatures; arabic: boolean;
+  saved: WorkOptions; features: WorkFeatures; arabic: boolean;
 }) {
   const t = (en: string, ar: string) => arabic ? ar : en;
   const keyHint = t("Use 1–40 letters A–Z, digits, hyphens or underscores.", "استخدم من 1 إلى 40 حرفًا لاتينيًا أو رقمًا أو شرطة أو شرطة سفلية.");
-  const [work, setWork] = useState<WorkOptions>(saved ?? {});
-  const { groups = [], chats = [], actions = [], background, outlook, shareMail } = work;
+  const [work, setWork] = useState<WorkOptions>(saved);
+  const { autoGroups, groups = [], chats = [], actions = [], background, outlook, shareMail } = work;
   const update = (patch: Partial<WorkOptions>) => setWork({ ...work, ...patch });
   const usesMail = actions.some(action => action.mail);
   const payload = useRef<HTMLInputElement>(null);
@@ -76,8 +76,17 @@ export function WorkFields({ saved, features, arabic }: {
         "أدخل عناوين تسجيل الدخول إلى حسابات العمل في Microsoft لما يصل إلى 25 موظفًا من الأعضاء النشطين. افصل العناوين بفواصل إنجليزية. تبقى أذونات Microsoft سارية.")}</p>
       <fieldset>
         <legend>{t("Shared assignments", "المهام المشتركة")}</legend>
-        <p>{t("Approve an existing Teams group for collaboration. This doesn’t enable chat history search.",
-          "اعتمد محادثة جماعية موجودة في Teams للتعاون. لا يفعّل هذا الخيار البحث في سجل المحادثة.")}</p>
+        <label className="setup-choice">
+          <input type="checkbox" checked={!!autoGroups} aria-describedby="group-access"
+            onChange={e => update({ autoGroups: e.target.checked || undefined })} />
+          {t("Allow collaboration in all eligible Teams group chats", "السماح بالتعاون في كل محادثات Teams الجماعية المؤهلة")}
+        </label>
+        <p>{autoGroups
+          ? t("Once Diraya is in the group, employees can mention it there and share an assignment from their private chat. Everyone in the group must have access to Diraya.",
+            "بعد إضافة دراية إلى المجموعة، يمكن للموظفين الإشارة إليه فيها ومشاركة مهمة من محادثتهم الخاصة. يجب أن يكون لكل عضو في المجموعة صلاحية استخدام دراية.")
+          : t("Only groups listed below can receive shared assignments.", "تقتصر مشاركة المهام على المجموعات المدرجة أدناه.")}</p>
+        <p id="group-access">{t("Microsoft consent for delegated Chat.ReadBasic lets Diraya check group membership. Message search is separate.",
+          "للتحقق من عضوية المجموعة، يحتاج دراية إلى موافقة Microsoft على الإذن المفوّض Chat.ReadBasic. للبحث في الرسائل إعداد منفصل.")}</p>
         {entries(groups, rows => update({ groups: rows, shareMail: rows ? shareMail : undefined }), (group, change, remove, n) =>
           <fieldset key={n} className="work-entry">
             <legend>{t(`Group ${n}`, `المجموعة ${n}`)}</legend>
@@ -94,7 +103,7 @@ export function WorkFields({ saved, features, arabic }: {
           </fieldset>)}
         <button type="button" className="setup-text"
           onClick={() => update({ groups: [...groups, { id: "", label: "", key: "" }] })}>
-          {t("Add Teams group", "إضافة مجموعة Teams")}
+          {autoGroups ? t("Add a group shortcut (optional)", "إضافة اختصار لمجموعة (اختياري)") : t("Add Teams group", "إضافة مجموعة Teams")}
         </button>
       </fieldset>
       {(features.outlook || features.chats || outlook || !!chats.length) && <fieldset>
@@ -109,7 +118,7 @@ export function WorkFields({ saved, features, arabic }: {
         {usesMail && <p>{t("Remove email actions before turning off Outlook.", "أزل إجراءات البريد الإلكتروني قبل تعطيل Outlook.")}</p>}
         {outlook && groups.length > 0 && <label className="setup-choice">
           <input type="checkbox" checked={!!shareMail} onChange={e => update({ shareMail: e.target.checked || undefined })} />
-          {t("Let employees share a mail excerpt after private confirmation", "السماح بمشاركة مقتطف من البريد بعد تأكيد الموظف في محادثة خاصة")}
+          {t("Let employees share a mail excerpt with listed groups after private confirmation", "السماح بمشاركة مقتطف من البريد مع المجموعات المدرجة بعد تأكيد الموظف في محادثة خاصة")}
         </label>}
         {entries(chats, rows => update({ chats: rows }), (chat, change, remove, n) =>
           <fieldset key={n} className="work-entry">
@@ -216,7 +225,7 @@ export function WorkFields({ saved, features, arabic }: {
         </>}
       </fieldset>}
     </div>
-    {saved?.background && <p>{t(
+    {saved.background && <p>{t(
       "Saving organisation settings clears existing background permissions. Participants must reconnect in Teams to resume monitoring.",
       "يؤدي حفظ إعدادات المؤسسة إلى إزالة أذونات العمل في الخلفية الحالية. لاستئناف المتابعة، على المشاركين إعادة الاتصال عبر Teams.",
     )}</p>}

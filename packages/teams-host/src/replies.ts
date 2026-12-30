@@ -1,4 +1,4 @@
-import type { Answer, Citation } from "@diraya/company-brain";
+import { citationUrl, type Answer, type Citation } from "@diraya/company-brain";
 
 export type Locale = "en" | "ar";
 export type Reply =
@@ -89,13 +89,11 @@ export function answerReply(answer: Answer, locale: Locale): Reply {
   });
   function source(page: Citation) {
     if (page.sharedExcerpt) return line(ar ? "مقتطف تمت مشاركته" : "Shared excerpt");
-    const url = new URL(page.url);
-    if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
     const label = [page.title, (ar ? "صفحة " : "Page ") + page.page];
     if (page.partial) label.push(ar ? "استخراج جزئي" : "Partial extraction");
     return line(label.join(" · "), {
       color: "Accent",
-      selectAction: { type: "Action.OpenUrl", url: url.href },
+      selectAction: { type: "Action.OpenUrl", url: citationUrl(page) },
     });
   }
   const body =

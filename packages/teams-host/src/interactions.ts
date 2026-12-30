@@ -1,4 +1,5 @@
-import { collaborationCards, teamsRoster, type Deployment, type SharedRef } from "@diraya/company-brain";
+import { groupDiscovery } from "./group-discovery.ts";
+import { collaborationCards, type Deployment, type SharedRef } from "@diraya/company-brain";
 import type { Session, Settings } from "./deployment.ts";
 import type { deliveries } from "./deliveries.ts";
 import { answerReply, type Locale, type Reply } from "./replies.ts";
@@ -7,6 +8,10 @@ type Card = Extract<Reply, { attachments: unknown }>["attachments"][number];
 type Reference = { id: string; revision: string; version?: string };
 function requireAccess(ok: unknown): asserts ok {
   if (!ok) throw new Error("Assignment unavailable");
+}
+function boardIndex(key: string | undefined) {
+  const digits = key?.replace(/[٠-٩۰-۹]/gu, digit => String(digit.charCodeAt(0) % 16));
+  return digits && /^[1-9][0-9]*$/.test(digits) ? Number(digits) - 1 : -1;
 }
 function button(card: Card, title: string, data: object): Card {
   const content = card.content as { actions?: object[] };
@@ -30,11 +35,7 @@ export function interactions<Admin>(
   deliver: ReturnType<typeof deliveries>,
 ): NonNullable<Deployment<Session, Admin>["interact"]> {
   const { tenant, db, policy, accounts } = settings;
-  const roster = teamsRoster(async (org, actor) => {
-    const token = accounts.employee(actor);
-    requireAccess(org === tenant && token && (await settings.eligible(tenant, actor)));
-    return token;
-  }, settings.request);
+  const discovery = groupDiscovery(settings);
 
   return async ({ session, event }, service) => {
     const { to, locale, timeZone } = session;
@@ -77,7 +78,7 @@ export function interactions<Admin>(
       requireAccess(row);
       return row;
     }
-    async function shared(destination: string) {
+    async function findShared(destination: string) {
       const {
         rows: [row],
       } = await db.query<SharedRef>(
@@ -88,8 +89,12 @@ export function interactions<Admin>(
           " ORDER BY g.updated_at DESC,a.id LIMIT 1",
         [tenant, actor, destination],
       );
-      requireAccess(row);
       return row;
+    }
+    async function shared(destination: string) {
+      const ref = await findShared(destination);
+      requireAccess(ref);
+      return ref;
     }
     try {
       const consent = settings.watches?.role === "application" ? settings.watches : undefined;
@@ -179,7 +184,25 @@ export function interactions<Admin>(
         return null;
       const connection = await service.collaboration(session);
       const group = connection.session;
-      const labels = new Map(policy?.people?.map((p) => [p.id, p.label]));
+      // Only a signed group activity can introduce an unnamed destination.
+      // The employee still approves the precise goal and live roster privately.
+      let labels = new Map<string, string>();
+      let discoveredBoard: SharedRef | undefined;
+      if (to.group && policy?.autoGroups && (cmd === "/work" || cmd === "/share")) {
+        const room = await discovery.remember(to);
+        labels = room.labels;
+        if (cmd === "/work") discoveredBoard = await findShared(conversation);
+        if (!discoveredBoard) {
+          return note(
+            "Send /share in your private Diraya chat within 10 minutes. To select this chat specifically, send /share " +
+              room.key + ". Review the goal and people before sharing.",
+            "أرسل ‎/share في محادثتك الخاصة مع دراية خلال 10 دقائق. لاختيار هذه المحادثة تحديدًا، أرسل ‎/share " +
+              room.key + ". راجع الهدف والمشاركين قبل المشاركة.",
+          );
+        }
+      } else if (to.group) {
+        labels = (await discovery.inspect(actor, conversation)).labels;
+      }
       function cards(ids: readonly string[]) {
         for (const id of ids) if (!labels.has(id)) labels.set(id, id);
         return collaborationCards(locale, labels, timeZone);
@@ -192,20 +215,43 @@ export function interactions<Admin>(
             "تمت المشاركة. اذكر دراية مع /work في المجموعة المحددة لفتح لوحة المهمة.",
           );
         }
-        const destination = policy?.groups?.find((g) => g.key === key);
+        const named = policy?.groups?.find((g) => g.key === key);
+        // Mailbox disclosure stays confined to explicitly configured destinations.
+        if (cmd === "/mail") requireAccess(named && policy?.shareMail);
+        const implicitQuestion = cmd === "/contribute" && !named && !key?.startsWith("#");
+        const destination = named ?? discovery.resolve(actor, implicitQuestion ? undefined : key);
+        if (!destination && policy?.autoGroups) {
+          const choices = discovery.recent(actor).slice(0, 5);
+          if (choices.length) {
+            // A revoked chat must neither block other choices nor silently select one.
+            const options = await Promise.all(choices.map(async choice => {
+              const room = await discovery.inspect(actor, choice.id).catch(() => null);
+              if (!room) return;
+              const people = room.members.slice(0, 3).map(id => room.labels.get(id)).join(local(", ", "، "));
+              return room.label + " · " + people + (room.members.length > 3 ? " …" : "") + " · " + cmd + " " + choice.key;
+            }));
+            const list = options.filter(Boolean).join("\n");
+            if (list) return note("Choose a chat and include its key.\n" + list, "اختر محادثة وأضف مفتاحها.\n" + list);
+          }
+          return note("Mention Diraya with /work in the Teams group first, then try again here.",
+            "اذكر دراية مع ‎/work في محادثة المجموعة أولاً، ثم حاول هنا مجددًا.");
+        }
         requireAccess(destination);
+        const room = await discovery.inspect(actor, destination.id);
+        labels = room.labels;
+        const title = (named?.label ?? room.label) + " · " + destination.key;
         if (cmd === "/share") {
-          const members = await roster({ tenant, actor, destination: destination.id });
-          const preview = await group.preview(await latest(), destination.id, members);
+          const preview = await group.preview(await latest(), destination.id, room.members);
           const invitation = cards(preview.audience).invitation(preview);
           invitation.content.body.unshift({
             type: "RichTextBlock",
-            inlines: [{ type: "TextRun", text: destination.label }],
+            inlines: [{ type: "TextRun", text: title }],
           });
           return card(invitation);
         }
         const ref = await shared(destination.id);
-        requireAccess(content);
+        const question = implicitQuestion ? text.slice(command!.length).trim() : content;
+        requireAccess(question);
         if (cmd === "/mail") {
           const [query, quote, ...rest] = content.split("|").map((s) => s.trim());
           requireAccess(policy?.shareMail && query && quote && !rest.length);
@@ -221,8 +267,12 @@ export function interactions<Admin>(
           });
           return card(cards(preview.audience).contribution(preview));
         }
-        const preview = await group.previewFinding(ref, content);
-        return card(cards(preview.audience).contribution(preview));
+        const preview = await group.previewFinding(ref, question);
+        const passage = cards(preview.audience).contribution(preview);
+        passage.content.body.unshift({
+          type: "RichTextBlock", inlines: [{ type: "TextRun", text: title }],
+        });
+        return card(passage);
       }
 
       // Group submits have their own allowlist. A private approval or a new
@@ -267,7 +317,7 @@ export function interactions<Admin>(
           if (prior?.finished || duplicate) return 200;
           ref = prior ?? await group.change(await shared(conversation), activity, { kind: "handoff", to: key });
         } else {
-          ref = await shared(conversation);
+          ref = discoveredBoard ?? await shared(conversation);
           if (cmd === "/pause" || cmd === "/cancel" || cmd === "/resume" || cmd === "/takeover") {
             const kind =
               cmd === "/pause"
@@ -280,12 +330,12 @@ export function interactions<Admin>(
             ref = await group.change(ref, to.id, { kind });
           } else if (cmd === "/withdraw") {
             const view = await group.summary(ref.id);
-            const finding = view.findings[Number(key) - 1];
+            const finding = view.findings[boardIndex(key)];
             requireAccess(finding && finding.actor === actor);
             ref = await group.change(ref, to.id, { kind: "withdraw", finding: finding.id });
           } else if (cmd === "/ask" || (text && !text.startsWith("/"))) {
             const before = await group.summary(ref.id);
-            const finding = cmd === "/ask" ? before.findings[Number(key) - 1] : undefined;
+            const finding = cmd === "/ask" ? before.findings[boardIndex(key)] : undefined;
             requireAccess(cmd !== "/ask" || (finding && content));
             const answer = await group.ask(ref, finding ? content : text, finding?.id);
             const after = await group.summary(ref.id);
@@ -310,7 +360,7 @@ export function interactions<Admin>(
           if (view.work.length > 1 && !key)
             return note("Choose the board item by number, for example /run 1.", "حدد رقم البند، مثل /run 1.");
           if (view.work.length || key) {
-            item = view.work[Number(key ?? 1) - 1]?.id;
+            item = view.work[boardIndex(key ?? "1")]?.id;
             requireAccess(item);
           }
         }

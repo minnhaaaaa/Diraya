@@ -36,7 +36,13 @@ export type DeploymentEvent =
   | "delivery_failed";
 
 // Only `receive` creates sessions, after checking the whole request.
-export type Session = Readonly<{ to: Address; locale: Locale; timeZone?: string; purpose?: string }>;
+export type Session = Readonly<{
+  to: Address;
+  locale: Locale;
+  timeZone?: string;
+  purpose?: string;
+  privateQuestion?: boolean;
+}>;
 
 export type Settings = {
   policy?: TeamsPolicy;
@@ -90,11 +96,42 @@ export function teamsDeployment<Admin = Session>(
   const sessions = new WeakSet<Session>();
   const enabled = async (actor: string) => (await eligible(tenant, actor)) === true;
   const allowText = async (text: string) => (await settings.allowText(text)) === true;
-  const enrolled = role === "application" && !settings.policy ? settings.enrolled : undefined;
+  const policy = settings.policy;
+  const readOnly = !policy?.outlook && !policy?.shareMail && !policy?.chats?.length &&
+    !policy?.actions?.length && !policy?.background;
+  const enrolled = role === "application" && readOnly ? settings.enrolled : undefined;
   const internal = enrolled
     ? async (actor: string) => !!accounts.employee(actor) && await enrolled(tenant, actor) === true
     : enabled;
   const permissions = access(role, settings, internal);
+
+  // Only a verified employee turn can establish this tenant-local Bot Service
+  // identity. A chat roster or assignment alone must never supply a sender ID.
+  const readers = new Map<string, { id: string }>();
+  function rememberReader(to: Address) {
+    if (role === "application" && (policy?.autoGroups || policy?.groups?.length) && accounts.usesBotGrant(to.actor))
+      readers.set(to.actor, { id: to.from.id });
+  }
+
+  function forget(actor: string) {
+    readers.delete(actor);
+    accounts.forget(actor);
+  }
+
+  async function fileReader(actor: string) {
+    const from = readers.get(actor);
+    if (from && !accounts.employee(actor)) {
+      if (!await enabled(actor)) {
+        forget(actor);
+        return null;
+      }
+      const grant = await oauth.get({ actor, from });
+      if (!grant) return null;
+      // An idle teammate must still have their own verified delegated access.
+      await accounts.fromBot(actor, grant, () => readers.get(actor) === from);
+    }
+    return permissions.reader(actor);
+  }
 
   async function tell(to: Address, kind: Notice, locale: Locale) {
     try {
@@ -106,13 +143,14 @@ export function teamsDeployment<Admin = Session>(
 
   function open({ to, event, locale, timeZone }: Extract<Activity, { kind: "event" }>) {
     const command = !to.group && event.type === "message" && /^\/do\s+(\S+)\s+([\s\S]+)$/i.exec(event.text);
-    const policy = settings.policy;
     const route =
       command && policy?.actions?.find((a) => a.key === command[1] && a.actors.includes(to.actor));
     if (route && command) event = { type: "message", text: command[2]!.trim() };
     const session: Session = Object.freeze({
       to,
       locale,
+      // A contribution starts in a private chat but still requires live group checks.
+      privateQuestion: !to.group && event.type === "message" && !event.text.startsWith("/"),
       ...(timeZone ? { timeZone } : {}),
       ...(policy && route ? { purpose: purpose(policy, route) } : {}),
     });
@@ -143,7 +181,10 @@ export function teamsDeployment<Admin = Session>(
     if (!accounts.employee(to.actor, answerTime) && accounts.usesBotGrant(to.actor)) {
       try {
         const grant = await oauth.get(to);
-        if (grant && grant.until > Date.now() + answerTime) await accounts.fromBot(to.actor, grant);
+        if (grant && grant.until > Date.now() + answerTime) {
+          await accounts.fromBot(to.actor, grant);
+          rememberReader(to);
+        }
       } catch (error) {
         report("sign_in_failed", error);
         await tell(to, "sign_in_failed", locale);
@@ -241,13 +282,14 @@ export function teamsDeployment<Admin = Session>(
       if (!await enabled(to.actor)) throw new Forbidden("Employee no longer enabled");
       const activity = await waiting.finish(id, to);
       if (!activity) {
-        accounts.forget(to.actor);
+        forget(to.actor);
         return fallback;
       }
+      rememberReader(to);
       report("signed_in");
       return { ...done, resume: open(activity) };
     } catch (error) {
-      accounts.forget(to.actor);
+      forget(to.actor);
       if (error instanceof VerificationUnavailable) {
         report("verification_unavailable", error);
         await waiting.retry(to, id);
@@ -314,7 +356,7 @@ export function teamsDeployment<Admin = Session>(
     const { to } = activity;
     if (to.group && !permissions.group(to.conversation)) return { status: 200 } as const;
     if (!(await enabled(to.actor))) {
-      accounts.forget(to.actor);
+      forget(to.actor);
       report("not_enabled");
       if (activity.kind === "event") await tell(to, "not_enabled", activity.locale);
       return { status: 200 } as const;
@@ -370,7 +412,7 @@ export function teamsDeployment<Admin = Session>(
           if (access.tenant !== tenant || !drives.includes(access.drive)) return null;
           if (access.actor === null)
             return role === "worker" ? { ...access, token: await accounts.service() } : null;
-          const token = await permissions.reader(access.actor);
+          const token = await fileReader(access.actor);
           return token ? { ...access, token } : null;
         },
       },
@@ -392,7 +434,8 @@ export function teamsDeployment<Admin = Session>(
           };
           return {
             ...identity,
-            current: async () => !!accounts.employee(to.actor) && (await internal(to.actor)),
+            current: async () => !!accounts.employee(to.actor) &&
+              (await (session.privateQuestion ? internal : enabled)(to.actor)),
           };
         },
         opening: async (_, session) => ({

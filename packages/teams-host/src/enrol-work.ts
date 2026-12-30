@@ -28,9 +28,12 @@ function conversation(raw: string, group: boolean, tenant: string) {
   let id = raw.trim();
   if (id.startsWith("https://")) {
     const url = new URL(id);
-    check(url.origin === "https://teams.microsoft.com" && !url.username && !url.password);
+    check((url.origin === "https://teams.microsoft.com" || (group && url.origin === "https://teams.cloud.microsoft")) &&
+      !url.username && !url.password);
     const path = /^\/l\/(?:chat\/([^/]+)(?:\/conversations)?|message\/([^/]+)\/\d+)\/?$/.exec(url.pathname);
-    check(path && url.searchParams.getAll("tenantId").every(v => v.toLowerCase() === tenant));
+    check(path);
+    for (const [key, value] of url.searchParams)
+      if (key.toLowerCase() === "tenantid") check(value.toLowerCase() === tenant);
     id = decodeURIComponent(path[1] ?? path[2]!);
   }
   check(/^19:[\w.=-]+@thread\.v2$/.test(id) || (!group && /^19:[\w.=-]+@unq\.gbl\.spaces$/.test(id)));
@@ -57,7 +60,7 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
   const { tenant, drive, host, employees, audience, service, version } = context;
   const input: WorkOptions = JSON.parse(raw);
   check(input && Object.getPrototypeOf(input) === Object.prototype &&
-    Object.keys(input).every(k => ["outlook", "shareMail", "groups", "chats", "actions", "background"].includes(k)));
+    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "groups", "chats", "actions", "background"].includes(k)));
   if (!Object.keys(input).length) return undefined;
 
   const enabled = workFeatures(template);

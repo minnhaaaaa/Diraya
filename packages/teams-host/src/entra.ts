@@ -77,7 +77,7 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
   }
 
   // Microsoft Graph tokens are opaque. Only Graph can confirm their subject.
-  async function fromBot(actor: string, grant: Grant) {
+  async function fromBot(actor: string, grant: Grant, current: () => boolean = () => true) {
     const response = await request(graph + "v1.0/me?$select=id,userType", {
       headers: { Authorization: "Bearer " + grant.token },
       redirect: "error",
@@ -86,7 +86,7 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
     }).catch(() => { throw new VerificationUnavailable(); });
     if (response.status === 429 || response.status >= 500) throw new VerificationUnavailable();
     const me = response.ok ? await response.json().catch(() => { throw new VerificationUnavailable(); }) : undefined;
-    if (me?.id !== actor || me.userType !== "Member" || !(grant.until > Date.now()))
+    if (me?.id !== actor || me.userType !== "Member" || !(grant.until > Date.now()) || !current())
       throw new Forbidden("Microsoft account does not match the Teams employee");
     remember(actor, grant);
   }

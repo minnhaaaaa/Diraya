@@ -402,6 +402,36 @@ test("setup verifies named actors and folders, returning only editable fields in
   }
 });
 
+test("organisation collaboration needs no group list and requests membership without message search", async () => {
+  const { rows, view, submit, data } = fixture(true, { profile });
+  const savedPolicy = () => teamsPolicy(JSON.stringify(rows.get(tenant)?.config?.work?.policy),
+    { ...profile, tenant, primary: "default", workers: { librariesMs: 30000 }, libraries: [{ drive: "default", host }] },
+    new Set([employee]))!;
+  result(await submit({ work: JSON.stringify({ autoGroups: true }) }), "saved");
+  const row = rows.get(tenant)!;
+  assert.deepEqual(row.config?.work, {
+    options: { autoGroups: true }, policy: { autoGroups: true, revision: "setup-1" }, members: [],
+  });
+  assert.equal(data.members, 0);
+  const settings = await view();
+  assert.ok(settings?.state === "admin");
+  assert.deepEqual(settings.work, { autoGroups: true });
+  const policy = savedPolicy();
+  assert.deepEqual(scopes(policy, employee), ["Files.Read.All", "Chat.ReadBasic"]);
+  assert.deepEqual(scopes({ ...policy, chats: [chat] }, employee), ["Files.Read.All", "Chat.Read"]);
+  assert.deepEqual(scopes({ ...policy, autoGroups: false }, employee), ["Files.Read.All"]);
+  row.phase = "active";
+  const link = "https://teams.cloud.microsoft/l/chat/" + encodeURIComponent(group.id) + "/conversations?tenantId=" + tenant;
+  result(await submit({ version: "1", work: JSON.stringify({ autoGroups: true, groups: [{ ...group, id: link }] }) }), "saved");
+  const named = savedPolicy();
+  assert.equal(named.autoGroups, true);
+  assert.equal(named.groups?.[0]?.id, group.id);
+  assert.equal(named.groups?.[0]?.backup, employee);
+  assert.deepEqual(scopes(named, employee), ["Files.Read.All", "Chat.ReadBasic"]);
+  result(await submit({ version: "2", work: "{}" }), "saved");
+  assert.equal(rows.get(tenant)?.config?.work, undefined);
+});
+
 test("setup keeps personal search, sharing, writes and background work inside the host profile", async () => {
   const limited = fixture(true, { profile: {
     ...profile, limits: { ...profile.limits, tools: ["search"], allowIntake: false }, workers: { librariesMs: 1000 },
@@ -420,8 +450,12 @@ test("unsupported destinations, identity overrides and malformed policies fail b
   const badMail = { ...action, mail: { ...action.mail, bcc: [upn] } };
   for (const invalid of [
     null, 0, [], { revision: "trusted" }, { members: [employee] }, { shareMail: true, outlook: true },
+    { autoGroups: "true" }, { autoGroups: null }, { autoGroups: true, outlook: true, shareMail: true },
     { groups: [{ ...group, id: chat.id }] }, { groups: [group, group] }, { chats: [chat, chat] },
     { groups: [{ ...group, backup: employee }] }, { groups: [{ ...group, key: "a/b" }] },
+    { groups: [{ ...group, id: "https://teams.cloud.microsoft.example/l/chat/" + group.id }] },
+    { groups: [{ ...group, id: "https://teams.cloud.microsoft/l/chat/" + group.id + "?tenantId=" + tenant + "&tenantid=" + employee }] },
+    { groups: [{ ...group, id: "https://teams.cloud.microsoft/l/chat/" + group.id + "/other" }] },
     { chats: [{ ...chat, id: "https://example.org/l/chat/" + chat.id }] },
     { chats: [{ ...chat, id: "https://teams.microsoft.com/l/chat/" + chat.id + "?tenantId=" + employee }] },
     { background: { ...background, until: "2000-02-03T00:00:00Z" } },

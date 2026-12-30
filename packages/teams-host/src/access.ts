@@ -1,3 +1,4 @@
+import { isGroupChatId } from "./group-discovery.ts";
 import { selectedResources, type ProcessRole, type ProductionHost } from "@diraya/company-brain";
 import type { Session, Settings } from "./deployment.ts";
 import { destination, mailbox } from "./permissions.ts";
@@ -6,7 +7,8 @@ type Host = ProductionHost<Session>;
 export function access(role: ProcessRole, settings: Settings, internal?: (actor: string) => Promise<boolean>) {
   const { db, tenant, drives, accounts, policy, limits, request } = settings;
   const enabled = (actor: string) => settings.eligible(tenant, actor);
-  const group = (id: string) => policy?.groups?.some((g) => g.id === id) === true;
+  const namedGroup = (id: string) => policy?.groups?.some((g) => g.id === id) === true;
+  const group = (id: string) => namedGroup(id) || (policy?.autoGroups === true && isGroupChatId(id));
   const background = (actor: string) =>
     !!policy?.background &&
     policy.background.actors.includes(actor) &&
@@ -26,7 +28,7 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
         cached = pending.get(actor);
       }
       if (!cached || cached.id !== delegated?.id) {
-        cached = { id: delegated?.id, task: accounts.background(actor, grant, !!policy?.groups?.length, delegated?.rotate) };
+        cached = { id: delegated?.id, task: accounts.background(actor, grant, !!(policy?.groups?.length || policy?.autoGroups), delegated?.rotate) };
         pending.set(actor, cached);
       }
       const result = await cached.task;
@@ -45,8 +47,6 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
     if (!["read", "generate", "compare"].includes(action) || !q.audience.includes(q.actor)) return false;
     if (role === "worker" && !background(q.actor)) return false;
     if (!/^[0-9a-f-]{36}$/i.test(q.assignment) || !/^[1-9]\d*$/.test(q.assignmentRevision)) return false;
-    const check = action === "read" && q.audience.length === 1 && internal ? internal : enabled;
-    if (!(await Promise.all(q.audience.map(check))).every((v) => v === true)) return false;
     const {
       rows: [assignment],
     } = await db.query<{ owner_id: string; destination: string; audience: string[] }>(
@@ -57,6 +57,11 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
       [tenant, q.assignment, q.assignmentRevision],
     );
     if (!assignment) return false;
+    // Private contribution previews also have an audience of one.
+    const privateRead = action === "read" && q.audience.length === 1 &&
+      assignment.owner_id === q.actor && !assignment.destination;
+    const check = privateRead && internal ? internal : enabled;
+    if (!(await Promise.all(q.audience.map(check))).every((v) => v === true)) return false;
     if (q.audience.length === 1 && assignment.owner_id === q.actor) return true;
     if (!group(assignment.destination) || !assignment.audience.includes(q.actor)) return false;
     // A single contributor may preview evidence privately. Shared reads require
@@ -67,14 +72,14 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
     );
   };
   const orchestration: Host["brain"]["orchestration"] = async (scope, q) => {
+    const personal = q.audience.length === 1 && q.audience[0] === q.actor;
     if (
       scope.tenant !== tenant ||
       !drives.includes(scope.drive) ||
-      !(await (internal ?? enabled)(q.actor)) ||
+      !(await (personal && internal ? internal : enabled)(q.actor)) ||
       (role === "worker" && !background(q.actor))
     )
       return null;
-    const personal = q.audience.length === 1 && q.audience[0] === q.actor;
     let backup: string | undefined;
     if (!personal && policy?.groups?.some((g) => g.backup)) {
       const {
@@ -138,7 +143,7 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
           },
         }
       : undefined;
-  const collaboration: Host["teams"]["collaboration"] = policy?.groups?.length
+  const collaboration: Host["teams"]["collaboration"] = policy?.autoGroups || policy?.groups?.length
     ? {
         request,
         async rosterGrant(org, actor) {
@@ -163,7 +168,7 @@ export function access(role: ProcessRole, settings: Settings, internal?: (actor:
         async authorizeMailbox({ chat, audience, destination }, { contributor, source, phase, excerpt }) {
           return (
             !!policy.shareMail &&
-            group(destination) &&
+            namedGroup(destination) &&
             source === "outlook" &&
             audience.includes(contributor) &&
             (phase !== "search" || (chat.kind === "personal" && chat.actor === contributor)) &&

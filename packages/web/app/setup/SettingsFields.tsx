@@ -144,7 +144,8 @@ export function SettingsFields({ saved, arabic }: { saved: Settings; arabic: boo
         {provider && !free && !manualModel && modelField}
         <div>{retentionField}</div>
       </div>
-      {saved.workFeatures && <WorkFields saved={saved.work} features={saved.workFeatures} arabic={arabic} />}
+      {saved.workFeatures && <WorkFields saved={saved.work ?? (saved.provider ? {} : { autoGroups: true })}
+        features={saved.workFeatures} arabic={arabic} />}
     </>
   );
 }

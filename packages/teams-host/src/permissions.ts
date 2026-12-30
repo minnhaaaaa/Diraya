@@ -11,6 +11,7 @@ export type Destination = {
 };
 export type TeamsPolicy = {
   revision: string;
+  autoGroups?: boolean;
   groups?: (Unit & { key: string; backup?: string })[];
   people?: Unit[];
   chats?: Unit[];
@@ -53,9 +54,9 @@ export function teamsPolicy(
   } catch {
     throw new Error("Check DIRAYA_TEAMS_POLICY");
   }
-  fields(policy, "revision groups people chats outlook shareMail actions background");
+  fields(policy, "revision autoGroups groups people chats outlook shareMail actions background");
   check(text(policy.revision));
-  for (const toggle of [policy.outlook, policy.shareMail])
+  for (const toggle of [policy.autoGroups, policy.outlook, policy.shareMail])
     check(toggle === undefined || typeof toggle === "boolean");
   check(
     !policy.shareMail ||
@@ -137,7 +138,7 @@ export const mailbox = "me";
 export function scopes(policy: TeamsPolicy | undefined, actor: string) {
   const result = ["Files.Read.All"];
   if (policy?.chats?.length) result.push("Chat.Read");
-  else if (policy?.groups?.length) result.push("Chat.ReadBasic");
+  else if (policy?.autoGroups || policy?.groups?.length) result.push("Chat.ReadBasic");
   const routes = policy?.actions?.filter((a) => a.actors.includes(actor)) ?? [];
   if (routes.some((a) => a.documents?.length)) result.push("Files.ReadWrite.All");
   if (policy?.outlook) {

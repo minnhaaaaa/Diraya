@@ -15,6 +15,18 @@ import { needsTranslation, readableText } from "./ranking.ts";
 type Session = ReturnType<typeof collaboration>;
 type Result<K extends keyof Session> = Awaited<ReturnType<Session[K]>>;
 
+// The original source URL remains the evidence identity. Only direct PDF
+// links on rendered cards get a viewer hint. Message links stay unchanged.
+export function citationUrl(page: Citation) {
+  const url = new URL(page.url);
+  if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
+  if (!page.source && /\.pdf$/i.test(url.pathname) && (!url.hash || /^#page=\d+$/i.test(url.hash)) &&
+      Number.isSafeInteger(page.page) && page.page > 0) {
+    url.hash = "page=" + page.page;
+  }
+  return url.href;
+}
+
 // Return an attachment for the Teams host, never send it from the reader.
 // Resolve labels in the current tenant and for this card's audience.
 export function collaborationCards(
@@ -70,8 +82,6 @@ export function collaborationCards(
   }
   function source(page: Citation) {
     if (page.sharedExcerpt) return line(local("Approved mailbox excerpt", "مقتطف معتمد من البريد"));
-    const url = new URL(page.url);
-    if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
     const label = page.source
       ? [
           { outlook: "Outlook", teams: "Teams", gmail: "Gmail", slack: "Slack" }[page.source],
@@ -80,7 +90,7 @@ export function collaborationCards(
         ]
       : [page.title, local("Page ", "صفحة ") + page.page, page.version];
     if (page.partial) label.push(local("Partial extraction", "استخراج جزئي"));
-    return line(label.join(" · "), false, url.href);
+    return line(label.join(" · "), false, citationUrl(page));
   }
   function finding(actor: string, page: Citation & { quote: string }) {
     return [

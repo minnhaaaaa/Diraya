@@ -1,6 +1,7 @@
 export type WorkOptions = {
   outlook?: boolean;
   shareMail?: boolean;
+  autoGroups?: boolean;
   groups?: { key: string; id: string; label: string; backup?: string }[];
   chats?: { id: string; label: string }[];
   actions?: {

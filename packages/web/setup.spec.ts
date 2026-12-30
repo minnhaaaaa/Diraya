@@ -336,6 +336,38 @@ const savedWork = {
   background: { actors: ["one@example.test"], until: "2098-06-14T08:00:00.000Z" },
 };
 
+test("new setups allow group collaboration without entering a chat, and saved settings reopen in Arabic", async ({ page }) => {
+  const { server, setupUrl, show } = await serveSetup();
+  try {
+    await show({ ...connected, workFeatures });
+    await page.goto(setupUrl);
+    await expect(page.getByLabel("Allow collaboration in all eligible Teams group chats")).toBeChecked();
+    await expect(page.getByText(/delegated Chat.ReadBasic/)).toBeVisible();
+    await expect(page.getByLabel("Teams chat link or ID")).toHaveCount(0);
+    await page.getByLabel(/I approve sending/).check();
+    await page.getByLabel("SharePoint site URL").fill("https://test.sharepoint.com");
+    await page.route(setupUrl + "/settings", route => route.fulfill({ status: 204 }));
+    const submitted = page.waitForRequest(setupUrl + "/settings");
+    await page.getByRole("button", { name: "Save and start setup" }).click();
+    const form = new URLSearchParams((await submitted).postData()!);
+    expect(JSON.parse(form.get("work")!)).toEqual({ autoGroups: true });
+
+    await show({ ...connected, workFeatures, work: { autoGroups: true }, provider: "cloudflare", version: 1,
+      site: "https://test.sharepoint.com", phase: "active", appReady: true, workerReady: true });
+    await page.setViewportSize({ width: 320, height: 852 });
+    await page.goto(setupUrl + "?lang=ar&panel=team");
+    await expect(page.getByText("كل المحادثات الجماعية المؤهلة")).toBeVisible();
+    await page.getByRole("link", { name: "إدارة إعدادات العمل" }).click();
+    const collaboration = page.getByLabel("السماح بالتعاون في كل محادثات Teams الجماعية المؤهلة");
+    await expect(collaboration).toBeChecked();
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
+    await collaboration.uncheck();
+    expect(JSON.parse(await page.locator("input[name=work]").inputValue())).toEqual({});
+  } finally {
+    server.disconnect();
+  }
+});
+
 test("work settings post one optional policy and preserve independent scopes, explicit actions and expiry", async ({ page }) => {
   const { server, setupUrl, show } = await serveSetup();
   const { actions: [action], groups: [group], chats: [chat], background } = savedWork;
@@ -346,6 +378,7 @@ test("work settings post one optional policy and preserve independent scopes, ex
     const work = async () => JSON.parse(await page.locator("input[name=work]").inputValue());
     const valid = () => page.locator("input[name=work]").evaluate(el => el.closest("form")!.checkValidity());
     await expect(page.getByText("Shared assignments")).toBeVisible();
+    await page.getByLabel("Allow collaboration in all eligible Teams group chats").uncheck();
     expect(await work()).toEqual({});
     await page.getByLabel("AI provider").selectOption("cloudflare");
     await page.getByLabel(/I approve sending/).check();
@@ -415,6 +448,7 @@ test("adding a group keeps the existing employees, manual installation and reten
     await page.goto(setupUrl);
     await page.getByRole("link", { name: "Organisation settings" }).click();
     await expect(page.getByText("Access stays limited to the selected employees.")).toBeVisible();
+    await expect(page.getByLabel("Allow collaboration in all eligible Teams group chats")).not.toBeChecked();
     await page.getByRole("button", { name: "Add Teams group" }).click();
     const { id, key, label } = savedWork.groups[0];
     await page.getByLabel("Display name").fill(label);
@@ -458,6 +492,10 @@ test("work settings show only available options, keep oversized submissions loca
     await expect(page.getByText(/إزالة أذونات العمل في الخلفية/)).toBeVisible();
     await expect(page.getByLabel("حسابات المشاركين")).toBeVisible();
     expect(JSON.parse(await page.locator("input[name=work]").inputValue())).toEqual(savedWork);
+    const autoGroups = page.getByLabel("السماح بالتعاون في كل محادثات Teams الجماعية المؤهلة");
+    await expect(autoGroups).not.toBeChecked();
+    await autoGroups.check();
+    expect(JSON.parse(await page.locator("input[name=work]").inputValue())).toEqual({ ...savedWork, autoGroups: true });
     await page.getByLabel("عنوان المستند").fill("قرار");
     await page.getByText("إزالة البريد", { exact: true }).click();
     const revised = JSON.parse(await page.locator("input[name=work]").inputValue());

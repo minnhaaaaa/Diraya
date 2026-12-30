@@ -2,11 +2,11 @@ import type { Roster } from "./collaboration.ts";
 
 // Resolve people by their tenant and Entra user ID, never by display name,
 // email address or the chat-specific membership ID. No chat history is read.
-export function teamsRoster(
+export function teamsGroup(
   delegated: (tenant: string, actor: string) => Promise<string>,
   request: typeof fetch = fetch,
-): Roster {
-  return async ({ tenant, actor, destination }) => {
+) {
+  return async ({ tenant, actor, destination }: Parameters<Roster>[0]) => {
     const unavailable = "Teams membership unavailable";
     if (!destination || /^\.+$/.test(destination)) throw new Error(unavailable);
     const root = "https://graph.microsoft.com/v1.0/chats/" + encodeURIComponent(destination);
@@ -27,6 +27,7 @@ export function teamsRoster(
     if (chat?.id !== destination || chat.chatType !== "group" || chat.tenantId !== tenant)
       throw new Error(unavailable);
     const members: string[] = [];
+    const names = new Map<string, string>();
     const seen = new Set<string>();
     const endpoint = root + "/members";
     let url = endpoint;
@@ -44,6 +45,7 @@ export function teamsRoster(
         )
           throw new Error(unavailable);
         members.push(row.userId);
+        if (typeof row.displayName === "string") names.set(row.userId, row.displayName);
       }
       const next = page["@odata.nextLink"];
       if (next === undefined) break;
@@ -51,6 +53,15 @@ export function teamsRoster(
       url = next;
     }
     if (!members.includes(actor) || new Set(members).size !== members.length) throw new Error(unavailable);
-    return members;
+    const topic = typeof chat.topic === "string" ? chat.topic : undefined;
+    return { members, topic, names };
   };
+}
+
+export function teamsRoster(
+  delegated: (tenant: string, actor: string) => Promise<string>,
+  request: typeof fetch = fetch,
+): Roster {
+  const inspect = teamsGroup(delegated, request);
+  return async where => (await inspect(where)).members;
 }

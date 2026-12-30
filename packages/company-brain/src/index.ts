@@ -35,7 +35,7 @@ export type {
   LibraryEvent,
 } from "./microsoft365.ts";
 export { teamsRoster } from "./teams.ts";
-export { collaborationCards, submitCollaboration } from "./cards.ts";
+export { citationUrl, collaborationCards, submitCollaboration } from "./cards.ts";
 import { personalMessages, isMessageKey, type MicrosoftMessages, type MessageSource } from "./messages.ts";
 import type { ConnectedMessages } from "./connected.ts";
 export type { ConnectedMessages, ConnectedGrant } from "./connected.ts";

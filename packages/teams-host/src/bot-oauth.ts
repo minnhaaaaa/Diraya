@@ -87,7 +87,7 @@ export function botOAuth(
     return result;
   }
 
-  async function grant(to: Address, options: { code?: string; assertion?: string }): Promise<{ token: string; until: number } | null> {
+  async function grant(to: Pick<Address, "actor" | "from">, options: { code?: string; assertion?: string }): Promise<{ token: string; until: number } | null> {
     const { code, assertion } = options;
     if ((code !== undefined && !tokenValue(code)) || (assertion !== undefined && !tokenValue(assertion)))
       throw new Error("Invalid Teams sign-in input");
@@ -107,7 +107,7 @@ export function botOAuth(
 
   return {
     connectionName, resource,
-    get: (to: Address, code?: string) => grant(to, { code }),
+    get: (to: Pick<Address, "actor" | "from">, code?: string) => grant(to, { code }),
     exchange: (to: Address, assertion: string) => grant(to, { assertion }),
   };
 }

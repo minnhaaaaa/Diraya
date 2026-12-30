@@ -8,6 +8,7 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import {
   assignmentMemory,
   companyBrain,
+  citationUrl,
   teamsRoster,
   sourceManagement,
   collaborationCards,
@@ -17,6 +18,20 @@ import {
   type SharedRef,
 } from "../src/index.ts";
 import { pdf } from "./pdf.ts";
+
+test("Teams citation links request the cited PDF page without changing source or message URLs", () => {
+  const url = "https://unit.sharepoint.com/Shared%20Documents/Guide.PDF?web=1";
+  const page = { title: "Guide.PDF", url, page: 3, version: "v1", partial: false };
+  assert.equal(citationUrl(page), url + "#page=3");
+  assert.equal(page.url, url);
+  assert.equal(citationUrl({ ...page, url: url + "#page=1" }), url + "#page=3");
+  assert.equal(citationUrl({ ...page, url: url + "#section" }), url + "#section");
+  assert.equal(citationUrl({ ...page, source: "outlook", attachment: true }), url);
+  assert.equal(citationUrl({ ...page, url: "https://unit.sharepoint.com/doc" }), "https://unit.sharepoint.com/doc");
+  assert.equal(citationUrl({ ...page, page: 0 }), url);
+  assert.throws(() => citationUrl({ ...page, url: "https://name@unit.sharepoint.com/Guide.pdf" }));
+  assert.throws(() => citationUrl({ ...page, url: "http://unit.sharepoint.com/Guide.pdf" }));
+});
 
 const tenant = "tenant";
 const owner = "owner",
