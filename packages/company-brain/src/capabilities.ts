@@ -99,10 +99,11 @@ export function capabilityDiscovery(
     const ready = [models.plan, models.generate, models.verify].every((f) => typeof f === "function");
     // Personal messages are available only on explicit foreground requests.
     if (messages && ready && !turn.group && !turn.background && turn.groupVersion === "0") {
-      for (const source of policy.tools.filter(isMessage)) {
-        const stamp = await messages.available(source, request, turn.check);
-        if (stamp) stamps.set(source, stamp);
-      }
+      // The sources have independent user grants. Preserve policy order even
+      // when a faster provider completes first.
+      const grants = await Promise.all(policy.tools.filter(isMessage).map(async source =>
+        [source, await messages.available(source, request, turn.check)] as const));
+      for (const [source, stamp] of grants) if (stamp) stamps.set(source, stamp);
     }
     async function checkSource() {
       if (view && !(await view.connected("generate"))) throw new Error(stopped);
@@ -157,9 +158,9 @@ export function capabilityDiscovery(
     async function report(): Promise<CapabilityReport> {
       if (!tools.length) return unavailable();
       const pages = tools.includes("procedure") ? await procedures() : new Map<string, Passage>();
-      const personal: MessageSource[] = [];
-      for (const [source, stamp] of stamps)
-        if ((await messages!.available(source, request, turn.check)) === stamp) personal.push(source);
+      const personal = (await Promise.all([...stamps].map(async ([source, stamp]) =>
+        await messages!.available(source, request, turn.check) === stamp ? source : undefined)))
+        .filter((source): source is MessageSource => !!source);
       const documents = !!pages.size || tools.includes("search");
       if (!documents && !personal.length) return unavailable();
       await checkSource();

@@ -114,8 +114,11 @@ export function assignmentMemory({ db, chat, current, authorize, allowText }: Se
 
   async function guard(actions: Access | Access[], id?: string) {
     await current?.();
-    for (const action of typeof actions === "string" ? [actions] : actions)
-      if ((await authorize(identity, action, id)) !== true) throw new Error(unavailable);
+    // The read, answer and orchestration decisions are independent. Resolve
+    // them together so the host can check one current tenant revision.
+    const required = typeof actions === "string" ? [actions] : actions;
+    const decisions = await Promise.all(required.map(action => authorize(identity, action, id)));
+    if (!decisions.every(ok => ok === true)) throw new Error(unavailable);
   }
 
   async function screenText(value: string) {

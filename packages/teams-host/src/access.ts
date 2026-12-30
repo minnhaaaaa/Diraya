@@ -1,7 +1,9 @@
 import { isGroupChatId } from "./group-discovery.ts";
-import { selectedResources, type ProcessRole, type ProductionHost } from "@diraya/company-brain";
+import { coalesceChecks } from "../../company-brain/src/db.ts";
+import type { ProcessRole, ProductionHost } from "@diraya/company-brain";
 import type { Session, Settings } from "./deployment.ts";
-import { destination, mailbox } from "./permissions.ts";
+import { destination } from "./permissions.ts";
+import { configuredSources, personalChoices, personalGrant } from "./personal.ts";
 
 type Host = ProductionHost<Session>;
 export function access(
@@ -11,7 +13,8 @@ export function access(
   enrolled?: Settings["enrolled"],
 ) {
   const { db, tenant, drives, accounts, policy, limits, request } = settings;
-  const enabled = (actor: string) => settings.eligible(tenant, actor);
+  const configured = role === "application" ? configuredSources(settings) : [];
+  const enabled = coalesceChecks((actor: string) => settings.eligible(tenant, actor));
   // Readers can be idle. Their own delegated grants are refreshed by fileReader,
   // which checks directory membership again before every SharePoint request.
   const selected = enrolled ? (actor: string) => enrolled(tenant, actor) : enabled;
@@ -103,13 +106,14 @@ export function access(
     const route = personal ? destination(policy, q.actor, q.purpose) : undefined;
     if (personal && q.purpose.startsWith("Approved assignment ") && (!route || role !== "application"))
       return null;
+    const choices = personal && configured.length ? await personalChoices(db, tenant, q.actor) : undefined;
+    const enabledSources = configured.filter(source => choices?.enabled.includes(source));
+    if (route?.mail && !enabledSources.includes("outlook")) return null;
     return {
       ...limits,
-      revision: JSON.stringify([limits.revision, policy?.revision]),
+      revision: JSON.stringify([limits.revision, policy?.revision, ...(choices ? [choices.revision] : [])]),
       tools: limits.tools.filter((tool) => {
-        if (tool === "outlook") return personal && policy?.outlook === true;
-        if (tool === "teams") return personal && !!policy?.chats?.length;
-        return ["search", "procedure", "review"].includes(tool);
+        return ["search", "procedure", "review", ...enabledSources].includes(tool);
       }),
       ...(limits.maxReplans
         ? { humanInput: { responder: q.actor, ...(backup ? { escalateTo: backup } : {}) } }
@@ -128,7 +132,7 @@ export function access(
     };
   };
   const microsoftMessages: Host["brain"]["microsoftMessages"] =
-    policy && role === "application" && (policy.outlook || policy.chats?.length)
+    configured.some(source => source === "teams" || source === "teamsChannels" || source === "outlook")
       ? {
           request,
           async delegated(org, source, q) {
@@ -139,19 +143,20 @@ export function access(
               !limits.tools.includes(source)
             )
               return null;
-            const token = await reader(q.actor);
-            if (!token) return null;
-            const resources = (await selectedResources(db, tenant, source)).filter((id) =>
-              source === "teams"
-                ? policy.chats?.some((chat) => chat.id === id)
-                : policy.outlook && id === mailbox,
-            );
-            return resources.length
-              ? { tenant, actor: q.actor, revision: policy.revision, resources, token }
-              : null;
+            return personalGrant(settings, q.actor, source);
           },
         }
       : undefined;
+  function connected(source: "gmail" | "slack"): Host["brain"]["gmail"] {
+    if (!configured.includes(source)) return;
+    return {
+      request,
+      async delegated(org, q) {
+        if (org !== tenant || q.audience.length !== 1 || q.audience[0] !== q.actor) return null;
+        return personalGrant(settings, q.actor, source);
+      },
+    };
+  }
   const collaboration: Host["teams"]["collaboration"] = policy?.autoGroups || policy?.groups?.length
     ? {
         request,
@@ -182,8 +187,8 @@ export function access(
             source === "outlook" &&
             audience.includes(contributor) &&
             (phase !== "search" || (chat.kind === "personal" && chat.actor === contributor)) &&
-            !!(await reader(contributor)) &&
-            (await selectedResources(db, tenant, source)).includes(mailbox) &&
+            role === "application" &&
+            !!(await personalGrant(settings, contributor, source)) &&
             (excerpt === undefined || (await settings.allowText(excerpt)))
           );
         },
@@ -215,5 +220,6 @@ export function access(
         return rows.length === 1 && !!(await reader(target.actor));
       }
     : undefined;
-  return { authorize, orchestration, microsoftMessages, collaboration, authorizeBackground, reader, group };
+  return { authorize, orchestration, microsoftMessages, gmail: connected("gmail"), slack: connected("slack"),
+    collaboration, authorizeBackground, reader, group };
 }

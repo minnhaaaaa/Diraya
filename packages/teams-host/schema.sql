@@ -77,6 +77,28 @@ CREATE TABLE IF NOT EXISTS teams_deliveries (
 );
 CREATE INDEX IF NOT EXISTS teams_deliveries_age ON teams_deliveries (created_at);
 
+-- A missing decision grants nothing. A signed-in employee can submit only
+-- the most recent private settings card. Neither tokens nor personal content
+-- belong here. A new revision invalidates previously authorised evidence.
+CREATE TABLE IF NOT EXISTS teams_personal_choices (
+  tenant text NOT NULL,
+  actor text NOT NULL,
+  revision uuid,
+  decided_at timestamptz,
+  enabled text[] NOT NULL DEFAULT '{}',
+  prompt uuid,
+  conversation text,
+  offered text[] NOT NULL DEFAULT '{}',
+  prompt_until timestamptz,
+  PRIMARY KEY (tenant, actor),
+  CHECK (enabled <@ ARRAY['teams','teamsChannels','outlook','gmail','slack']),
+  CHECK (offered <@ ARRAY['teams','teamsChannels','outlook','gmail','slack']),
+  CHECK (revision IS NOT NULL OR cardinality(enabled)=0),
+  CHECK ((revision IS NULL) = (decided_at IS NULL)),
+  CHECK ((prompt IS NULL) = (conversation IS NULL)),
+  CHECK ((prompt IS NULL) = (prompt_until IS NULL))
+);
+
 -- Only a Bot Connector response may supply the message to update. No card
 -- contents, tokens or mailbox text survive in this delivery record.
 CREATE TABLE IF NOT EXISTS teams_boards (

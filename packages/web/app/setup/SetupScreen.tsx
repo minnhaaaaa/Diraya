@@ -165,9 +165,9 @@ function AdminSetup({ admin, lang, editing }: { admin: Admin; lang: Language; ed
         <StackSimple aria-hidden />{t("Manage sources", "إدارة المصادر")}
         {admin.indexRequested && <small>{t("Check source sync", "التحقّق من المزامنة")}</small>}
       </a>}
-      {(work?.outlook || !!work?.chats?.length) && <p>{t(
-        "Select Outlook or the approved chats in Manage sources to enable private search.",
-        "حدّد Outlook أو المحادثات المعتمدة في إدارة المصادر لتفعيل البحث الخاص.",
+      {(work?.outlook || work?.gmail || work?.personalChats || !!work?.chats?.length || !!work?.channels?.length || !!work?.slack?.length) && <p>{t(
+        "Choose which approved mailboxes, chats and channels to enable in Manage sources.",
+        "اختر صناديق البريد والمحادثات والقنوات المعتمدة التي تريد تفعيلها في إدارة المصادر.",
       )}</p>}
       {watchInstructions}
       <div className="setup-maintenance">

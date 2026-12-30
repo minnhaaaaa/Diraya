@@ -1,8 +1,8 @@
 # Diraya Teams host
 
-Verifies Teams activities, connects employees to [Company Brain](../company-brain/README.md), and delivers cited answers, shared boards and private approvals.
+Verifies Teams activities, connects employees to [Company Brain](../company-brain/README.md), and delivers cited chat answers, progress updates and private approvals.
 
-> **Integration status.** [Controlled checks](../../TEAM.md#production-orchestration-in-teams) exercise production code with simulated Microsoft and model replies. Live Microsoft 365 acceptance is pending.
+> **Trial status.** Two employees tested shared SharePoint answers in Teams. Test 2 also opened the right PDF page from a new chat reply. The [two-employee check on the chat build, personal source connections and five-second target](../../TEAM.md#employee-source-access-and-response-time) remain open.
 
 For [self-service installation](../../deploy/azure/onboarding.md#automatic-teams-installation), publish or approve the reviewed package first. Use the manifest's `TEAMS_APP_ID` for `teamsManifestId` and its `BOT_APP_ID` for the Microsoft application identity. IT can then request and verify personal installations from setup. The same page covers [provider credentials and the optional free account](../../deploy/azure/onboarding.md#ai-connections).
 
@@ -22,11 +22,11 @@ In the demo, Sara can open the supplier agreement and Omar cannot. Both ask abou
 
 ## Employee sign-in
 
-An eligible employee can say hello in English or Arabic without starting a document search. For actual work, Diraya uses the employee’s own access in personal or eligible group chats. Teams channels remain unsupported.
+An eligible employee can say hello in English or Arabic without starting a document search. For actual work, Diraya uses the employee’s own access in personal or eligible group chats. Employees can search approved Teams channel messages privately. The bot itself runs in personal and group chats.
 
 1. The host verifies the Bot Connector, directory, employee, conversation and text. It checks the current employee session, then [Microsoft’s token service](src/bot-oauth.ts) for a reusable read grant. Graph must identify the same member as the verified Teams activity.
 2. Without a usable grant, the host saves the first question for up to ten minutes and sends a [Microsoft OAuth card](src/replies.ts). Teams tries single sign-on using the employee’s existing session. In a group, the card targets only that employee.
-3. A silent assertion must pass [signature, audience, tenant, employee, scope and expiry checks](src/entra.ts). The read-only pilot exchanges it with Microsoft’s Bot Token Service. Extra delegated scopes for mail, history or writes still use [on-behalf-of exchange](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-on-behalf-of-flow) for the specific employee. Keep these scopes off the shared read connection.
+3. A silent assertion must pass [signature, audience, tenant, employee, scope and expiry checks](src/entra.ts). The read-only pilot exchanges it with Microsoft’s Bot Token Service. The [private source flow](#private-source-setup) asks for separate access to message history and email. Keep these scopes off the shared read connection.
 4. If Microsoft requires interaction, Teams can show **Sign in with Microsoft**. A verification code or token notification triggers a fresh lookup at Microsoft. The host checks the returned identity and eligibility again before resuming the original question. A button cannot supply a Graph credential. The read-only connection alone cannot grant extra actions.
 
 [PostgreSQL](src/signins.ts) allows one open prompt per employee and chat. While sign-in is pending the employee may need to resend a second question. A duplicate callback cannot start the saved question again. A lost card receipt keeps the original prompt valid. If the token exchange response is lost, Diraya checks Microsoft’s token store for the same sender. It verifies the returned identity with Graph. A missing grant leaves the question available for the Microsoft button. Temporary verification failures also leave it pending. A mismatched identity closes the prompt. Question text is cleared on completion or terminal failure. Expired rows cannot be resumed and are removed at the next sign-in request. A process crash after consuming a prompt but before answering may require a new question.
@@ -43,7 +43,7 @@ These settings describe a single organisation. For a shared host, [register each
 
 [createHost](src/production.ts) is the module that the [application and worker](../company-brain/README.md#start-the-application-and-worker) load through [host.mjs](../company-brain/host.mjs). Teams messages arrive at `POST /api/teams`.
 
-1. Run the Company Brain's `pnpm db:migrate`, then `pnpm db:migrate` in this package with the same migration credential. Give the runtime role select, insert, update and delete on `teams_sign_ins`, `teams_deliveries` and `teams_boards`. Reapply the [runtime grants](../../deploy/azure/runtime-grants.sql) after upgrading.
+1. Run the Company Brain's `pnpm db:migrate`, then `pnpm db:migrate` in this package with the same migration credential. Give the runtime role select, insert, update and delete on `teams_sign_ins`, `teams_deliveries` and `teams_boards`. Grant select, insert and update on `teams_personal_choices`. Reapply the [runtime grants](../../deploy/azure/runtime-grants.sql) after upgrading.
 2. Supply the Company Brain's settings and the ones below through the hosting environment. Never put them in the repository.
 
 | Setting | Value |
@@ -68,7 +68,26 @@ Set `DIRAYA_ADMIN_ORIGIN` to the exact public HTTPS origin without a trailing sl
 
 The [server](src/admin.ts) uses a single-use state, nonce and PKCE, checks the signed ID token and administrator list, and keeps Graph access tokens in process memory. The browser receives an opaque, secure HTTP-only cookie. Sessions end when the token expires, after at most one hour, at the next sign-in for that admin or on restart. Use one replica. Each page load and submission checks the delegated subject. A profile change requires a fresh deployment.
 
-At `/admin/sources`, only registered SharePoint libraries visible to the signed-in administrator and the service are selectable. The worker polls committed changes. When the policy enables Outlook or Teams, admins can independently select the personal mailbox option and individual registered chats. These options do not establish employee consent. Live consent and withdrawal checks in the Microsoft 365 trial are pending.
+At `/admin/sources`, the administrator can select only registered SharePoint libraries that both their account and the service can access. The worker polls committed changes.
+
+### Private source setup
+
+1. In a self-service organisation, open **Organisation settings → Work settings → Private search**. Choose only the sources employees may connect. These settings start off. Group collaboration and private message search have separate controls.
+2. Save the settings. In **Manage sources**, choose **Configure** for each approved source, select its resources and save. Removing a resource or disconnecting a source blocks future use of its evidence. The page shows the organisation's choices. It cannot confirm an employee's consent.
+3. Diraya offers the available sources in the first **private** Teams conversation. If you ignore the prompt, all options stay off and the prompt expires after 30 minutes. It will not interrupt later questions. To return later, say “privacy settings” or “إعدادات الخصوصية”. To connect, select **Save choices** and use the provider buttons. Complete sign-in using the same Microsoft work account. A saved preference alone grants no access. Ask for privacy settings again to reconnect or **Turn all off**. Company document search still works with every personal source off.
+4. Ask a question whose answer appears in one approved message. Verify the citation opens the original post, reply or email. Check that an employee without access cannot retrieve that evidence. Disable the source and repeat. No message bodies enter the shared company index.
+
+| Source and platform tool | Administrator choice | Employee access |
+|---|---|---|
+| Teams chats · `teams` | Check **Allow employees to search their own Teams chats** and select the corresponding resource in Manage sources. For a smaller scope, leave that box off and add named chat links. | `Chat.Read` under the employee's own identity |
+| Teams channels · `teamsChannels` | Add the Teams channel link and a display name. The link must identify both the team and the channel. Select each allowed channel separately. | Delegated `ChannelMessage.Read.All`, filtered to approved channels |
+| Outlook · `outlook` | Allow each employee's own mailbox and select it in Manage sources. | `Mail.Read` for search |
+| Gmail · `gmail` | Allow each employee's own mailbox and enter the approved Google Workspace domain. | A verified Google account in that domain with `gmail.readonly` |
+| Slack · `slack` | Copy public channel addresses from `app.slack.com/client` in a single approved workspace. | A user grant for `search:read.public` in that workspace |
+
+The platform profile controls which options appear. Gmail and Slack also require configured provider clients. If a client becomes unavailable, the administrator can retain or remove its saved choices. New choices for that provider are blocked until the connection returns.
+
+[Microsoft Search](https://learn.microsoft.com/en-us/graph/search-concept-chat-messages) supplies candidate identifiers. Diraya filters the first 25 results against the approved resources, then reads up to six messages with the employee’s token. A [channel message or reply](https://learn.microsoft.com/en-us/graph/api/chatmessage-get?view=graph-rest-1.0) must match the approved team, channel and parent thread. Missing identifiers can limit results. Diraya rechecks the original text and version before returning an answer.
 
 ## Teams assignments
 
@@ -82,24 +101,28 @@ Use the same versioned `DIRAYA_TEAMS_POLICY` JSON object for the application and
 | `autoGroups` | Set to `true` to let eligible employees use existing Teams groups where Diraya is present. New organisation setup selects this by default. Existing configurations keep their saved scope. |
 | `groups` | Optional named destinations, each with a short `key`, exact chat `id`, unique `label` and optional `backup` employee object ID for takeover and escalation |
 | `people` | Optional employee `id` and unique `label` pairs for cards. Otherwise preview cards use current Graph display names when available, with the verified ID as a fallback |
-| `outlook`, `chats` | Enable the employee's own Outlook mailbox with `true` and register allowed Teams history by `id` and `label`. Group sharing and chat search are separate choices |
+| `personalChats`, `chats` | Use `personalChats: true` for the employee's own chats or supply named `chats` with `id` and `label`. The two modes are mutually exclusive. The reserved resource `employee-chats` cannot be entered as a chat ID. |
+| `channels` | Teams channels with a unique `label` and `id` in `<team-guid>:<channel-id>` form |
+| `outlook` | Set to `true` to allow the employee's own Outlook mailbox |
+| `gmail`, `gmailDomain` | Set `gmail` to `true` with the exact lower-case Google Workspace domain. Both mailbox providers use the per-employee resource `me`. |
+| `slack` | Approved public channels with a unique `label` and `id` in `<workspace-id>:<channel-id>` form. Use one workspace. |
 | `shareMail` | Optional explicit permission to offer Outlook excerpt sharing. Requires Outlook search and an approved group. Leave off until the organisation permits this disclosure |
 | `actions` | Private routes with a unique `key`, approved employee IDs in `actors`, an approval window in `minutes` from assignment creation and `documents`, `mail` or both |
 | `background` | Approved employee IDs in `actors` and a UTC ISO timestamp in `until`. Omit unless assignment polling and offline access are configured |
 
-The organisation profile sets the operation and cost limits. Enable `read`, `generate` and `limits.allowIntake` for assignments. Enable the specific `limits.tools` allowed for research. The available tools include `search`, `review`, `procedure` when a governed procedure source exists, `teams` and `outlook`. The planner still checks each capability against the current evidence. Positive `maxReplans` enables clarification and replanning. The profile controls specialist coordination with `allowSpecialistHelp`. Configure the provider, budgets and concurrency before testing.
+The organisation profile sets the operation and cost limits. Enable `read`, `generate` and `limits.allowIntake` for assignments. Enable the specific `limits.tools` allowed for research. The available tools include `search`, `review`, `procedure` when a governed procedure source exists, `teams`, `teamsChannels`, `outlook`, `gmail` and `slack`. The planner still checks each capability against the current evidence. Positive `maxReplans` enables clarification and replanning. The profile controls specialist coordination with `allowSpecialistHelp`. Configure the provider, budgets and concurrency before testing.
 
 ### Employee and group access
 
-The sign-in broker requests delegated `Files.Read.All`. For [group membership](https://learn.microsoft.com/en-us/graph/api/chat-list-members?view=graph-rest-1.0) it requests `Chat.ReadBasic`, or `Chat.Read` when [chat search](https://learn.microsoft.com/en-us/graph/search-concept-chat-messages) is configured. Outlook uses `Mail.Read` or `Mail.ReadWrite` for permitted draft creators. Only approved senders request `Mail.Send`. Mail routes add `User.Read` for mailbox verification and Word routes add `Files.ReadWrite.All`. Review these scopes with the tenant administrator. Verify [Teams SSO](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/authentication/bot-sso-overview) with both employees before the group run.
+The sign-in broker requests delegated `Files.Read.All`. For [group membership](https://learn.microsoft.com/en-us/graph/api/chat-list-members?view=graph-rest-1.0) it requests `Chat.ReadBasic`. A separate Microsoft connection checks `User.Read` and requests only the message sources the employee selects. Authorised mail actions offer a separate choice for `Mail.ReadWrite` for drafts or `Mail.Send` for sending. Word routes add `Files.ReadWrite.All`. Review these scopes with the tenant administrator. Verify [Teams SSO](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/authentication/bot-sso-overview) with both employees before the group run.
 
-1. Sign in at `/admin/sources` and select the authorised library, Outlook and individual history chats independently. The Outlook selection `me` always means the signed-in employee. Message search retrieves and reopens records through Graph. Private records never enter the shared company index.
-2. Start an assignment in a personal chat. Use `/resume` in that same chat to reopen the most recent available assignment. With group collaboration enabled, mention Diraya in the destination group with `/work`, then send `/share` in private within ten minutes. If more than one group is available, use the key shown for the intended group. The preview shows the objective, destination and current people. Named groups also support `/share <group-key>`. Confirm privately. No prior private conversation is copied to the group.
-3. Mention Diraya in the approved group with `/work` to open or refresh the most recently updated board. A verified bot receipt identifies the card for subsequent edits. The forms support work items, blockers, corrections, decisions and progress. Ask a question in the group for a shared answer. Each reader needs live access to shared evidence. Sign each participant in first.
-4. Use `/run` for the overall goal or sole item, or `/run <number>` for a specific board item. The service enforces dependencies. The lead can use `/pause`, `/resume`, `/handoff <employee-object-id>` and `/cancel`. Only the configured backup can use `/takeover`. Group commands use the latest shared assignment in that chat. Confirm the board before changing it.
-5. After using `/work` in one eligible group, send `/contribute <question>` privately to preview a cited passage. Use `/contribute <group-key> <question>` for an explicit choice. When specifically enabled, `/mail <group-key> <search phrase> | <exact excerpt>` requires one matching email and a separate private confirmation. Refresh the group board with `/work`. Use `/ask <finding-number> <question>` to ask about a finding, or `/withdraw <finding-number>` to withdraw your own. Current access is checked again when reading a finding. Changing consent blocks future disclosure. Previously delivered copies and client history cannot be recalled by this check.
+1. Select the authorised library in `/admin/sources`. Use [private source setup](#private-source-setup) only when message search is required.
+2. Start an assignment in a personal chat. Use `/resume` in that same chat to reopen the most recent available assignment. With group collaboration enabled, mention Diraya in the destination group and ask “Where are we?” or “وين وصلنا؟” Within ten minutes, say “Share this with my team” or “شارك هذا مع فريقي” in your personal chat. The shortcuts `/work` and `/share` still work. If more than one group is available, use the key shown for the intended group. The preview shows the objective, destination and current people. Named groups also support `/share <group-key>`. Confirm privately. No prior private conversation is copied to the group.
+3. Mention Diraya and ask “Any updates?” or “وريني آخر المستجدات”. Each request gets a new chat reply with the current progress. To change a task, say “update work” or “تحديث العمل” and choose the change in the form. After a restart, each reader may need to mention Diraya once so the service can verify their own file access.
+4. Use `/run` for the overall goal or sole item, or `/run <number>` for a specific task. The service enforces dependencies. The lead can use `/pause`, `/resume`, `/handoff <employee-object-id>` and `/cancel`. Only the configured backup can use `/takeover`. Group commands use the latest shared assignment in that chat. Check the current assignment before changing it.
+5. After using `/work` in one eligible group, send `/contribute <question>` privately to preview a cited passage. Use `/contribute <group-key> <question>` for an explicit choice. When specifically enabled, `/mail <group-key> <search phrase> | <exact excerpt>` requires one matching email and a separate private confirmation. Ask “show shared sources” or “اعرض المصادر المشتركة” in the group for the approved passages. Ask “What does the first source say about the deadline?” or “حسب المصدر الأول، متى الموعد؟” to focus on one visible finding. You can also use `/ask <finding-number> <question>` or `/withdraw <finding-number>` to withdraw your own. Current access is checked again when reading a finding. Changing consent blocks future disclosure. Previously delivered copies and client history cannot be recalled by this check.
 
-For direct PDF links the card includes the page number in the label and adds a [page hint](https://helpx.adobe.com/ca/acrobat/kb/link-html-pdf-page-acrobat.html) to the URL. Verify which page opens in the organisation’s Teams and SharePoint clients. The label remains available if a viewer ignores the hint.
+For direct PDF links the reply includes the page number in the label and adds a [page hint](https://helpx.adobe.com/ca/acrobat/kb/link-html-pdf-page-acrobat.html) to the URL. Verify which page opens in the organisation’s Teams and SharePoint clients. The label remains available if a viewer ignores the hint.
 
 ### Actions and recovery
 
@@ -147,7 +170,29 @@ Apply [schema.sql](schema.sql) after both Company Brain scripts. `teamsHost(...)
 
 [manifest.json](manifest/manifest.json) offers Diraya in personal chats and group chats and enables silent sign-in. Set `TEAMS_APP_ID`, `BOT_APP_ID`, `DIRAYA_WEBSITE_URL`, `DIRAYA_PRIVACY_URL` and `DIRAYA_TERMS_URL`, then run `pnpm run package` to write `dist/diraya.zip`.
 
+## Private source test coverage
+
+The [admin](test/admin.test.ts) and [onboarding](test/enrol.test.ts) tests passed 22 checks using controlled identity and directory responses. They cover default-off access, named and personal chat modes, approval boundaries across tenants, Google Workspace validation, public Slack channels from one workspace and retaining or removing unavailable integrations. The [Company Brain channel test](../company-brain/test/operations.test.ts) exercises approved post and reply citations, mismatched IDs, source changes and access withdrawal through simulated Graph responses. A revoked grant during generation returns `insufficient_evidence`.
+
+The [production](../company-brain/test/production.test.ts) and [source management](../company-brain/test/sources.test.ts) suites passed 27 checks after the expected source count changed from six to seven. The production web build passed. Four [focused Chromium tests](../web/setup.spec.ts) passed, including the personal chats switch, preservation of unavailable settings and removal on a 320-pixel Arabic screen.
+
+The [Teams integration checks](test/signin.test.ts) follow each of six source types from a private question to a new cited reply. They check that a post withdrawn during final verification stays hidden. The provider calls in these tests are simulated.
+
+Live acceptance for the new sources remains open. Test two employees with different access, private opt-in and withdrawal, receipt of a real citation, and the absence of private evidence in shared responses.
+
 ## Remaining acceptance checks
 
-- Test 1 installed the trial app, but the first live document question failed during employee authentication. Validate the new SSO flow in both clients after deploying it. Verify a cited answer, a required Microsoft interaction, a permission denial and a shared assignment.
+- Retest chat delivery with both employees active after restart. Verify the link, the page it opens, the absence of private excerpts in group replies and the time taken for every answer. Repeat after one employee has been idle for 12 minutes.
 - Production usage reporting and renewal of offline employee consent remain open.
+
+### Employee connection setup
+
+These connections run in the self-service application. Keep the app on one replica for this pilot. The short-lived sign-in handoff and provider access tokens live in the application process. Choices survive restart. Expiry or a restart requires the employee to reconnect in their private chat. The current session lasts up to one hour. No refresh token is requested for personal search.
+
+1. Migrate the Teams schema in each existing tenant database. Leave the closed pgvector template empty. [New tenant provisioning](../company-brain/src/provision.ts) installs the schema after cloning it. Apply the [runtime grants](../../deploy/azure/runtime-grants.sql) and the [tenant constraint](../../deploy/azure/bind-tenant.sql) for each populated directory. Verify the restricted role can select, insert and update `teams_personal_choices`. The table holds preferences and single-use prompt state. It contains no provider tokens or messages.
+2. Register the HTTPS web callback at `DIRAYA_ADMIN_ORIGIN` plus `/setup/sources/microsoft` for the existing work application. Use [Microsoft’s authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow). Each connection first verifies the original employee and tenant. The Teams bot keeps its baseline file and group membership scopes. Select the delegated search permissions needed for the enabled tools in the table above. **Connect Microsoft** requests read access only. A separate button can request any permitted mail action scopes. Every proposed draft or send still needs private approval.
+3. For Gmail, supply `DIRAYA_GMAIL_CLIENT_ID` and `DIRAYA_GMAIL_CLIENT_SECRET` through the application secret store. Register `/setup/sources/google` on the same origin. Leave both values unset until Workspace and AI processing approvals are in place. The [read-only Gmail scope](https://developers.google.com/workspace/gmail/api/auth/scopes) and [verified Workspace domain](https://developers.google.com/identity/openid-connect/openid-connect) are required. Google website sign-in credentials do not enable Gmail.
+4. For Slack, supply `DIRAYA_SLACK_CLIENT_ID` and `DIRAYA_SLACK_CLIENT_SECRET` through the application secret store when the workspace and app are approved for [Real-time Search](https://docs.slack.dev/reference/methods/assistant.search.context/). Register `/setup/sources/slack` on the same origin. The [user grant](https://docs.slack.dev/authentication/installing-with-oauth/) must match the configured workspace and the user returned by Slack. This release excludes private Slack channels, direct messages and file downloads.
+5. Keep authorization codes and ticket parameters out of proxy and access logs. Sign-in links expire in five minutes. Test the private choice card in both languages. Skip it and verify the employee can still ask about approved company files. Save a single choice, verify its source link, then use **Turn all off** while another lookup is running. The late result must stay private. Changing preferences invalidates the previous session grants. Provider-side consent can also be revoked in the provider’s own access settings.
+
+See the [employee sign-in checks](test/source-connections.test.ts). The isolated tests use signed test identities. Live provider approval, access withdrawal and message retrieval remain release checks.

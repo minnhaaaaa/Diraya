@@ -1,4 +1,5 @@
 import { application } from "./application-server.ts";
+import { coalesceChecks } from "./db.ts";
 import { compare } from "./playground.ts";
 import type { DirectorySession } from "./runtime.ts";
 import type { Setup, PlaygroundQuery } from "./setup-contract.ts";
@@ -103,13 +104,17 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
       !/^[\x21-\x7e]{1,2048}$/.test(env.DIRAYA_WORKERS_AI_TOKEN ?? "")))
     throw new Error("Check the dedicated Workers Free connection");
   if (role === "application") {
-    const { createSetup, watchConsent } = await import(new URL("../host.mjs", import.meta.url).href);
+    const { createSetup, watchConsent, personalSources } = await import(new URL("../host.mjs", import.meta.url).href);
     const credentials = { appId: env.DIRAYA_APP_ID, secret: env.DIRAYA_APP_SECRET, origin: env.DIRAYA_ADMIN_ORIGIN };
     const consent = watchConsent(credentials);
     issue = consent.issue;
     // Keep the token resolver out of Next's public route bindings.
     const { admin, ...routes } = createSetup({
       ...credentials, setupTenant, profile: template,
+      connections: {
+        gmail: !!(env.DIRAYA_GMAIL_CLIENT_ID?.trim() && env.DIRAYA_GMAIL_CLIENT_SECRET?.trim()),
+        slack: !!(env.DIRAYA_SLACK_CLIENT_ID?.trim() && env.DIRAYA_SLACK_CLIENT_SECRET?.trim()),
+      },
       manifest, freeAvailable: free,
       defaults: { gemini: env.DIRAYA_DEFAULT_GEMINI_MODEL, openai: env.DIRAYA_DEFAULT_OPENAI_MODEL,
         claude: env.DIRAYA_DEFAULT_CLAUDE_MODEL, grok: env.DIRAYA_DEFAULT_GROK_MODEL },
@@ -118,7 +123,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
     directory = admin;
     const busy = new Set<string>();
     setup = {
-      ...routes, watch: consent.handle,
+      ...routes, watch: consent.handle, personalSources,
       async playground(headers, version, query) {
         if (!directory || (query && headers.get("origin") !== credentials.origin)) return null;
         const session = await directory.resolve(headers);
@@ -147,7 +152,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
     const c = row?.config;
     if (row?.version !== version || row.phase !== "active" || !c?.database) throw new Error();
     if (c.provider === "cloudflare" && !free) throw new Error("Free tier unavailable");
-    const current = () => registry.current(r).catch(() => false);
+    const current = coalesceChecks(() => registry.current(r).catch(() => false));
     const settings = {
       DIRAYA_TENANT_ID: tenant, DIRAYA_APP_ID: env.DIRAYA_APP_ID, DIRAYA_APP_SECRET: env.DIRAYA_APP_SECRET,
       DIRAYA_BOT_TENANT_ID: env.DIRAYA_BOT_TENANT_ID,
@@ -156,6 +161,12 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
       DIRAYA_DATABASE_POOL_SIZE: String(size),
       DIRAYA_ADMIN_ORIGIN: role === "application" ? env.DIRAYA_ADMIN_ORIGIN : undefined,
       DIRAYA_SOURCE_ADMINS: role === "application" ? c.actor : undefined,
+      ...(role === "application" ? {
+        DIRAYA_GMAIL_CLIENT_ID: env.DIRAYA_GMAIL_CLIENT_ID,
+        DIRAYA_GMAIL_CLIENT_SECRET: env.DIRAYA_GMAIL_CLIENT_SECRET,
+        DIRAYA_SLACK_CLIENT_ID: env.DIRAYA_SLACK_CLIENT_ID,
+        DIRAYA_SLACK_CLIENT_SECRET: env.DIRAYA_SLACK_CLIENT_SECRET,
+      } : {}),
       DIRAYA_MEMBER_ACCESS: c.audience,
       ...organisationSettings(c, tenant, template),
       DIRAYA_RETENTION_DAYS: c.retentionDays, DIRAYA_MODEL_PROVIDER: c.provider,

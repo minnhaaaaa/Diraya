@@ -44,7 +44,7 @@ export async function compare({ db, host, http, library, profile, session, activ
   const selected = await selection(db, tenant, "sharepoint");
   if (tools.includes("search") && selected.resources.includes(scope.drive) &&
       await current(db, scope, embeddingSpace(models))) available.push("sharepoint");
-  for (const source of ["outlook", "teams", "gmail", "slack"] as const) {
+  for (const source of ["outlook", "teams", "teamsChannels", "gmail", "slack"] as const) {
     if (tools.includes(source) && (!query || query.source === source) &&
         await messages.available(source, request, check)) available.push(source);
   }

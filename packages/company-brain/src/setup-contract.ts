@@ -1,8 +1,13 @@
 export type WorkOptions = {
   outlook?: boolean;
+  gmail?: boolean;
+  gmailDomain?: string;
+  channels?: { id: string; label: string }[];
+  slack?: { id: string; label: string }[];
   shareMail?: boolean;
   autoGroups?: boolean;
   groups?: { key: string; id: string; label: string; backup?: string }[];
+  personalChats?: boolean;
   chats?: { id: string; label: string }[];
   actions?: {
     key: string;
@@ -14,7 +19,8 @@ export type WorkOptions = {
   background?: { actors: string[]; until: string };
 };
 export type WorkFeatures = {
-  outlook: boolean; chats: boolean; actions: boolean; background: boolean;
+  outlook: boolean; chats: boolean; channels: boolean; gmail: boolean; slack: boolean;
+  actions: boolean; background: boolean;
 };
 
 export type Provider = "openai" | "gemini" | "claude" | "grok" | "cloudflare";
@@ -60,7 +66,7 @@ export type SetupView = { state: "signed-out" } | {
   sourcesUrl?: string;
 };
 
-export type PlaygroundSource = "sharepoint" | "outlook" | "teams" | "gmail" | "slack";
+export type PlaygroundSource = "sharepoint" | "outlook" | "teams" | "teamsChannels" | "gmail" | "slack";
 export type PlaygroundQuery = { question: string; source: PlaygroundSource };
 export type PlaygroundResult = {
   baseline: string;
@@ -72,6 +78,7 @@ export type Playground = (headers: Headers, version: number, query?: PlaygroundQ
 
 export type Setup = {
   playground?: Playground;
+  personalSources?(request: Request): Promise<Response>;
   watch?(request: Request): Promise<Response>;
   view(headers: Headers): Promise<SetupView | undefined>;
   signIn(request: Request): Promise<Response>;

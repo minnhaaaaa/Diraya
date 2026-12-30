@@ -5,7 +5,7 @@ import { createSetup } from "../src/enrol.ts";
 import type { EnrolSession } from "../src/enrol-auth.ts";
 import type { SetupProfile } from "../src/enrol-work.ts";
 import type { WorkOptions } from "../../company-brain/src/setup-contract.ts";
-import { scopes, teamsPolicy } from "../src/permissions.ts";
+import { policyResources, scopes, teamsPolicy } from "../src/permissions.ts";
 
 const origin = "https://diraya.example";
 const tenant = "11111111-1111-4111-8111-111111111111";
@@ -379,7 +379,7 @@ test("setup verifies named actors and folders, returning only editable fields in
     assert.deepEqual(scopes(policy, actor), ["Files.Read.All", "Chat.Read", "Mail.Read"]);
     const adminView = await view();
     assert.ok(adminView?.state === "admin");
-    assert.deepEqual(adminView.workFeatures, { outlook: true, chats: true, actions: true, background: true });
+    assert.deepEqual(adminView.workFeatures, { outlook: true, chats: true, channels: false, gmail: false, slack: false, actions: true, background: true });
     assert.deepEqual(adminView.work, assignment);
     assert.doesNotMatch(JSON.stringify(adminView), /secret|apiKey|database|policy|setup-1|default"|"members"/);
     assert.ok(!JSON.stringify(adminView).includes(employee));
@@ -432,14 +432,91 @@ test("organisation collaboration needs no group list and requests membership wit
   assert.equal(rows.get(tenant)?.config?.work, undefined);
 });
 
+test("setup scopes private search by source, directory, workspace and named resource without reading messages", async () => {
+  const configured: SetupProfile = { ...profile, limits: { ...profile.limits,
+    tools: ["outlook", "teams", "teamsChannels", "gmail", "slack"] } };
+  const connections = { gmail: true, slack: true };
+  const { rows, view, submit, data } = fixture(true, { profile: configured, connections });
+  const channelId = "19:allowed@thread.tacv2";
+  const link = "https://teams.cloud.microsoft/l/channel/" + encodeURIComponent(channelId) +
+    "/Updates?groupId=" + appId + "&tenantId=" + tenant;
+  const channels = (id: string) => [{ id, label: "التحديثات" }];
+  const slack = (id: string) => [{ id, label: "General" }];
+  const offline = fixture(true, { profile: configured });
+  const masked = await offline.view();
+  assert.ok(masked?.state === "admin" && masked.workFeatures?.channels && !masked.workFeatures.gmail && !masked.workFeatures.slack);
+  for (const disabled of [{ gmail: true, gmailDomain: "work.example" }, { slack: slack("T12:C12") }])
+    result(await offline.submit({ work: JSON.stringify(disabled) }), "work");
+  const initial = await view();
+  assert.ok(initial?.state === "admin" && initial.workFeatures?.channels && initial.workFeatures.gmail &&
+    initial.workFeatures.slack && !initial.work);
+  for (const invalid of [
+    { personalChats: "true" }, { personalChats: true, chats: [chat] },
+    { chats: [{ id: "employee-chats", label: "Unexpected" }] },
+    { gmail: true }, { gmailDomain: "work.example" }, { gmail: true, gmailDomain: "*.work.example" },
+    { gmail: true, gmailDomain: "employee@work.example" }, { gmail: true, gmailDomain: "example..com" },
+    { channels: channels(link.replace(tenant, employee)) }, { channels: channels(chat.id) },
+    { channels: channels(link.replace("teams.cloud.microsoft", "teams.cloud.microsoft.invalid")) },
+    { channels: channels(link + "&groupId=" + actor) }, { channels: channels(link.replace(appId, "*")) },
+    { slack: slack("T12:G12") }, { slack: slack("T12:D12") }, { slack: slack("T12:*") },
+    { slack: slack("https://app.slack.com.invalid/client/T12/C12") },
+    { slack: [...slack("T12:C12"), { id: "T13:C14", label: "Other" }] },
+  ]) result(await submit({ work: JSON.stringify(invalid) }), "work");
+
+  result(await submit({ work: JSON.stringify({
+    outlook: true, gmail: true, gmailDomain: "WORK.Example ", channels: channels(link),
+    chats: [{ ...chat, id: "https://teams.cloud.microsoft/l/chat/" + encodeURIComponent(chat.id) }],
+    slack: slack("https://app.slack.com/client/T12/C12"),
+  }) }), "saved");
+  const saved = rows.get(tenant)!;
+  const work = saved.config!.work!;
+  assert.equal(data.members, 0);
+  assert.deepEqual(work.members, []);
+  assert.deepEqual(work.options, { outlook: true, gmail: true, gmailDomain: "work.example",
+    channels: channels(appId + ":" + channelId), chats: [chat], slack: slack("T12:C12") });
+  const options = teamsPolicy(JSON.stringify(work.policy), {
+    ...configured, tenant, primary: "default", workers: { librariesMs: 30000 }, libraries: [{ drive: "default", host }],
+  }, new Set());
+  assert.deepEqual(policyResources(options, "outlook"), ["me"]);
+  assert.deepEqual(policyResources(options, "gmail"), ["me"]);
+  assert.deepEqual(policyResources(options, "teams"), [chat.id]);
+  assert.deepEqual(policyResources(options, "teamsChannels"), [appId + ":" + channelId]);
+  assert.deepEqual(policyResources(options, "slack"), ["T12:C12"]);
+  saved.phase = "active";
+  connections.gmail = connections.slack = false;
+  result(await submit({ version: "1", work: JSON.stringify({ ...work.options, gmailDomain: "other.example" }) }), "work");
+  result(await submit({ version: "1", work: JSON.stringify({ ...work.options, slack: slack("T12:C13") }) }), "work");
+  result(await submit({ version: "1", work: JSON.stringify(work.options) }), "saved");
+  assert.deepEqual(rows.get(tenant)?.config?.work?.options, work.options);
+  result(await submit({ version: "2", work: "{}" }), "saved");
+  assert.equal(rows.get(tenant)?.config?.work, undefined);
+  assert.deepEqual(policyResources(undefined, "slack"), []);
+});
+
+test("all employee chats need an explicit switch and cannot be forged as a named chat", async () => {
+  const { submit, rows } = fixture(true, { profile });
+  result(await submit({ work: JSON.stringify({ personalChats: true }) }), "saved");
+  const config = rows.get(tenant)!.config!;
+  const read = (policy: WorkOptions) => teamsPolicy(JSON.stringify({ ...policy, revision: "1" }),
+    { ...profile, tenant, primary: "default", workers: { librariesMs: 30000 }, libraries: [{ drive: "default", host }] },
+    new Set());
+  assert.deepEqual(config.work?.options, { personalChats: true });
+  assert.deepEqual(policyResources(read(config.work!.policy), "teams"), ["employee-chats"]);
+  assert.deepEqual(policyResources(read({ autoGroups: true }), "teams"), []);
+  assert.throws(() => read({ chats: [{ id: "employee-chats", label: "Spoof" }] }));
+  assert.throws(() => read({ chats: [chat], personalChats: true }));
+});
+
 test("setup keeps personal search, sharing, writes and background work inside the host profile", async () => {
   const limited = fixture(true, { profile: {
     ...profile, limits: { ...profile.limits, tools: ["search"], allowIntake: false }, workers: { librariesMs: 1000 },
   } });
   const settings = await limited.view();
   assert.ok(settings?.state === "admin");
-  assert.deepEqual(settings.workFeatures, { outlook: false, chats: false, actions: false, background: false });
-  for (const work of [{ outlook: true }, { chats: [chat] }, { actions: [action] }, { background }])
+  assert.deepEqual(settings.workFeatures, { outlook: false, chats: false, channels: false, gmail: false, slack: false, actions: false, background: false });
+  for (const work of [{ outlook: true }, { personalChats: true }, { chats: [chat] }, { gmail: true, gmailDomain: "work.example" },
+    { channels: [{ label: "Ops", id: employee + ":19:ops@thread.tacv2" }] },
+    { slack: [{ label: "Ops", id: "T123:C321" }] }, { actions: [action] }, { background }])
     result(await limited.submit({ work: JSON.stringify(work) }), "work");
   result(await limited.submit({ work: JSON.stringify({ groups: [group] }) }), "saved");
   result(await fixture().submit({ work: JSON.stringify({ groups: [group] }) }), "work");

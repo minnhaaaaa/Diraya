@@ -2091,6 +2091,27 @@ test("dynamic evidence workers on persistent assignment storage, pgvector and Po
     },
   );
 
+  await t.test("a withdrawn group PDF cannot spend the specialist's verification allowance", async () => {
+    policy = adaptive;
+    proposed = [search(first)];
+    const task = await start(), personal = group(actor, true);
+    const joined = await personal.confirm((await personal.preview(task, "group", roster)).token);
+    const added = await group().change(joined, "add", { kind: "add", text: first });
+    const item = (await group().summary(task.id)).work[0]!.id;
+    const before = calls(), initialChecks = checks, generated = generations.length;
+    generateHook = async () => { revoked = "rank/peer"; };
+    try {
+      const report = await group().orchestrate(added, item);
+      assert.equal(generations.length - generated, 1);
+      assert.equal(checks, initialChecks);
+      assert.equal(report.calls, calls() - before);
+      assert.doesNotMatch(JSON.stringify(report), /example.org\/rank|constant of 60/);
+    } finally {
+      revoked = "";
+      generateHook = async () => {};
+    }
+  });
+
   await t.test(
     "a revision during generation stops the old verification and rechecks the new PDF",
     async () => {

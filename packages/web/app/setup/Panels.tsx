@@ -50,7 +50,10 @@ export async function Panels({ panel, admin, ar }: {panel?: string; admin: Admin
     case "usage": return screen(t("Usage","الاستخدام"), <>
       {row(t("Model","النموذج"),admin.model || provider || none)}
       {row(t("Token usage","استهلاك الرموز"), t("No usage feed connected","لا يوجد اتصال ببيانات الاستخدام"))}
-      {row(t("Approved chats","المحادثات المعتمدة"),admin.work?.chats?.length ?? 0)}
+      {row(t("Approved chats","المحادثات المعتمدة"),admin.work?.personalChats
+        ? t("Each employee’s own chats","محادثات كل موظف") : admin.work?.chats?.length ?? 0)}
+      {row(t("Approved Teams channels","قنوات Teams المعتمدة"),admin.work?.channels?.length ?? 0)}
+      {row(t("Approved Slack channels","قنوات Slack المعتمدة"),admin.work?.slack?.length ?? 0)}
       {row(t("Configured actions","الإجراءات المعدّة"),admin.work?.actions?.length ?? 0)}
       {admin.sourcesUrl && link(t("View source sync","عرض المزامنة"),admin.sourcesUrl)}
     </>);

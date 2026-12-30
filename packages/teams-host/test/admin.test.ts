@@ -29,7 +29,8 @@ const env = {
   DIRAYA_MODEL: "gemini-offline", DIRAYA_MODEL_API_KEY: "test-only",
 };
 
-function setup(directory = tenant) {
+function setup(directory = tenant, policy?: Parameters<typeof sourceAdmin>[0]["policy"],
+  available?: Parameters<typeof sourceAdmin>[0]["available"]) {
   const issuer = "https://login.microsoftonline.com/" + directory;
   const state = {
     claims: {} as Record<string, unknown>, user: "subject", serviceStatus: 200,
@@ -76,7 +77,7 @@ function setup(directory = tenant) {
     return Response.json({ id: "root", folder: {}, webUrl: "https://" + host + "/docs" }, { status: state.serviceStatus });
   };
   const app = sourceAdmin({
-    tenant:directory, appId, admins, origin, secret: "test-only", libraries: [{ drive: "approved", host }],
+    tenant:directory, appId, admins, origin, policy, available, secret: "test-only", libraries: [{ drive: "approved", host }],
     service: async () => "service-access",
   }, request);
   async function begin(signIn: NonNullable<Application["adminSignIn"]> = app.adminSignIn, query = "") {
@@ -107,6 +108,35 @@ test("admin login binds the browser, tenant, application, nonce and administrato
   }
   assert.equal(app.state.verifiedPKCE, true);
   assert.equal(await app.adminSession(new Headers({ "x-ms-client-principal-id": actor })), null);
+});
+
+test("admin source options expose approved units only, without employee access or directory lookups", async () => {
+  const chats = [{ id: "19:group@thread.v2", label: "Chat" }];
+  const channels = [{ id: appId + ":19:updates@thread.tacv2", label: "Updates" }];
+  const slack = [{ id: "T12:C12", label: "Public" }];
+  const policy = { revision: "1", gmail: true, gmailDomain: "work.example", chats, channels, slack };
+  const unavailable = setup(tenant, policy, source => source === "teamsChannels");
+  assert.equal(unavailable.admin.connectors.gmail, undefined);
+  assert.equal(unavailable.admin.connectors.slack, undefined);
+  assert.ok(unavailable.admin.connectors.teamsChannels);
+  const personal = setup(tenant, { revision: "2", personalChats: true });
+  assert.equal((await (await personal.begin())()).status, 303);
+  assert.deepEqual(await personal.admin.connectors.teams!.inspect({ tenant, actor }), {
+    state: "granted", options: [{ id: "employee-chats", label: "Each employee’s own Teams chats" }],
+  });
+  const app = setup(tenant, policy);
+  const { connectors } = app.admin;
+  assert.equal(connectors.outlook, undefined);
+  assert.deepEqual(await connectors.gmail!.inspect({ tenant, actor }), { state: "restricted" });
+  assert.equal((await (await app.begin())()).status, 303);
+  for (const [source, options] of [["teams", chats], ["teamsChannels", channels], ["slack", slack],
+    ["gmail", [{ id: "me", label: "Each employee’s own mailbox" }]]] as const) {
+    assert.deepEqual(await connectors[source]!.inspect({ tenant: actor, actor }), { state: "restricted" });
+    assert.deepEqual(await connectors[source]!.inspect({ tenant, actor }), { state: "granted", options });
+  }
+  app.admins.clear();
+  assert.deepEqual(await connectors.teamsChannels!.inspect({ tenant, actor }), { state: "restricted" });
+  assert.equal(app.state.serviceChecks, 0);
 });
 
 test("admin sessions expose only registered libraries visible to both identities and stop on revocation", async () => {

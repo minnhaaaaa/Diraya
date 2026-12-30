@@ -315,13 +315,16 @@ export function orchestrator(
     const answers = new Map<Checkpoint, Claims>();
     const deferred = new Set<Checkpoint>();
     const check = run.check;
-    async function beforeModel(index?: number) {
+    async function prepareModel() {
       await guard();
       await turn.background?.beforeModel();
       await available.checkSource();
       await authorize("generate", request);
       await check();
-      await run.spend(index);
+    }
+    async function beforeModel() {
+      await prepareModel();
+      await run.spend();
     }
     const reopen = (step: Checkpoint) => reopenStep(step, check);
     // Workers receive only live source passages. Never feed an earlier model
@@ -445,8 +448,9 @@ export function orchestrator(
               if (step.dependencies.length) await inputs(step);
               if (step.tool === "procedure") await checkProcedure([...focus!.keys()]);
               await screened(step.question);
-              await beforeModel(step.specialist ? i : undefined);
+              await prepareModel();
             },
+            () => run.spend(step.specialist ? i : undefined),
           );
           await guard();
           await check();
@@ -461,9 +465,12 @@ export function orchestrator(
               for (const key of evidence) if (prior.origins[key]) origins[key] = prior.origins[key];
             }
             step.proof = { evidence, origins, preferred };
-            // Direct search already rechecks delegated access after the verifier.
-            // Dependencies and final disclosure each reopen the saved proof.
-            if (step.tool !== "search" || result.status !== "answered" || step.dependencies.length)
+            // Document search and a single private message lookup both re-open
+            // the exact evidence after verification. The result collector still
+            // rechecks before and after objective verification and on replay.
+            const directMessage = isMessage(step.tool) && steps.length === 1 &&
+              !turn.group && !turn.background && !step.specialist;
+            if ((step.tool !== "search" && !directMessage) || result.status !== "answered" || step.dependencies.length)
               await reopen(step);
             if (result.status === "answered") {
               step.status = "verified";
@@ -533,6 +540,17 @@ export function orchestrator(
         (history.length + Number(!!change) < maxReplans ||
           (change?.reason === "evidence" && change.steps.some((s) => s.tool === "clarify")));
       if (needsChoice(brief.interpretation) && !canAsk) return;
+      // Preserve custom planners, revisions, actions and multi-source workflows.
+      // Normal retrieval, model guards, evidence and objective checks still run.
+      if (!change && !turn.background && !turn.group && approved.objectiveVerification === "research" &&
+          !approved.documentIntents?.length) {
+        const direct = plan.directQuestion?.(structuredClone(brief), [...tools]);
+        if (direct) {
+          await guard();
+          await check();
+          return validatedPlan([direct], maxSteps);
+        }
+      }
       await beforeModel();
       const raw = await plan(
         structuredClone(brief),

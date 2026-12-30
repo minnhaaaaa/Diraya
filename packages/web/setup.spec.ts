@@ -322,7 +322,7 @@ test("Teams rollout tracks only verified counts, pauses while editing and retrie
   }
 });
 
-const workFeatures = { outlook: true, chats: true, actions: true, background: true };
+const workFeatures = { outlook: true, chats: true, channels: true, gmail: true, slack: true, actions: true, background: true };
 const savedWork = {
   outlook: true,
   groups: [{ id: "19:group@thread.v2", label: "Group", key: "team-one", backup: "two@example.test" }],
@@ -363,6 +363,52 @@ test("new setups allow group collaboration without entering a chat, and saved se
     expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
     await collaboration.uncheck();
     expect(JSON.parse(await page.locator("input[name=work]").inputValue())).toEqual({});
+  } finally {
+    server.disconnect();
+  }
+});
+
+test("private sources start off and can be removed independently in English and Arabic", async ({ page }) => {
+  const { server, setupUrl, show } = await serveSetup();
+  try {
+    await show({ ...connected, workFeatures });
+    await page.goto(setupUrl);
+    const work = async () => JSON.parse(await page.locator("input[name=work]").inputValue());
+    expect(await work()).toEqual({ autoGroups: true });
+    const personalChats = page.getByLabel("Allow employees to search their own Teams chats");
+    await personalChats.check();
+    expect(await work()).toEqual({ autoGroups: true, personalChats: true });
+    await expect(page.getByRole("button", { name: "Add chat for search" })).toHaveCount(0);
+    await personalChats.uncheck();
+    await page.getByLabel(/own Gmail mailbox/).check();
+    await expect(page.getByLabel("Google Workspace domain")).toHaveAttribute("required", "");
+    await page.getByLabel("Google Workspace domain").fill("work.example");
+    await page.getByRole("button", { name: "Add Teams channel" }).click();
+    const channel = page.getByRole("group", { name: "Teams channel 1" });
+    await channel.getByLabel("Display name").fill("التحديثات");
+    await channel.getByLabel(/Teams channel link/).fill("11111111-1111-4111-8111-111111111111:19:abc@thread.tacv2");
+    await page.getByRole("button", { name: "Add public Slack channel" }).click();
+    const slack = page.getByRole("group", { name: "Public Slack channel 1" });
+    await slack.getByLabel("Display name").fill("Finance");
+    await slack.getByLabel(/Slack browser URL/).fill("T12:C12");
+    const saved = await work();
+    expect(saved).toEqual({ autoGroups: true, gmail: true, gmailDomain: "work.example",
+      channels: [{ label: "التحديثات", id: "11111111-1111-4111-8111-111111111111:19:abc@thread.tacv2" }],
+      slack: [{ label: "Finance", id: "T12:C12" }] });
+    await show({ ...connected, workFeatures: { ...workFeatures, gmail: false, slack: false }, work: saved });
+    await page.setViewportSize({ width: 320, height: 852 });
+    await page.goto(setupUrl + "?lang=ar");
+    await expect(page.getByLabel("نطاق Google Workspace")).toHaveValue("work.example");
+    await expect(page.getByLabel("نطاق Google Workspace")).not.toBeEditable();
+    await expect(page.getByLabel(/رابط Slack من المتصفح/)).not.toBeEditable();
+    await expect(page.getByText(/أحد الاتصالات المحفوظة غير متاح/)).toBeVisible();
+    expect(await work()).toEqual(saved);
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
+    await page.getByRole("button", { name: "إزالة قناة Teams" }).click();
+    await page.getByRole("button", { name: "إزالة قناة Slack" }).click();
+    await page.getByLabel(/الخاص في Gmail/).click();
+    await expect(page.getByLabel(/الخاص في Gmail/)).toHaveCount(0);
+    expect(await work()).toEqual({ autoGroups: true });
   } finally {
     server.disconnect();
   }
@@ -469,7 +515,7 @@ test("work settings show only available options, keep oversized submissions loca
   try {
     const ready = { ...connected, version: 2, phase: "active", appReady: true, workerReady: true,
       provider: "cloudflare", site: "https://test.sharepoint.com", retentionDays: "30" } satisfies SetupView;
-    await show({ ...ready, workFeatures: { outlook: false, chats: false, actions: false, background: false } });
+    await show({ ...ready, workFeatures: { outlook: false, chats: false, channels: false, gmail: false, slack: false, actions: false, background: false } });
     await page.goto(setupUrl);
     await page.getByRole("link", { name: "Organisation settings" }).click();
     await expect(page.getByText("Add Teams group")).toBeVisible();

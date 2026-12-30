@@ -7,10 +7,15 @@ import { teamsPolicy } from "./permissions.ts";
 
 export type SetupProfile = Pick<ProductionProfile, "operations" | "limits" | "workers">;
 
-export function workFeatures({ operations, limits, workers }: SetupProfile): WorkFeatures {
+export type ExternalConnections = Partial<Record<"gmail" | "slack", boolean>>;
+
+export function workFeatures({ operations, limits, workers }: SetupProfile, connections?: ExternalConnections): WorkFeatures {
   return {
     outlook: limits.tools.includes("outlook"),
     chats: limits.tools.includes("teams"),
+    channels: limits.tools.includes("teamsChannels"),
+    gmail: connections?.gmail === true && limits.tools.includes("gmail"),
+    slack: connections?.slack === true && limits.tools.includes("slack"),
     actions: !!limits.allowIntake && operations.includes("read") && operations.includes("generate"),
     background: !!workers?.assignmentsMs && !!limits.maxReplans,
   };
@@ -23,25 +28,50 @@ function check(valid: unknown): asserts valid {
 // Accept pasted links as identifiers only. We never navigate to them or ask
 // the setup administrator for employee chat history. The live delegated Graph
 // checks still run separately for each group operation or private search.
+function teamsLink(raw: string, tenant: string) {
+  const url = new URL(raw);
+  check((url.origin === "https://teams.microsoft.com" || url.origin === "https://teams.cloud.microsoft") &&
+    !url.username && !url.password);
+  for (const [key, value] of url.searchParams)
+    if (key.toLowerCase() === "tenantid") check(value.toLowerCase() === tenant);
+  return url;
+}
+
 function conversation(raw: string, group: boolean, tenant: string) {
   check(typeof raw === "string");
   let id = raw.trim();
   if (id.startsWith("https://")) {
-    const url = new URL(id);
-    check((url.origin === "https://teams.microsoft.com" || (group && url.origin === "https://teams.cloud.microsoft")) &&
-      !url.username && !url.password);
+    const url = teamsLink(id, tenant);
     const path = /^\/l\/(?:chat\/([^/]+)(?:\/conversations)?|message\/([^/]+)\/\d+)\/?$/.exec(url.pathname);
     check(path);
-    for (const [key, value] of url.searchParams)
-      if (key.toLowerCase() === "tenantid") check(value.toLowerCase() === tenant);
     id = decodeURIComponent(path[1] ?? path[2]!);
   }
   check(/^19:[\w.=-]+@thread\.v2$/.test(id) || (!group && /^19:[\w.=-]+@unq\.gbl\.spaces$/.test(id)));
   return id;
 }
 
+function channel(raw: string, tenant: string) {
+  const id = raw.trim();
+  if (!id.startsWith("https://")) return id;
+  const url = teamsLink(id, tenant);
+  const path = /^\/l\/(?:channel\/([^/]+)(?:\/[^/]*)?|message\/([^/]+)\/\d+)\/?$/.exec(url.pathname);
+  const teams = [...url.searchParams].filter(([key]) => key.toLowerCase() === "groupid");
+  check(path && teams.length === 1);
+  return teams[0]![1].toLowerCase() + ":" + decodeURIComponent(path[1] ?? path[2]!);
+}
+
+function slackChannel(raw: string) {
+  const id = raw.trim();
+  if (!id.startsWith("https://")) return id;
+  const url = new URL(id);
+  const path = /^\/client\/(T[A-Z0-9]+)\/(C[A-Z0-9]+)\/?$/.exec(url.pathname);
+  check(url.origin === "https://app.slack.com" && !url.username && !url.password && path);
+  return path[1] + ":" + path[2];
+}
+
 type Context = Pick<Configuration, "drive" | "host" | "employees" | "audience"> & {
   tenant: string; version: number; access: string; service: string;
+  connections?: ExternalConnections; saved?: WorkOptions;
 };
 
 async function checkFolder({ drive, host, access }: Context, folder: string, request: typeof fetch) {
@@ -60,13 +90,14 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
   const { tenant, drive, host, employees, audience, service, version } = context;
   const input: WorkOptions = JSON.parse(raw);
   check(input && Object.getPrototypeOf(input) === Object.prototype &&
-    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "groups", "chats", "actions", "background"].includes(k)));
+    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "groups", "personalChats", "chats", "channels", "gmail", "gmailDomain", "slack", "actions", "background"].includes(k)));
   if (!Object.keys(input).length) return undefined;
 
-  const enabled = workFeatures(template);
-  check((!input.outlook || enabled.outlook) && (input.chats === undefined || enabled.chats) &&
+  const enabled = workFeatures(template, context.connections);
+  check((!input.outlook || enabled.outlook) && ((!input.personalChats && input.chats === undefined) || enabled.chats) &&
+    (input.channels === undefined || enabled.channels) &&
     (input.actions === undefined || enabled.actions) && (input.background === undefined || enabled.background));
-  for (const list of [input.groups, input.chats, input.actions]) check(list === undefined || Array.isArray(list));
+  for (const list of [input.groups, input.chats, input.channels, input.slack, input.actions]) check(list === undefined || Array.isArray(list));
   const names = new Set<string>();
   function employee(value: string) {
     check(typeof value === "string" && value.includes("@"));
@@ -79,6 +110,15 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
     if (group.backup !== undefined) group.backup = employee(group.backup);
   }
   for (const chat of input.chats ?? []) chat.id = conversation(chat.id, false, tenant);
+  for (const item of input.channels ?? []) item.id = channel(item.id, tenant);
+  for (const item of input.slack ?? []) item.id = slackChannel(item.id);
+  if (input.gmailDomain !== undefined) input.gmailDomain = input.gmailDomain.trim().toLowerCase();
+  // A temporary OAuth outage must not erase a saved source or let an
+  // unrelated edit expand the approved scope. Removal remains available.
+  const saved = context.saved;
+  if (input.gmail && !enabled.gmail) check(saved?.gmail && input.gmailDomain === saved.gmailDomain);
+  if (input.slack && !enabled.slack)
+    check(input.slack.every(item => saved?.slack?.some(c => c.id === item.id && c.label === item.label)));
   const folders = new Set<string>();
   for (const action of input.actions ?? []) {
     action.actors = action.actors.map(employee);

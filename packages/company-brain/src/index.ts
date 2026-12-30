@@ -419,7 +419,7 @@ export function companyBrain({
     if (!view || !(await permittedText(question, "question"))) return withhold("unavailable");
     const originalQuestion = question;
     question = readableText(question);
-    const { generations, check, connected: stillConnected } = view;
+    const { generations, check, connected: stillConnected, recheck } = view;
     const focus = saved?.focus;
     let ids: string[], recordIds: string[];
     let queryVector: number[] | undefined;
@@ -434,6 +434,7 @@ export function companyBrain({
     } else {
       if (!(await stillConnected("generate"))) return withhold("evidence_changed");
       await saved?.checkAudience?.();
+      await saved?.reserveModel?.();
       const vectors = await models.embed([question], "query");
       validateVectors(vectors, models.dimensions, 1);
       queryVector = vectors[0]!;
@@ -473,22 +474,41 @@ export function companyBrain({
     const evidence = contextOrder(hits);
     let passages = evidence;
     let preferred: Hit[] = [];
-    const currentLinks = () => view.recheck(evidence);
+    async function verifiedLinks(phase: "model" | "delivery") {
+      // A reader can lose file access while Graph is resolving membership.
+      // Check the roster first, then reopen files under each reader's grant.
+      const direct = !compare && evidence.length === 1 && saved?.directPage;
+      if (direct) await direct.checkAudience();
+      else if (phase === "delivery") await saved?.beforeDisclosure?.();
+      else if (request.audience.length > 1) await saved?.checkAudience?.();
+      const links = await recheck(evidence);
+      if (!links) return null;
+      // For a single direct page this live check can also verify the exact
+      // passage and metadata originally approved for sharing.
+      if (direct) {
+        const page = evidence[0]!;
+        if (!(await permittedText(direct.objective, "question"))) return null;
+        await direct.confirm(key(page), { ...citation(page, links), quote: page.passage }, phase);
+      } else if (phase === "model" && request.audience.length === 1) await saved?.checkAudience?.();
+      // A shared file may have been withdrawn during the roster lookup.
+      // Reserve a specialist's allowance only once both checks have passed.
+      if (phase === "model") await saved?.reserveModel?.();
+      return links;
+    }
     if (compare) {
       const plan = comparePlan(evidence, view.governs);
       let verdicts: unknown = [];
       if (plan.pairs.length) {
         if (!models.compare) return withhold("comparison_unavailable");
         await check("generate");
-        if (!(await stillConnected("compare")) || !(await currentLinks()))
+        if (!(await stillConnected("compare")) || !(await verifiedLinks("model")))
           return withhold("evidence_changed");
-        await saved?.checkAudience?.();
         verdicts = await models.compare(question, plan.sources, structuredClone(plan.pairs));
       }
       const resolution = plan.resolve(verdicts);
       if (!resolution) return withhold("comparison_unavailable");
       if (resolution.disputed.length) {
-        const links = await currentLinks();
+        const links = await verifiedLinks("delivery");
         if (!links) return withhold("evidence_changed");
         if (saved) {
           for (const hit of resolution.disputed) {
@@ -515,19 +535,7 @@ export function companyBrain({
       for (const [id, origin] of origins) if (!passages.includes(origin)) origins.delete(id);
     }
     async function modelReady() {
-      if (!(await stillConnected("generate"))) return false;
-      // For one direct source without question-dependent authority, a fresh
-      // PDF check after the roster lookup can cover both questions.
-      const page = evidence[0];
-      const direct = !compare && evidence.length === 1 && saved?.directPage;
-      if (direct) await direct.checkAudience();
-      const links = await currentLinks();
-      if (!links) return false;
-      if (direct) {
-        if (!page || !(await permittedText(direct.objective, "question"))) return false;
-        await direct.confirm(key(page), { ...citation(page, links), quote: page.passage });
-      } else await saved?.checkAudience?.();
-      return true;
+      return await stillConnected("generate") && !!(await verifiedLinks("model"));
     }
 
     // Repeat only the interrupted stage. A delay can invalidate both the evidence
@@ -598,7 +606,7 @@ export function companyBrain({
     if (!Array.isArray(checks) || checks.length !== cited.length || !checks.every((value) => value === true))
       return withhold("unsupported");
     if (!(await stillConnected("read"))) return withhold("evidence_changed");
-    const links = await currentLinks();
+    const links = await verifiedLinks("delivery");
     if (!links) return withhold("evidence_changed");
     if (saved) {
       for (const id of preferred.map(key)) if (!saved.preferred.includes(id)) saved.preferred.push(id);
@@ -755,6 +763,7 @@ export function companyBrain({
     const pages = await currentPages();
     if (!pages) return insufficient;
     await saved.checkAudience!();
+    await saved.reserveModel?.();
     const claims = await models.generate(
       readableText(question),
       pages.map((p, i) => ({ id: i + 1, text: p.quote })),
@@ -779,6 +788,7 @@ export function companyBrain({
     }
     if (!(await currentPages())) return insufficient;
     await saved.checkAudience!();
+    await saved.reserveModel?.();
     const checks = await models.verify(
       question,
       claims.map(({ statement, quote }) => ({ statement, quote })),

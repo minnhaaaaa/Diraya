@@ -1,6 +1,7 @@
-import { mailbox, type TeamsPolicy } from "./permissions.ts";
+import { employeeChats } from "../../company-brain/src/source-contract.ts";
+import { mailbox, type TeamsPolicy, type Unit } from "./permissions.ts";
 import * as oidc from "openid-client";
-import type { Microsoft365Options, ProductionProfile } from "@diraya/company-brain";
+import type { MessageSource, Microsoft365Options, ProductionProfile, SourceConnector } from "@diraya/company-brain";
 
 type Settings = {
   tenant: string;
@@ -11,6 +12,7 @@ type Settings = {
   directory?: import("../../company-brain/src/runtime.ts").DirectorySessions;
   directoryAdmin?: (actor: string) => Promise<boolean>;
   policy?: TeamsPolicy;
+  available?: (source: MessageSource) => boolean;
   libraries: ProductionProfile["libraries"];
   service: () => Promise<string>;
 };
@@ -163,6 +165,15 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
     return { session, language } as const;
   }
 
+  function approved(source: MessageSource, options?: Unit[]): SourceConnector | undefined {
+    if (!options?.length || (settings.available && !settings.available(source))) return;
+    return {
+      inspect: async who => who.tenant === tenant && active(who.actor)
+        ? { state: "granted", options: options.map(({ id, label }) => ({ id, label })) }
+        : { state: "restricted" },
+    };
+  }
+  const ownMailbox = [{ id: mailbox, label: "Each employee’s own mailbox" }];
   const admin: NonNullable<Microsoft365Options<unknown, AdminSession>["admin"]> = {
     verify: async (session) => active(session.actor) === session ? {
       tenant, actor: session.actor, current: async () => active(session.actor) === session,
@@ -172,16 +183,12 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
     connectors: {
       // Register only approved units. The administrator never reads an employee's
       // messages. Their own Graph grant is checked separately on every lookup.
-      ...(settings.policy?.outlook ? { outlook: {
-        inspect: async who => who.tenant === tenant && active(who.actor)
-          ? { state: "granted" as const, options: [{ id: mailbox, label: "Each employee’s own mailbox" }] }
-          : { state:"restricted" as const },
-      } } : {}),
-      ...(settings.policy?.chats?.length ? { teams: {
-        inspect: async who => who.tenant === tenant && active(who.actor)
-          ? { state: "granted" as const, options: settings.policy!.chats!.map(({ id, label }) => ({ id, label })) }
-          : { state:"restricted" as const },
-      } } : {}),
+      outlook: approved("outlook", settings.policy?.outlook ? ownMailbox : undefined),
+      gmail: approved("gmail", settings.policy?.gmail && settings.policy.gmailDomain ? ownMailbox : undefined),
+      teams: approved("teams", settings.policy?.personalChats
+        ? [{ id: employeeChats, label: "Each employee’s own Teams chats" }] : settings.policy?.chats),
+      teamsChannels: approved("teamsChannels", settings.policy?.channels),
+      slack: approved("slack", settings.policy?.slack),
       sharepoint: {
         async inspect(who) {
           const current = active(who.actor);

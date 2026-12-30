@@ -1,15 +1,18 @@
+import { progressReply, resultReply, sourcesReply } from "./chat.ts";
 import { groupDiscovery } from "./group-discovery.ts";
 import { collaborationCards, type Deployment, type SharedRef } from "@diraya/company-brain";
 import type { Session, Settings } from "./deployment.ts";
 import type { deliveries } from "./deliveries.ts";
-import { answerReply, type Locale, type Reply } from "./replies.ts";
+import { answerReply, chatText, notice, type Locale, type Reply } from "./replies.ts";
+import { personalPrompt, personalSettingsRequest, savePersonal } from "./personal-settings.ts";
+import { personalChoices, personalGrant } from "./personal.ts";
 
 type Card = Extract<Reply, { attachments: unknown }>["attachments"][number];
 type Reference = { id: string; revision: string; version?: string };
 function requireAccess(ok: unknown): asserts ok {
   if (!ok) throw new Error("Assignment unavailable");
 }
-function boardIndex(key: string | undefined) {
+function itemIndex(key: string | undefined) {
   const digits = key?.replace(/[٠-٩۰-۹]/gu, digit => String(digit.charCodeAt(0) % 16));
   return digits && /^[1-9][0-9]*$/.test(digits) ? Number(digits) - 1 : -1;
 }
@@ -20,13 +23,14 @@ function button(card: Card, title: string, data: object): Card {
     content: { ...content, actions: [...(content.actions ?? []), { type: "Action.Submit", title, data }] },
   };
 }
-export function watchCard(card: Card, locale: Locale, ref: Reference, planRevision: number, item?: string) {
-  return button(card, locale === "ar" ? "متابعة التغييرات" : "Watch changes", {
-    action: "watch",
-    ...ref,
-    planRevision,
-    ...(item ? { item } : {}),
-  });
+export function withWatch(reply: Reply, locale: Locale, ref: Reference, planRevision: number, item?: string): Reply {
+  const card = "attachments" in reply ? reply.attachments[0]! : {
+    contentType: "application/vnd.microsoft.card.adaptive",
+    content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: locale === "ar", body: [] },
+  };
+  return { ...reply, attachments: [button(card, locale === "ar" ? "متابعة التغييرات" : "Watch changes", {
+    action: "watch", ...ref, planRevision, ...(item ? { item } : {}),
+  })] };
 }
 
 export function interactions<Admin>(
@@ -46,20 +50,24 @@ export function interactions<Admin>(
       !!accounts.employee(actor) &&
       (await settings.eligible(tenant, actor));
     if (!(await current())) return 403;
-    if (session.purpose && !to.group) return null;
     const local = (en: string, ar: string) => (locale === "ar" ? ar : en);
     const data =
       event.type === "submit" && event.data && typeof event.data === "object"
         ? (event.data as Record<string, unknown>)
         : {};
     const action = typeof data.action === "string" ? data.action : "";
-    const text = event.type === "message" ? event.text : "";
+    const text = event.type === "message" ? session.intent ?? event.text : "";
     const [command, key] = text.split(/\s+/);
     const cmd = command?.toLowerCase();
     const content = text.replace(/^\S+\s+\S+\s*/, "").trim();
-    const send = async (reply: Reply) => {
+    const send = async (reply: Reply, outcome: "answer" | "progress" | "other" = "other") => {
       requireAccess(await current());
-      return (await deliver(to, "reply", reply)) ? (200 as const) : (503 as const);
+      if (!to.group && cmd === "/mail" && "attachments" in reply) {
+        const expected = session.personalSelections?.outlook;
+        requireAccess(expected && await personalGrant(settings, actor, "outlook", expected) &&
+          (await personalChoices(db, tenant, actor)).revision === session.personalRevision);
+      }
+      return (await deliver(to, "reply", reply, outcome)) ? (200 as const) : (503 as const);
     };
     const note = (en: string, ar: string) => send({ text: local(en, ar), textFormat: "plain" });
     const card = (value: Card) => send({ attachments: [value] });
@@ -97,6 +105,22 @@ export function interactions<Admin>(
       return ref;
     }
     try {
+      const preferences = !session.purpose && personalSettingsRequest(text);
+      const saving = action === "save-personal" || action === "disable-personal";
+      if (to.group && (preferences || saving)) return note(
+        "Ask for “privacy settings” in your private chat with Diraya.",
+        "اطلب «إعدادات الخصوصية» في محادثتك الخاصة مع دراية.",
+      );
+      if (saving) return send(await savePersonal(settings, to, data, locale));
+      if (!to.group && event.type === "message" && (preferences || session.offerPersonal)) {
+        const prompt = await personalPrompt(settings, to, locale, preferences);
+        if (prompt && (preferences || session.greeting)) return send(prompt);
+        // The first question still gets its usual reply with company sources.
+        if (prompt && await current())
+          await deliver(to, "notice", prompt).catch(() => settings.report?.("delivery_failed"));
+      }
+      if (session.greeting) return send(notice("no_assignment", locale));
+      if (session.purpose && !to.group) return null;
       const consent = settings.watches?.role === "application" ? settings.watches : undefined;
       if (!to.group && cmd === "/disconnect-watch") {
         requireAccess(consent && await consent.disconnect(actor));
@@ -182,22 +206,28 @@ export function interactions<Admin>(
         !["confirm", "publish"].includes(action)
       )
         return null;
+      if (session.intent === "clarify")
+        return note(
+          "Which item do you mean? Say “update work” to choose a task, or ask about one source, like “what does the first source say?” Nothing has been changed.",
+          "أي بند تقصد؟ قل «تحديث العمل» لاختيار مهمة، أو اسأل عن مصدر واحد مثل «شو يقول المصدر الأول؟». لم أغيّر شيئًا.",
+        );
       const connection = await service.collaboration(session);
       const group = connection.session;
       // Only a signed group activity can introduce an unnamed destination.
       // The employee still approves the precise goal and live roster privately.
       const isQuestion = cmd === "/ask" || (!!text && !text.startsWith("/"));
       let labels = new Map<string, string>();
-      let discoveredBoard: SharedRef | undefined;
-      if (to.group && policy?.autoGroups && (cmd === "/work" || cmd === "/share")) {
+      let discovered: SharedRef | undefined;
+      if (to.group && policy?.autoGroups && isQuestion) discovered = await findShared(conversation);
+      if (to.group && policy?.autoGroups && (cmd === "/work" || cmd === "/share" || (isQuestion && !discovered))) {
         const room = await discovery.remember(to);
         labels = room.labels;
-        if (cmd === "/work") discoveredBoard = await findShared(conversation);
-        if (!discoveredBoard) {
+        if (cmd === "/work") discovered = await findShared(conversation);
+        if (!discovered) {
           return note(
-            "Send /share in your private Diraya chat within 10 minutes. To select this chat specifically, send /share " +
+            "I found this group. In our private chat, say “share this with my team” within 10 minutes. If you have several chats, send /share " +
               room.key + ". Review the goal and people before sharing.",
-            "أرسل ‎/share في محادثتك الخاصة مع دراية خلال 10 دقائق. لاختيار هذه المحادثة تحديدًا، أرسل ‎/share " +
+            "تعرّفت على هذه المجموعة. قل لي في الخاص «شارك هذا مع فريقي» خلال 10 دقائق. لاختيار هذه المحادثة تحديدًا، أرسل ‎/share " +
               room.key + ". راجع الهدف والمشاركين قبل المشاركة.",
           );
         }
@@ -212,8 +242,8 @@ export function interactions<Admin>(
         if (action === "confirm" || action === "publish") {
           await connection.submit(data);
           return note(
-            "Shared. Mention Diraya with /work in the selected group to open the board.",
-            "تمت المشاركة. اذكر دراية مع /work في المجموعة المحددة لفتح لوحة المهمة.",
+            "Shared. Mention Diraya in the group and ask “where are we?” for a progress update.",
+            "تمت المشاركة. اذكر دراية في المجموعة واسأل «وين وصلنا؟» لمعرفة آخر المستجدات.",
           );
         }
         const named = policy?.groups?.find((g) => g.key === key);
@@ -229,13 +259,13 @@ export function interactions<Admin>(
               const room = await discovery.inspect(actor, choice.id).catch(() => null);
               if (!room) return;
               const people = room.members.slice(0, 3).map(id => room.labels.get(id)).join(local(", ", "، "));
-              return room.label + " · " + people + (room.members.length > 3 ? " …" : "") + " · " + cmd + " " + choice.key;
+              return chatText(room.label) + " · " + chatText(people) + (room.members.length > 3 ? " …" : "") + " · " + cmd + " " + choice.key;
             }));
             const list = options.filter(Boolean).join("\n");
             if (list) return note("Choose a chat and include its key.\n" + list, "اختر محادثة وأضف مفتاحها.\n" + list);
           }
-          return note("Mention Diraya with /work in the Teams group first, then try again here.",
-            "اذكر دراية مع ‎/work في محادثة المجموعة أولاً، ثم حاول هنا مجددًا.");
+          return note("Mention Diraya in the Teams group and ask “where are we?” (or /work), then try again here.",
+            "اذكر دراية في المجموعة واسأل «وين وصلنا؟» أو أرسل ‎/work، ثم حاول هنا مجددًا.");
         }
         requireAccess(destination);
         const room = await discovery.inspect(actor, destination.id);
@@ -287,7 +317,7 @@ export function interactions<Admin>(
       } else {
         if (action === "answer" || action === "escalate") {
           requireAccess(typeof data.request === "string");
-          // Resolve the exact pending question even if a newer board was opened.
+          // Resolve the exact pending question even if a newer assignment was shared.
           const { rows } = await db.query<SharedRef & { subject: string }>(
             "SELECT g.assignment AS id,g.revision::text,g.version::text,r.subject FROM assignment_groups g " +
               "JOIN assignment_runs r ON g.tenant=r.tenant AND g.assignment=r.assignment AND g.version=r.group_version " +
@@ -302,23 +332,21 @@ export function interactions<Admin>(
           ref = updated.reference;
         } else if (cmd === "/handoff") {
           requireAccess(key);
-          // A retry arrives after the sender has given up the lead. Never apply it
-          // to a newer assignment. If delivery failed, refresh the original board
-          // below with the usual live membership and evidence checks.
+          // A retry after a handoff must target the original assignment, even after a new share.
           const activity = JSON.stringify([conversation, to.id]);
           const { rows: [prior, duplicate] } = await db.query<SharedRef & { finished: boolean }>(
             "SELECT g.assignment AS id,g.revision::text,g.version::text," +
               "(g.destination<>$2 OR e.summary_action IS NULL OR " +
-              "(b.message_id IS NOT NULL AND b.version >= e.version)) AS finished " +
+              "EXISTS (SELECT 1 FROM teams_deliveries d WHERE d.tenant=e.tenant AND d.actor=e.actor " +
+              "AND d.conversation=$2 AND d.activity=$5 AND d.kind='reply' AND d.state='delivered')) AS finished " +
               "FROM assignment_group_events e JOIN assignment_groups g USING (tenant,assignment) " +
-              "LEFT JOIN teams_boards b ON b.tenant=g.tenant AND b.assignment=g.assignment AND b.conversation=g.destination " +
               "WHERE e.tenant=$1 AND e.actor=$3 AND e.activity=$4 AND e.action='handoff' LIMIT 2",
-            [tenant, conversation, actor, activity],
+            [tenant, conversation, actor, activity, to.id],
           );
           if (prior?.finished || duplicate) return 200;
           ref = prior ?? await group.change(await shared(conversation), activity, { kind: "handoff", to: key });
         } else {
-          ref = discoveredBoard ?? await shared(conversation);
+          ref = discovered ?? await shared(conversation);
           if (cmd === "/pause" || cmd === "/cancel" || cmd === "/resume" || cmd === "/takeover") {
             const kind =
               cmd === "/pause"
@@ -331,18 +359,18 @@ export function interactions<Admin>(
             ref = await group.change(ref, to.id, { kind });
           } else if (cmd === "/withdraw") {
             const view = await group.summary(ref.id);
-            const finding = view.findings[boardIndex(key)];
+            const finding = view.findings[itemIndex(key)];
             requireAccess(finding && finding.actor === actor);
             ref = await group.change(ref, to.id, { kind: "withdraw", finding: finding.id });
           } else if (isQuestion) {
-            const finding = cmd === "/ask" ? { index: boardIndex(key) } : undefined;
+            const finding = cmd === "/ask" ? { index: itemIndex(key) } : undefined;
             requireAccess(!finding || (finding.index >= 0 && content));
             const answer = await group.ask(ref, finding ? content : text, finding);
-            return send(answerReply(answer, locale));
-          } else if (cmd !== "/work" && cmd !== "/run") {
+            return send(answerReply(answer, locale), answer.status === "answered" ? "answer" : "other");
+          } else if (!["/work", "/run", "/edit", "/sources"].includes(cmd ?? "")) {
             return note(
-              "Use /work for the shared board or /run to work on its goal.",
-              "استخدم /work لعرض لوحة المهمة أو /run لتنفيذ الهدف المشترك.",
+              "Ask “where are we?” for progress or “update work” to change a task.",
+              "اسأل «وين وصلنا؟» لمعرفة التقدّم أو قل «تحديث العمل» لتعديل مهمة.",
             );
           }
         }
@@ -352,9 +380,9 @@ export function interactions<Admin>(
           const view = await group.summary(ref.id);
           requireAccess(view.version === ref.version && view.revision === ref.revision);
           if (view.work.length > 1 && !key)
-            return note("Choose the board item by number, for example /run 1.", "حدد رقم البند، مثل /run 1.");
+            return note("Choose the task by number, for example /run 1.", "حدد رقم البند، مثل /run 1.");
           if (view.work.length || key) {
-            item = view.work[boardIndex(key ?? "1")]?.id;
+            item = view.work[itemIndex(key ?? "1")]?.id;
             requireAccess(item);
           }
         }
@@ -365,63 +393,25 @@ export function interactions<Admin>(
         );
         const render = cards(view.audience);
         if (report.humanInput) return card(render.clarification(report.humanInput));
-        const evidence = render.evidence(report);
-        return card(
-          report.status === "verified" &&
-            policy?.background?.actors.includes(actor) &&
-            Date.parse(policy.background.until) > Date.now()
-            ? watchCard(evidence, locale, report.reference, report.planRevision, item)
-            : evidence,
-        );
+        const reply = resultReply(render.evidence(report));
+        if (report.status === "verified" && policy?.background?.actors.includes(actor) &&
+            Date.parse(policy.background.until) > Date.now())
+          return send(withWatch(reply, locale, report.reference, report.planRevision, item));
+        return send(reply);
       }
-      // Serialise replacements and use only a bot message ID returned by Teams.
-      // Fetch the board again under the lease so a delayed activity cannot undo a newer edit.
-      const params = [tenant, ref.id, conversation];
-      const {
-        rows: [board],
-      } = await db.query<{ message_id: string | null; lease: string }>(
-        "INSERT INTO teams_boards AS b (tenant,assignment,conversation,version,lease,lease_until) " +
-          "VALUES ($1,$2,$3,$4,gen_random_uuid(),clock_timestamp()+interval '2 minutes') " +
-          "ON CONFLICT (tenant,assignment,conversation) DO UPDATE SET lease=excluded.lease,lease_until=excluded.lease_until " +
-          "WHERE b.lease IS NULL OR b.lease_until<=clock_timestamp() RETURNING message_id,lease",
-        [...params, ref.version],
-      );
-      if (!board) return 503;
-      try {
-        const view = await group.summary(ref.id);
-        const reply = { attachments: [cards(view.audience).summary(view)] };
-        requireAccess(await current());
-        const owned = " WHERE tenant=$1 AND assignment=$2 AND conversation=$3 AND lease=$4";
-        const lease = [...params, board.lease];
-        requireAccess(
-          (
-            await db.query(
-              "SELECT 1 FROM teams_boards" +
-                owned +
-                " AND lease_until>clock_timestamp()+interval '30 seconds'",
-              lease,
-            )
-          ).rows.length,
-        );
-        const id = board.message_id
-          ? await settings.send(to, reply, board.message_id)
-          : await deliver(to, "reply", reply);
-        requireAccess(id && (!board.message_id || id === board.message_id));
-        const result = await db.query(
-          "UPDATE teams_boards SET message_id=$5,version=$6,lease=NULL,lease_until=NULL" +
-            owned +
-            " RETURNING 1",
-          [...lease, id, view.version],
-        );
-        return result.rows.length ? 200 : 503;
-      } finally {
-        await db.query(
-          "UPDATE teams_boards SET lease=NULL,lease_until=NULL WHERE tenant=$1 AND assignment=$2 " +
-            "AND conversation=$3 AND lease=$4",
-          [...params, board.lease],
-        );
-      }
+
+      // Each activity gets its own reply. Never redirect an answer to an old
+      // Teams message or restore its contents after a reader loses access.
+      const view = await group.summary(ref.id);
+      if (cmd === "/edit" && view.status !== "cancelled") return card(cards(view.audience).edit(view));
+      if (cmd === "/sources") return send(sourcesReply(view, locale));
+      return send(progressReply(view, locale, labels, cmd === "/handoff"), "progress");
     } catch {
+      if (to.group && (cmd === "/work" || action === "refresh"))
+        return note(
+          "I couldn’t confirm access to the shared work. Ask everyone to mention Diraya here and say “where are we?” so I can check again.",
+          "تعذّر تأكيد صلاحية الوصول إلى العمل المشترك. اطلب من الجميع ذكر دراية هنا وسؤالها «وين وصلنا؟» لأتحقق مرة أخرى.",
+        );
       // No retrieved text, Graph errors, participant names or assignment IDs in failures.
       return note(
         "Unable to confirm this operation. Check access and refresh the assignment.",

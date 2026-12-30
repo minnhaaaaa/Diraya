@@ -21,6 +21,7 @@ import { teamsDeployment } from "./deployment.ts";
 import { entra, entraKeys } from "./entra.ts";
 import { teamsPolicy } from "./permissions.ts";
 import { withoutCredentials } from "./policy.ts";
+import { sourceConnections } from "./source-connections.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 const guid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -91,7 +92,9 @@ export async function checkTables(db: Database) {
   const { rows } = await db.query(
     `SELECT 1 FROM (VALUES ('teams_sign_ins'),('teams_deliveries'),('teams_boards')) AS t(name)
       CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE')) AS p(privilege)
-      WHERE NOT has_table_privilege(t.name, p.privilege) LIMIT 1`,
+      WHERE NOT has_table_privilege(t.name, p.privilege)
+      UNION ALL SELECT 1 FROM (VALUES ('SELECT'),('INSERT'),('UPDATE')) AS p(privilege)
+      WHERE NOT has_table_privilege('teams_personal_choices', p.privilege) LIMIT 1`,
     [],
   );
   if (rows.length) throw new Error("Missing Teams table permissions");
@@ -135,10 +138,15 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   // Status names and numbers only. Error details can contain links or identities.
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ source: "teams", ...entry }));
   await checkTables(db);
+  const personal = role === "application" && current && policy ? sourceConnections({
+    db, tenant, policy, env, appId, secret: settings.secret,
+    active: async (actor: string) => selected(actor) && await checkMember(actor),
+  }) : undefined;
   const deployment = teamsDeployment<AdminSession>(role, {
     appId, tenant, drives, db, accounts, models, retentionDays,
+    ...personal,
     acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants, watches,
-    keys: connectorKeys(),
+    keys: connectorKeys(), timing: log,
     // The bot authenticates in its home directory. Employee checks remain tenant-specific.
     send: connector(bot, fetch, bearer),
     oauth: botOAuth(appId, settings.connectionName, bearer),
@@ -160,7 +168,7 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   if (!settings.administration) return deployment;
   const { admin, adminSession, adminSignIn } = sourceAdmin({
     tenant, appId, secret: settings.secret, ...settings.administration,
-    policy, libraries: profile.libraries, service: accounts.service,
+    policy, available: personal?.available, libraries: profile.libraries, service: accounts.service,
     directory, directoryAdmin: current ? checkMember : undefined,
   });
   return { ...deployment, host: { ...deployment.host, admin }, adminSession, adminSignIn };

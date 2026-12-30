@@ -36,7 +36,7 @@ type Context = {
   tenant: string;
   request: Request;
   config: ConnectedMessages;
-  access: () => Promise<ConnectedGrant>;
+  access: () => Promise<ConnectedGrant & { selectionRevision: string }>;
 };
 function need(ok: unknown): asserts ok {
   if (!ok) throw new Error("Connected messages unavailable");
@@ -105,10 +105,28 @@ function fileLink(text: unknown, host: string) {
   return url;
 }
 
+// Keep provider order and a small bound on concurrent network and PDF
+// memory use. A failed batch cannot start more reads or yield partial evidence.
+export async function readMessages<T, R>(items: readonly T[], read: (item: T) => Promise<R>, width: 1 | 3 = 3) {
+  const replies: R[] = [];
+  for (let i = 0; i < items.length; i += width) {
+    const batch = await Promise.allSettled(items.slice(i, i + width).map(read));
+    for (const item of batch) {
+      if (item.status === "rejected") throw item.reason;
+      replies.push(item.value);
+    }
+  }
+  return replies;
+}
+
 export function connectedMessages(ctx: Context) {
   const { source, tenant, request, config, access } = ctx;
-  async function fetchBytes(url: string, body?: object, limit = maxJson) {
+  type RequestBody = (user: ConnectedGrant) => object;
+  async function fetchBytes(url: string, build?: RequestBody, limit = maxJson) {
+    // Build the Slack request and attach its credential from the same fresh
+    // grant. No asynchronous work can intervene between those two decisions.
     const user = await access();
+    const body = build?.(user);
     const res = await (config.request ?? fetch)(url, {
       method: body ? "POST" : "GET",
       redirect: "error",
@@ -123,7 +141,7 @@ export function connectedMessages(ctx: Context) {
     });
     return bounded(res, limit);
   }
-  async function json(url: string, body?: object, limit?: number) {
+  async function json(url: string, body?: RequestBody, limit?: number) {
     const value = JSON.parse((await fetchBytes(url, body, limit)).toString("utf8"));
     if (source === "slack") need(value?.ok === true);
     return value;
@@ -290,22 +308,25 @@ export function connectedMessages(ctx: Context) {
   }
   async function slackSearch(resource: string, query?: string, exact?: Reference) {
     const [team, channel] = resource.split(":");
-    const user = await access();
-    need(
-      /^T[A-Z0-9]+:[CG][A-Z0-9]+$/.test(resource) &&
-        user.workspace === team &&
-        user.resources.includes(resource),
-    );
-    if (exact?.file) return slackFile(exact);
+    function checkChannel(user: ConnectedGrant) {
+      need(/^T[A-Z0-9]+:[CG][A-Z0-9]+$/.test(resource) &&
+        user.workspace === team && user.resources.includes(resource));
+    }
+    if (exact?.file) {
+      checkChannel(await access());
+      return slackFile(exact);
+    }
     if (exact) need(/^\d{10,12}\.\d{6}$/.test(exact.id));
     const time = Number(exact?.id);
     const files = config.authorizeFile && !exact;
-    const result = await json(slack + "assistant.search.context", {
-      query: (query ? '"' + query + '" ' : "") + "in:<#" + channel + ">",
-      channel_types:
-        user.privateChannels === true ? ["public_channel", "private_channel"] : ["public_channel"],
-      content_types: files ? ["messages", "files"] : ["messages"],
-      ...(exact ? { after: Math.floor(time) - 1, before: Math.floor(time) + 2 } : {}),
+    const result = await json(slack + "assistant.search.context", user => {
+      checkChannel(user);
+      return {
+        query: (query ? '"' + query + '" ' : "") + "in:<#" + channel + ">",
+        channel_types: user.privateChannels === true ? ["public_channel", "private_channel"] : ["public_channel"],
+        content_types: files ? ["messages", "files"] : ["messages"],
+        ...(exact ? { after: Math.floor(time) - 1, before: Math.floor(time) + 2 } : {}),
+      };
     });
     const hits: ExternalHit[] = [];
     for (const hit of result.results?.messages ?? []) {
@@ -368,7 +389,6 @@ export function connectedMessages(ctx: Context) {
     return hits;
   }
   async function search(query: string, includeAttachments = true) {
-    const grant = await access();
     const hits: ExternalHit[] = [];
     if (source === "gmail") {
       const list = await json(
@@ -376,24 +396,30 @@ export function connectedMessages(ctx: Context) {
           "?" +
           new URLSearchParams({ q: '"' + query + '"', maxResults: "6", includeSpamTrash: "false" }),
       );
-      for (const message of (list.messages ?? []).slice(0, 6)) {
-        hits.push(...(await google({ chat: "", id: message.id }, includeAttachments ? query : undefined)));
-        if (hits.length >= 6) break;
+      const messages: { id: string }[] = (list.messages ?? []).slice(0, 6);
+      // Attachment processing can already fill the evidence budget with one
+      // message. Keep that path serial and stop as soon as the budget is met.
+      if (config.authorizeFile && includeAttachments) {
+        for (const message of messages) {
+          hits.push(...(await google({ chat: "", id: message.id }, query)));
+          if (hits.length >= 6) break;
+        }
+      } else {
+        const pages = await readMessages(messages, message => google({ chat: "", id: message.id }));
+        hits.push(...pages.flat());
       }
     } else
-      for (const resource of grant.resources) {
+      for (const resource of (await access()).resources) {
         hits.push(...(await slackSearch(resource, query)));
         if (hits.length >= 6) break;
       }
-    await access();
-    return hits.slice(0, 6);
+    return { hits: hits.slice(0, 6), revision: (await access()).selectionRevision };
   }
   async function reopen(ref: Reference) {
     const hits = source === "gmail" ? await google(ref) : await slackSearch(ref.chat, undefined, ref);
-    await access();
-    return hits.find(
-      (hit) => hit.ref.id === ref.id && hit.ref.file === ref.file && hit.ref.page === ref.page,
-    );
+    const hit = hits.find(item =>
+      item.ref.id === ref.id && item.ref.file === ref.file && item.ref.page === ref.page);
+    return { hit, revision: (await access()).selectionRevision };
   }
   return { search, reopen };
 }

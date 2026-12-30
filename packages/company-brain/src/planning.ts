@@ -12,6 +12,7 @@ const operations = {
   outlook: "Search the employee's own permitted Outlook mail. Never request a write or attachments.",
   teams:
     "Search messages in the employee's permitted Teams chats. Never request channel history or attachments.",
+  teamsChannels: "Search messages in approved Teams channels the employee can access. Read only.",
   procedure: "Check a matching, currently governing procedure for this assignment. Read evidence only.",
   review: "Review verified pages from earlier steps. Supply their one-based numbers as dependencies.",
 };
@@ -58,7 +59,7 @@ export type Step = {
 export type Revision =
   | { reason: "instructions" }
   | { reason: "evidence"; steps: (Step & { affected: boolean })[] };
-export type Planner = (
+export type Planner = ((
   brief: Objective,
   tools: readonly Capability[],
   maxSteps: number,
@@ -66,14 +67,26 @@ export type Planner = (
   allowClarification?: boolean,
   mailTarget?: boolean | MailAction,
   documents?: number,
-) => Promise<unknown>;
+) => Promise<unknown>) & {
+  directQuestion?: (brief: Objective, tools: readonly Capability[]) => Step | undefined;
+};
+
+// A provider that classified one unqualified question need not send those
+// same words back for a second inference when there is only one search tool.
+function directQuestion({objective, constraints, completionCheck, interpretation}: Objective,
+  tools: readonly Capability[]): Step | undefined {
+  if (tools.length !== 1 || tools[0] !== "search" || constraints.length || completionCheck ||
+      interpretation?.intent !== "question" || interpretation.explicitCompletion ||
+      interpretation.constraintRoles.length || !/^[^?؟;؛!\n]+[?؟]$/u.test(objective.trim())) return;
+  return { tool: tools[0], question: objective, dependencies: [] };
+}
 
 export function needsChoice(interpretation: Objective["interpretation"]) {
   return interpretation?.intent === "unclear" && !interpretation.constraintRoles.includes("answer");
 }
 
 export function planner(structured: Structured, numbered = false): Planner {
-  return async (
+  const plan: Planner = async (
     { objective, constraints, completionCheck, interpretation },
     tools,
     maxSteps,
@@ -215,6 +228,8 @@ export function planner(structured: Structured, numbered = false): Planner {
     );
     return result?.steps;
   };
+  if (numbered) plan.directQuestion = directQuestion;
+  return plan;
 }
 
 export function questionKey(question: string) {

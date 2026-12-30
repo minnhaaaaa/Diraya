@@ -2,10 +2,20 @@ export const sourceNames = Object.freeze([
   "sharepoint",
   "outlook",
   "teams",
+  "teamsChannels",
   "gmail",
   "slack",
   "entra",
 ] as const);
+// A distinct opt-in scope. Never accept this as a named Teams chat ID.
+export const employeeChats = "employee-chats";
+
+// Keep the team and channel paired. Neither ID alone is an approved resource.
+export function teamsChannel(resource: string) {
+  const match = /^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}):(19:[\w.=-]+@thread\.(?:tacv2|skype))$/.exec(resource);
+  return match && { teamId: match[1]!, channelId: match[2]! };
+}
+
 export type SourceName = (typeof sourceNames)[number];
 export type SourceAdmin = Readonly<{ tenant: string; actor: string }>;
 type Option = { id: string; label: string };

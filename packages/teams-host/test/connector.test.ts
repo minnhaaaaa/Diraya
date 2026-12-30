@@ -74,21 +74,68 @@ test("a failed bot sign-in means nothing was sent", async () => {
   await assert.rejects(send(to, reply), (e) => e instanceof NotSent && e.temporary);
 });
 
-test("lay out Arabic cards right to left and refuse unsafe links", () => {
+test("Arabic answers use chat text and link only to the verified citation", () => {
   const answer = (url: string) => ({
     status: "answered" as const,
     claims: [
       {
-        statement: "[النص](https://attacker.example)",
+        statement: "[النص](https://attacker.example) <at>Everyone</at> @team\nwww.fake.example",
         citation: { title: "Guide", url, page: 2, version: "v1", partial: false, quote: "النص" },
       },
     ],
   });
-  const card = JSON.stringify(answerReply(answer("https://sharepoint.example/guide"), "ar"));
-  assert.match(card, /"rtl":true/);
-  assert.match(card, /Guide · صفحة 2/);
-  assert.ok(!card.includes('"type":"TextBlock"'));
+  const url = "https://sharepoint.example/guide";
+  const reply = answerReply(answer(url), "ar");
+  assert.ok("text" in reply);
+  assert.equal(reply.textFormat, "xml");
+  assert.match(reply.text, /النص/);
+  assert.match(reply.text, /\[1\] Guide · صفحة 2/);
+  assert.doesNotMatch(reply.text, /<at>|@team|attacker\.example|www\.fake/);
+  assert.equal(reply.text.match(/<a href=/g)?.length, 1);
+  assert.ok(reply.text.endsWith('<a href="' + url + '">[1] Guide · صفحة 2</a>'));
   assert.throws(() => answerReply(answer("javascript:alert(1)"), "en"), /Invalid source link/);
+});
+
+test("claims share one reference per PDF page with clickable links on separate lines", () => {
+  const page = {
+    title: "Guide.pdf", url: "https://sharepoint.example/Guide.pdf?web=1", page: 3,
+    version: "v1", partial: false, quote: "Original passage",
+  };
+  const reply = answerReply({
+    status: "answered",
+    claims: [
+      { statement: "First claim.", citation: page },
+      { statement: "Second claim.", citation: { ...page, quote: "Another passage" } },
+      { statement: "Third claim.", citation: { ...page, page: 4, partial: true } },
+    ],
+  }, "en");
+  assert.deepEqual(reply, {
+    textFormat: "xml",
+    text: [
+      "First claim. [1]", "Second claim. [1]", "Third claim. [2]", "",
+      '<a href="' + page.url + '#page=3">[1] Guide.pdf · Page 3</a>', "",
+      '<a href="' + page.url + '#page=4">[2] Guide.pdf · Page 4 · Partial extraction</a>',
+    ].join("<br/>"),
+  });
+});
+
+test("conflict replies distinguish quoted evidence and keep shared excerpts private", () => {
+  const page = { title: "Source.pdf", url: "https://sharepoint.example/Source.pdf", page: 3, version: "1", partial: true };
+  const reply = answerReply({
+    status: "conflict",
+    message: "تختلف المصادر.",
+    citations: [
+      { ...page, quote: "يوم الأحد" },
+      { ...page, title: "Private subject", url: "https://private.example", sharedExcerpt: true, quote: "يوم الخميس" },
+    ],
+  }, "ar");
+  assert.ok("text" in reply && reply.textFormat === "xml");
+  assert.match(reply.text, /تختلف المصادر\./);
+  assert.match(reply.text, /“يوم الأحد” \[1\]/);
+  assert.match(reply.text, /“يوم الخميس” \[2\]/);
+  assert.match(reply.text, /Source\.pdf · صفحة 3 · استخراج جزئي/);
+  assert.match(reply.text, /\[2\] مقتطف تمت مشاركته/);
+  assert.doesNotMatch(reply.text, /private/i);
 });
 
 test("group updates target the confirmed bot message and accept an empty update receipt",async () => {

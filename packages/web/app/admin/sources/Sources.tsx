@@ -14,7 +14,8 @@ type Props = {
 const services = {
   sharepoint: "SharePoint",
   outlook: "Outlook",
-  teams: "Microsoft Teams",
+  teams: "Teams chats",
+  teamsChannels: "Teams channels",
   gmail: "Gmail",
   slack: "Slack",
   entra: "Microsoft Entra",
@@ -38,6 +39,7 @@ const paths = {
 
 function SourceLogo({ source }: { source: SourceName }) {
   const extension = source === "slack" || source === "gmail" ? "png" : "svg";
+  if (source === "teamsChannels") source = "teams";
   return <img width="26" height="26" alt="" src={`/logos/${source}.${extension}`} />;
 }
 
@@ -62,6 +64,8 @@ function Icon({ name }: { name: keyof typeof paths }) {
 export function Sources({ initial, submitAction, language = "en" }: Props) {
   const ar = language === "ar";
   const label = (en: string, arabic: string) => (ar ? arabic : en);
+  const nameOf = (source: SourceName) => source === "teamsChannels" ? label(services[source], "قنوات Teams")
+    : source === "teams" ? label(services[source], "محادثات Teams") : services[source];
   const [data, setData] = useState<List | null>(initial);
   const [edit, setEdit] = useState<SourceRow | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -186,7 +190,7 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
       {!edit && failure}
       <ul className="ds-panel" aria-busy={busy}>
         {data.rows.map((row) => {
-          const name = services[row.source];
+          const name = nameOf(row.source);
           const action = row.active
             ? label("Configure", "إعداد")
             : row.status === "pending_consent"
@@ -274,7 +278,7 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
                 <SourceLogo source={edit.source} />
               </span>
               <h2 id="ds-edit">
-                <bdi>{services[edit.source]}</bdi>
+                <bdi>{nameOf(edit.source)}</bdi>
               </h2>
               <button
                 className="ds-x"
@@ -366,7 +370,10 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
                                 )
                               }
                             />
-                            <bdi>{option.label}</bdi>
+                            <bdi>{option.id === "me" && (edit.source === "outlook" || edit.source === "gmail")
+                              ? label(option.label, "صندوق بريد كل موظف وحده")
+                              : edit.source === "teams" && option.id === "employee-chats"
+                                ? label(option.label, "محادثات كل موظف في Teams") : option.label}</bdi>
                           </label>
                         ))}
                       </div>

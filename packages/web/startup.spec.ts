@@ -63,3 +63,13 @@ test("Teams receives only the exchange receipt through the routed application", 
     server.kill();
   }
 });
+
+test("the standalone web preview cannot link employee accounts", async ({ request }) => {
+  for (const provider of ["start", "microsoft", "google", "slack"]) {
+    const response = await request.get("/setup/sources/" + provider + "?ticket=not-issued", { maxRedirects: 0 });
+    expect(response.status()).toBe(404);
+    expect(response.headers()["cache-control"]).toContain("no-store");
+    expect(response.headers()["referrer-policy"]).toBe("no-referrer");
+    expect(response.headers()["set-cookie"]).toBeUndefined();
+  }
+});

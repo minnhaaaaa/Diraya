@@ -30,7 +30,7 @@ export function WorkFields({ saved, features, arabic }: {
   const t = (en: string, ar: string) => arabic ? ar : en;
   const keyHint = t("Use 1–40 letters A–Z, digits, hyphens or underscores.", "استخدم من 1 إلى 40 حرفًا لاتينيًا أو رقمًا أو شرطة أو شرطة سفلية.");
   const [work, setWork] = useState<WorkOptions>(saved);
-  const { autoGroups, groups = [], chats = [], actions = [], background, outlook, shareMail } = work;
+  const { autoGroups, groups = [], actions = [], background, outlook, shareMail, gmail } = work;
   const update = (patch: Partial<WorkOptions>) => setWork({ ...work, ...patch });
   const usesMail = actions.some(action => action.mail);
   const payload = useRef<HTMLInputElement>(null);
@@ -54,14 +54,29 @@ export function WorkFields({ saved, features, arabic }: {
 
   const removeButton = (label: string, remove: () => void) =>
     <button type="button" className="setup-text work-remove" onClick={remove}>{label}</button>;
-  function chatFields(chat: { label: string; id: string }, change: (patch: Partial<typeof chat>) => void) {
+  function resourceFields(chat: { label: string; id: string }, change: (patch: Partial<typeof chat>) => void,
+    link = t("Teams chat link or ID", "رابط محادثة Teams أو معرّفها"), locked = false) {
     return <>
       <label>{t("Display name", "الاسم المعروض")}
-        <input required dir="auto" value={chat.label} onChange={e => change({ label: e.target.value })} />
+        <input required readOnly={locked} dir="auto" value={chat.label} onChange={e => change({ label: e.target.value })} />
       </label>
-      <label>{t("Teams chat link or ID", "رابط محادثة Teams أو معرّفها")}
-        <input required dir="ltr" spellCheck={false} value={chat.id} onChange={e => change({ id: e.target.value })} />
+      <label>{link}
+        <input required readOnly={locked} dir="ltr" spellCheck={false} value={chat.id} onChange={e => change({ id: e.target.value })} />
       </label>
+    </>;
+  }
+  function searchable(key: "chats" | "channels" | "slack", name: string, add: string, remove: string, link?: string) {
+    const list = work[key] ?? [];
+    if (!features[key] && !list.length) return null;
+    return <>
+      {entries(list, rows => update({ [key]: rows }), (item, change, drop, n) =>
+        <fieldset key={n} className="work-entry">
+          <legend>{name} {n}</legend>
+          {resourceFields(item, change, link, !features[key])}
+          {removeButton(remove, drop)}
+        </fieldset>)}
+      {features[key] && <button type="button" className="setup-text"
+        onClick={() => update({ [key]: [...list, { id: "", label: "" }] })}>{add}</button>}
     </>;
   }
   const addAction = (mail: boolean) => update({ actions: [...actions, {
@@ -90,7 +105,7 @@ export function WorkFields({ saved, features, arabic }: {
         {entries(groups, rows => update({ groups: rows, shareMail: rows ? shareMail : undefined }), (group, change, remove, n) =>
           <fieldset key={n} className="work-entry">
             <legend>{t(`Group ${n}`, `المجموعة ${n}`)}</legend>
-            {chatFields(group, change)}
+            {resourceFields(group, change)}
             <div className="work-pair">
               <label>{t("Group key for /share", "مفتاح المجموعة لأمر ‎/share")}
                 <input {...command} title={keyHint} value={group.key} onChange={e => change({ key: e.target.value })} />
@@ -106,10 +121,11 @@ export function WorkFields({ saved, features, arabic }: {
           {autoGroups ? t("Add a group shortcut (optional)", "إضافة اختصار لمجموعة (اختياري)") : t("Add Teams group", "إضافة مجموعة Teams")}
         </button>
       </fieldset>
-      {(features.outlook || features.chats || outlook || !!chats.length) && <fieldset>
+      {(features.outlook || features.chats || features.gmail || features.channels || features.slack ||
+        outlook || gmail || work.personalChats || !!work.chats?.length || !!work.channels?.length || !!work.slack?.length) && <fieldset>
         <legend>{t("Private search", "البحث الخاص")}</legend>
-        <p>{t("After saving, select Outlook and individual chats in Manage sources. Each employee can only search messages they can access.",
-          "بعد الحفظ، حدّد Outlook والمحادثات المطلوبة في إدارة المصادر. يقتصر بحث كل موظف على الرسائل التي يمكنه الاطلاع عليها.")}</p>
+        <p>{t("After saving, enable your choices in Manage sources. Employees connect their own accounts in private and can only search messages they can access.",
+          "بعد الحفظ، فعّل اختياراتك في إدارة المصادر. يربط كل موظف حسابه في محادثة خاصة ولا يمكنه البحث إلا في الرسائل التي يحق له الاطلاع عليها.")}</p>
         {(features.outlook || outlook) && <label className="setup-choice">
           <input type="checkbox" checked={!!outlook} disabled={usesMail}
             onChange={e => update({ outlook: e.target.checked || undefined, shareMail: undefined })} />
@@ -120,16 +136,35 @@ export function WorkFields({ saved, features, arabic }: {
           <input type="checkbox" checked={!!shareMail} onChange={e => update({ shareMail: e.target.checked || undefined })} />
           {t("Let employees share a mail excerpt with listed groups after private confirmation", "السماح بمشاركة مقتطف من البريد مع المجموعات المدرجة بعد تأكيد الموظف في محادثة خاصة")}
         </label>}
-        {entries(chats, rows => update({ chats: rows }), (chat, change, remove, n) =>
-          <fieldset key={n} className="work-entry">
-            <legend>{t(`Searchable chat ${n}`, `محادثة قابلة للبحث ${n}`)}</legend>
-            {chatFields(chat, change)}
-            {removeButton(t("Remove chat", "إزالة المحادثة"), remove)}
-          </fieldset>)}
-        {features.chats && <button type="button" className="setup-text"
-          onClick={() => update({ chats: [...chats, { id: "", label: "" }] })}>
-          {t("Add chat for search", "إضافة محادثة للبحث")}
-        </button>}
+        {((gmail && !features.gmail) || (!!work.slack?.length && !features.slack)) && <p>{t(
+          "A saved connection is unavailable. You can keep its settings or remove it.",
+          "أحد الاتصالات المحفوظة غير متاح. يمكنك الاحتفاظ بإعداداته أو إزالته.")}</p>}
+        {(features.gmail || gmail) && <label className="setup-choice">
+          <input type="checkbox" checked={!!gmail}
+            onChange={e => update({ gmail: e.target.checked || undefined, gmailDomain: undefined })} />
+          {t("Allow employees to search their own Gmail mailbox", "السماح لكل موظف بالبحث في بريده الخاص في Gmail")}
+        </label>}
+        {gmail && <label>{t("Google Workspace domain", "نطاق Google Workspace")}
+          <input required dir="ltr" autoCapitalize="none" spellCheck={false} placeholder="company.example"
+            readOnly={!features.gmail} maxLength={253} value={work.gmailDomain ?? ""} onChange={e => update({ gmailDomain: e.target.value })} />
+        </label>}
+        {(features.chats || work.personalChats) && <label className="setup-choice">
+          <input type="checkbox" checked={!!work.personalChats} disabled={!!work.chats?.length}
+            onChange={e => update({ personalChats: e.target.checked || undefined })} />
+          {t("Allow employees to search their own Teams chats", "السماح لكل موظف بالبحث في محادثاته في Teams")}
+        </label>}
+        {!!work.chats?.length && <p>{t("Search is limited to the chats below. Remove them to allow all of each employee’s chats.",
+          "يقتصر البحث على المحادثات أدناه. أزلها للسماح بالبحث في كل محادثات الموظف.")}</p>}
+        {!work.personalChats && searchable("chats", t("Searchable chat", "محادثة قابلة للبحث"),
+          t("Add chat for search", "إضافة محادثة للبحث"), t("Remove chat", "إزالة المحادثة"))}
+        {searchable("channels", t("Teams channel", "قناة Teams"),
+          t("Add Teams channel", "إضافة قناة Teams"), t("Remove Teams channel", "إزالة قناة Teams"),
+          t("Teams channel link or team ID:channel ID", "رابط قناة Teams أو معرّف الفريق:معرّف القناة"))}
+        {searchable("slack", t("Public Slack channel", "قناة Slack عامة"),
+          t("Add public Slack channel", "إضافة قناة Slack عامة"), t("Remove Slack channel", "إزالة قناة Slack"),
+          t("Slack browser URL or workspace ID:channel ID", "رابط Slack من المتصفح أو معرّف مساحة العمل:معرّف القناة"))}
+        {!!work.slack?.length && <p>{t("Use public channels from one Slack workspace. Copy the address from app.slack.com/client.",
+          "استخدم قنوات عامة من مساحة عمل واحدة في Slack. انسخ العنوان من app.slack.com/client.")}</p>}
       </fieldset>}
       {(features.actions || !!actions.length) && <fieldset>
         <legend>{t("Approved actions", "إجراءات تتطلب موافقة")}</legend>

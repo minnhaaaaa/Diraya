@@ -82,6 +82,9 @@ deny -e DIRAYA_MIGRATION_DATABASE_URL=forbidden
 deny -e DIRAYA_TENANT_ID="$(cat /proc/sys/kernel/random/uuid)"
 deny -e DIRAYA_DATABASE_CA=untrusted
 deny -e DIRAYA_ADMIN_ORIGIN=http://insecure.example
+"${sql[@]}" -U diraya_migrator -c 'REVOKE UPDATE ON teams_personal_choices FROM diraya_app'
+deny
+"${sql[@]}" -U diraya_migrator -v runtime_role=diraya_app < runtime-grants.sql
 "${sql[@]}" -U diraya_migrator -c 'REVOKE UPDATE ON teams_boards FROM diraya_app'
 deny
 "${sql[@]}" -U diraya_migrator -v runtime_role=diraya_app < runtime-grants.sql

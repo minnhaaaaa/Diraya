@@ -10,7 +10,7 @@ type Connection = { model:string; sources:PlaygroundSource[]; csrf:string; versi
 type Turn = { question: string; replies: [string,string]; failed?: boolean; updated:boolean;
   citations?: PlaygroundResult["citations"]; source?: PlaygroundSource };
 const turn = (question:string, updated:boolean):Turn => ({question, replies:["",""], updated});
-const names = {sharepoint:"SharePoint",outlook:"Outlook",teams:"Teams",gmail:"Gmail",slack:"Slack"};
+const names = {sharepoint:"SharePoint",outlook:"Outlook",teams:"Teams chats",teamsChannels:"Teams channels",gmail:"Gmail",slack:"Slack"};
 
 export function Playground({ ar, connection }: { ar:boolean; connection?:Connection }) {
   const [selected, setSelected] = useState(connection?.sources[0]);
@@ -121,7 +121,7 @@ export function Playground({ ar, connection }: { ar:boolean; connection?:Connect
     {!demo && live && <div className="chat-sources">
       <small>{t("Search in","البحث في")}</small>
       {connection?.sources.map(id=><button key={id} disabled={busy} aria-pressed={selected===id} onClick={()=>setSelected(id)}>
-        <img alt="" width="17" height="17" src={`/logos/${id}.${id==="slack"||id==="gmail"?"png":"svg"}`}/>{names[id]}
+        <img alt="" width="17" height="17" src={`/logos/${id==="teamsChannels"?"teams":id}.${id==="slack"||id==="gmail"?"png":"svg"}`}/>{names[id]}
       </button>)}
     </div>}
     <div className="compare-head">

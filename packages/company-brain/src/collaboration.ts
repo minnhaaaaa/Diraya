@@ -78,10 +78,12 @@ export type EvidenceKeys = {
 export type AnswerReceipt = EvidenceKeys & {
   check: () => Promise<void>;
   checkAudience?: () => Promise<void>;
+  reserveModel?: () => Promise<void>;
+  beforeDisclosure?: () => Promise<void>;
   directPage?: {
     objective: string;
     checkAudience: () => Promise<void>;
-    confirm: (id: string, page: Passage) => Promise<void>;
+    confirm: (id: string, page: Passage, phase: "model" | "delivery") => Promise<void>;
   };
   focus?: Map<string, Passage>;
   evidenceChanged?: boolean;
@@ -170,6 +172,13 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
   }
 
   async function guard(a: Access, phase: "internal" | "live" = "live") {
+    if (a.action === "ask") {
+      // Both policies must approve. They may share the same live directory
+      // lookup without reusing either decision on the next check.
+      const [read, ask] = await Promise.all([authorize(readAccess(a), phase), authorize(a, phase)]);
+      requireAccess(read === true && ask === true);
+      return;
+    }
     if (a.action !== "invite" && a.action !== "read")
       requireAccess((await authorize(readAccess(a), phase)) === true);
     requireAccess((await authorize(a, phase)) === true);
@@ -482,18 +491,26 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       await s.checkAudience();
       if (finding) await approved();
     };
+    let checkedForDelivery = false;
     const receipt: AnswerReceipt = {
       evidence: [],
       origins: {},
       preferred: [],
       check: s.check,
       focus: await approved(selected),
+      // For an ordinary group question only the reader knows which files
+      // must be rechecked after the final roster lookup.
+      beforeDisclosure: !finding && kind === "group" ? async () => {
+        await s.checkAudience();
+        checkedForDelivery = true;
+      } : undefined,
       directPage: direct ? {
         objective: s.group.objective,
         checkAudience: s.checkAudience,
-        async confirm(id, page) {
+        async confirm(id, page, phase) {
           requireAccess(id === finding.passage);
           await approved(page);
+          if (phase === "delivery") checkedForDelivery = true;
         },
       } : undefined,
       checkAudience,
@@ -501,8 +518,8 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     const result = await reader.answer(s.request(kind === "group"), question, receipt);
     if (finding?.mail_excerpt && result.status === "answered")
       for (const claim of result.claims) requireAccess(await screened(s.a, claim.statement));
-    // A file can be withdrawn during the final roster lookup.
-    await checkAudience();
+    // Mail, linked sources and authority decisions require separate proof.
+    if (!checkedForDelivery) await checkAudience();
     return { result, receipt };
   }
 

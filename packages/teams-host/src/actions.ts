@@ -8,13 +8,13 @@ import {
 } from "@diraya/company-brain";
 import type { Settings } from "./deployment.ts";
 import { destination, mailbox } from "./permissions.ts";
+import { personalGrant } from "./personal.ts";
 
 // A route is selected once at intake. Neither the AI nor a card can supply
 // an address, replace a file, or extend the approval window on retry.
 export function execution(settings: Settings): ExecutionOptions | undefined {
   const { tenant, policy, accounts, db, libraries = [], request = fetch } = settings;
   if (!policy?.actions?.length) return;
-  const revision = policy.revision;
   type Chat = Parameters<NonNullable<ExecutionOptions["resolve"]>>[0];
   async function resolve(
     chat: Chat,
@@ -79,14 +79,9 @@ export function execution(settings: Settings): ExecutionOptions | undefined {
     return connector;
   }
   async function own(actor: string) {
-    const token = accounts.employee(actor);
-    if (
-      !token ||
-      !policy?.outlook ||
-      !(await settings.eligible(tenant, actor)) ||
-      !(await selectedResources(db, tenant, "outlook")).includes(mailbox)
-    )
-      return null;
+    const access = await personalGrant(settings, actor, "outlook");
+    if (access?.mailActions !== true) return null;
+    const { token, revision } = access;
     const response = await request("https://graph.microsoft.com/v1.0/me?$select=id,mail", {
       headers: { Authorization: "Bearer " + token },
       cache: "no-store",
@@ -96,7 +91,7 @@ export function execution(settings: Settings): ExecutionOptions | undefined {
     if (!response.ok) return null;
     const user = await response.json();
     if (user.id !== actor || typeof user.mail !== "string" || !user.mail.includes("@")) return null;
-    return { tenant, actor, token, mailbox: user.mail };
+    return { tenant, actor, token, mailbox: user.mail, revision };
   }
   const grant = async (target: Parameters<Parameters<typeof outlookDraftConnector>[0]>[0]) => {
     const account = target.tenant === tenant && (await own(target.actor));
@@ -117,7 +112,7 @@ export function execution(settings: Settings): ExecutionOptions | undefined {
           return null;
       }
       const account = await own(chat.actor);
-      return account && { revision, resource: mailbox, mailbox: account.mailbox };
+      return account && { revision: account.revision, resource: mailbox, mailbox: account.mailbox };
     };
   }
   const send = authorize("outlook_send");

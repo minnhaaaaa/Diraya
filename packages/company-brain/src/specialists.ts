@@ -56,6 +56,7 @@ export async function research(
   focus: Map<string, Passage> | undefined,
   answer: (objective: string, receipt: AnswerReceipt) => ReturnType<Reader["answer"]>,
   check: () => Promise<void>,
+  prepare: () => Promise<void>,
   reserve: () => Promise<void>,
 ) {
   const { tool, question } = task;
@@ -73,6 +74,10 @@ export async function research(
     focus,
     check,
     checkAudience: async () => {
+      if (!open) throw new Error(stopped);
+      await prepare();
+    },
+    reserveModel: async () => {
       if (!open) throw new Error(stopped);
       await reserve();
     },

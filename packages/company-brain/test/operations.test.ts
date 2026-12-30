@@ -368,12 +368,12 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       };
     },
   };
-  const brain = () =>
+  const brain = (messages = microsoftMessages) =>
     companyBrain({
       db,
       models,
       library,
-      microsoftMessages,
+      microsoftMessages: messages,
       orchestration: async () => policy,
       authorize: async (_, action) => action !== denied,
       allowText: async (_, value) => !denyText || !value.includes(denyText),
@@ -392,6 +392,11 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       },
       null,
     );
+  const channelIdentity = {
+    teamId: "11111111-1111-4111-8111-111111111111",
+    channelId: "19:approved@thread.tacv2",
+  };
+  const channel = channelIdentity.teamId + ":" + channelIdentity.channelId;
   const admin = () =>
     sourceManagement({
       db,
@@ -401,6 +406,9 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       connectors: {
         outlook: { inspect: async () => ({ state: "granted", options: [{ id: resource, label: "Mail" }] }) },
         teams: { inspect: async () => ({ state: "granted", options: [{ id: room, label: "Chat" }] }) },
+        teamsChannels: { inspect: async () => ({
+          state: "granted", options: [{ id: channel, label: "Updates" }],
+        }) },
       },
       reconcile: async () => {},
     });
@@ -448,6 +456,82 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       denied = "";
     },
   );
+  await t.test("private channel search binds posts and replies to approved resources and reopens before disclosure", async () => {
+    const source = "teamsChannels";
+    const reader = { actor, audience: [actor], assignment: "channel", assignmentRevision: "1", purpose: "Test" };
+    const { teamId, channelId } = channelIdentity;
+    const root = "/v1.0/teams/" + teamId + "/channels/" + encodeURIComponent(channelId) + "/messages/";
+    const link = "https://teams.microsoft.com/l/message/" + encodeURIComponent(channelId) + "/";
+    const original = plans;
+    let granted = true, reply = false, mismatch = false, etag = "1", reads = 0;
+    const service = brain({
+      delegated: async (org, tool, q) => {
+        assert.equal(org, tenant);
+        assert.equal(q.actor, actor);
+        assert.equal(tool, source);
+        return granted ? { tenant, actor, token: "scoped", revision: "grant", resources: [channel] } : null;
+      },
+      request: async (input, init) => {
+        const url = new URL(String(input));
+        assert.equal(url.origin, "https://graph.microsoft.com");
+        assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer scoped");
+        assert.equal(init?.redirect, "error");
+        reads++;
+        const id = reply ? "200" : "100";
+        if (url.pathname === "/v1.0/search/query") {
+          const search = JSON.parse(String(init?.body)).requests[0];
+          assert.deepEqual(search.fields, ["id", "channelIdentity", "webUrl"]);
+          assert.deepEqual(search.query, { queryString: '"RRF-60"' });
+          return Response.json({ value: [{ hitsContainers: [{ hits: [
+            { resource: { id: "1", chatId: room } },
+            { resource: { id: "2", channelIdentity: { ...channelIdentity, channelId: "19:other@thread.tacv2" } } },
+            { resource: { id: "3", channelIdentity: { ...channelIdentity, teamId: "22222222-2222-4222-8222-222222222222" } } },
+            { resource: { id: "4", channelIdentity, webUrl: "https://untrusted.invalid/" } },
+            { resource: { id: "5", channelIdentity, webUrl: link + "5?parentMessageId=../other" } },
+            { resource: { id, channelIdentity, webUrl: link + id + "?parentMessageId=100", body: { content: "stale snippet" } } },
+          ] }] }] });
+        }
+        assert.equal(url.pathname, root + (reply ? "100/replies/200" : "100"));
+        return Response.json({
+          id, etag, messageType: "message", replyToId: reply ? "100" : null,
+          channelIdentity: mismatch ? { ...channelIdentity, teamId: actor } : channelIdentity,
+          createdDateTime: "2026-12-02T00:00:00Z",
+          body: { contentType: "text", content: text },
+        });
+      },
+    });
+    const ask = () => service.askMessages(reader, source, question);
+    try {
+      policy = { ...base, tools: [source] };
+      plans = [{ ...mail, tool: source }];
+      await assert.rejects(ask, /Missing grant/);
+      await admin().run({ action: "save", source, revision: "initial", resources: [channel] });
+      await assert.rejects(service.askMessages({ ...reader, audience: [actor, "peer"] }, source, question));
+      granted = false;
+      await assert.rejects(ask, /Missing grant/);
+      granted = true;
+      assert.equal(reads, 0);
+      for (reply of [false, true]) {
+        const result = await ask();
+        assert.ok(result.status === "answered");
+        assert.equal(result.claims[0]!.citation.source, source);
+        assert.equal(result.claims[0]!.citation.url, link + (reply ? "200" : "100") + "?groupId=" + teamId + "&parentMessageId=100");
+        assert.equal(evidence.at(-1)?.length, 1);
+        assert.ok(evidence.at(-1)![0]!.includes(text));
+      }
+      mismatch = true;
+      await assert.rejects(ask, /Private messages unavailable/);
+      mismatch = false;
+      onGenerate = async () => { etag = "2"; };
+      assert.deepEqual(await ask(), { status: "insufficient_evidence" });
+      onGenerate = async () => { granted = false; };
+      assert.deepEqual(await ask(), { status: "insufficient_evidence" });
+    } finally {
+      policy = base;
+      plans = original;
+      onGenerate = async () => {};
+    }
+  });
   await t.test("playground uses only the requested delegated message source", async () => {
     const reader = { actor, audience: [actor], assignment: "comparison", assignmentRevision: "1", purpose: "Test" };
     const original = plans;

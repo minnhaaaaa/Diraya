@@ -50,22 +50,20 @@ function nonempty(id: unknown): id is string {
 }
 
 export async function selection(db: SQL, tenant: string, source: SourceName): Promise<Selection> {
+  // Read the saved choice or the original libraries in one snapshot. An
+  // explicitly empty selection always wins over the legacy library list.
   const { rows } = await db.query<Selection>(
-    "SELECT revision,resources FROM brain_source_changes WHERE tenant=$1 AND source=$2 ORDER BY sequence DESC LIMIT 1",
+    `WITH chosen AS (
+       SELECT revision, resources FROM brain_source_changes
+       WHERE tenant=$1 AND source=$2 ORDER BY sequence DESC LIMIT 1
+     )
+     SELECT revision::text, resources FROM chosen
+     UNION ALL
+     SELECT 'initial', ARRAY(SELECT drive FROM brain_sources WHERE tenant=$1 AND $2='sharepoint' ORDER BY drive)
+     WHERE NOT EXISTS (SELECT 1 FROM chosen)`,
     [tenant, source],
   );
-  if (rows[0]) return rows[0];
-  // Include existing approved libraries on first use. No configuration is written by a read.
-  const initial =
-    source === "sharepoint"
-      ? (
-          await db.query<{ drive: string }>(
-            "SELECT drive FROM brain_sources WHERE tenant=$1 ORDER BY drive",
-            [tenant],
-          )
-        ).rows.map((r) => r.drive)
-      : [];
-  return { revision: "initial", resources: initial };
+  return rows[0]!;
 }
 
 // Use only on the server. This is an upper bound, never a substitute for live user grants.

@@ -11,14 +11,17 @@ import type {
 import { activityBody, readActivity, type Activity, type Address } from "./activity.ts";
 import { Forbidden, verifyCaller, type SigningKeys } from "./auth.ts";
 import { NotSent, type Send } from "./connector.ts";
+import { resultReply } from "./chat.ts";
 import { deliveries } from "./deliveries.ts";
 import { SignInRefused, VerificationUnavailable, type entra } from "./entra.ts";
 import type { Eligible } from "./policy.ts";
 import { access } from "./access.ts";
 import { execution } from "./actions.ts";
 import { purpose, type TeamsPolicy } from "./permissions.ts";
-import { interactions, watchCard } from "./interactions.ts";
-import { notice, signInCard, type Locale, type Notice } from "./replies.ts";
+import { configuredSources, personalChoices, personalGrant, personalSnapshot, type PersonalSource } from "./personal.ts";
+import { conversationIntent } from "./conversation.ts";
+import { interactions, withWatch } from "./interactions.ts";
+import { notice, signInCard, type Locale, type Notice, type Reply } from "./replies.ts";
 import { signIns } from "./signins.ts";
 
 export type DeploymentEvent =
@@ -42,10 +45,20 @@ export type Session = Readonly<{
   timeZone?: string;
   purpose?: string;
   privateQuestion?: boolean;
+  intent?: string;
+  greeting?: boolean;
+  offerPersonal?: boolean;
+  personalRevision?: string;
+  personalSelections?: Readonly<Partial<Record<PersonalSource, string>>>;
 }>;
 
 export type Settings = {
   policy?: TeamsPolicy;
+  available?: (source: PersonalSource) => boolean;
+  connectPersonal?: (actor: string, enabled: PersonalSource[], locale: Locale) => Promise<Reply | undefined>;
+  personalToken?: (actor: string, source: PersonalSource, revision: string) => Promise<{
+    token: string; subject: string; workspace?: string; privateChannels?: boolean; mailActions?: boolean;
+  } | null>;
   // The production server tracks long turns while returning the connector acknowledgement.
   acknowledgeEarly?: boolean;
   libraries?: ProductionProfile["libraries"];
@@ -71,6 +84,7 @@ export type Settings = {
   // From the organisation's retention policy. Null only if it sets no deadline.
   retentionDays: number | null;
   // Event names only. Never questions, answers, sources, identities or tokens.
+  timing?: Parameters<typeof deliveries>[3];
   report?: (event: DeploymentEvent, error?: unknown) => void;
   close?: () => Promise<void>;
 };
@@ -92,13 +106,15 @@ export function teamsDeployment<Admin = Session>(
   const { oauth } = settings;
   const { connectionName } = oauth;
   const waiting = signIns(db, tenant, connectionName);
-  const deliver = deliveries(db, tenant, settings.send);
+  const deliver = deliveries(db, tenant, settings.send, settings.timing);
   const sessions = new WeakSet<Session>();
   const enabled = async (actor: string) => (await eligible(tenant, actor)) === true;
   const allowText = async (text: string) => (await settings.allowText(text)) === true;
   const policy = settings.policy;
-  const readOnly = !policy?.outlook && !policy?.shareMail && !policy?.chats?.length &&
-    !policy?.actions?.length && !policy?.background;
+  const offersPersonal = role === "application" && configuredSources(settings).length > 0;
+  // Personal searches recheck the employee at every delegated grant. Their
+  // availability alone must not send every internal read to the directory.
+  const readOnly = !policy?.actions?.length && !policy?.background;
   const enrolled = role === "application" && readOnly ? settings.enrolled : undefined;
   const internal = enrolled
     ? async (actor: string) => !!accounts.employee(actor) && await enrolled(tenant, actor) === true
@@ -141,16 +157,21 @@ export function teamsDeployment<Admin = Session>(
     }
   }
 
-  function open({ to, event, locale, timeZone }: Extract<Activity, { kind: "event" }>) {
+  async function open({ to, event, locale, timeZone }: Extract<Activity, { kind: "event" }>) {
     const command = !to.group && event.type === "message" && /^\/do\s+(\S+)\s+([\s\S]+)$/i.exec(event.text);
     const route =
       command && policy?.actions?.find((a) => a.key === command[1] && a.actors.includes(to.actor));
     if (route && command) event = { type: "message", text: command[2]!.trim() };
+    const intent = event.type === "message" && !route && (policy?.autoGroups || policy?.groups?.length)
+      ? conversationIntent(event.text, !!to.group) : undefined;
     const session: Session = Object.freeze({
       to,
       locale,
+      intent,
+      greeting: !route && !to.group && event.type === "message" && greeting.test(event.text),
+      ...(!to.group && offersPersonal ? await personalSnapshot(db, tenant, to.actor) : {}),
       // A contribution starts in a private chat but still requires live group checks.
-      privateQuestion: !to.group && event.type === "message" && !event.text.startsWith("/"),
+      privateQuestion: !intent && !to.group && event.type === "message" && !event.text.startsWith("/"),
       ...(timeZone ? { timeZone } : {}),
       ...(policy && route ? { purpose: purpose(policy, route) } : {}),
     });
@@ -173,7 +194,7 @@ export function teamsDeployment<Admin = Session>(
       await tell(to, refusal, locale);
       return done;
     }
-    if (!to.group && event.type === "message" && greeting.test(event.text)) {
+    if (!offersPersonal && !to.group && event.type === "message" && greeting.test(event.text)) {
       await tell(to, "no_assignment", locale);
       return done;
     }
@@ -192,7 +213,7 @@ export function teamsDeployment<Admin = Session>(
       }
     }
     if (accounts.employee(to.actor, answerTime)) {
-      const verified = open(activity);
+      const verified = await open(activity);
       return settings.acknowledgeEarly ? ({ status: 200, resume: verified } as const) : verified;
     }
     const resource = await oauth.resource(to, locale).catch((error: unknown) => {
@@ -287,7 +308,7 @@ export function teamsDeployment<Admin = Session>(
       }
       rememberReader(to);
       report("signed_in");
-      return { ...done, resume: open(activity) };
+      return { ...done, resume: await open(activity) };
     } catch (error) {
       forget(to.actor);
       if (error instanceof VerificationUnavailable) {
@@ -365,14 +386,19 @@ export function teamsDeployment<Admin = Session>(
     return authenticate(activity);
   }
 
+  const choicesCurrent = async ({ to, personalRevision }: Session) =>
+    personalRevision === undefined || (await personalChoices(db, tenant, to.actor)).revision === personalRevision;
+
   const application: Pick<
     Deployment<Session, Admin>,
     "receive" | "deliverOnce" | "undelivered" | "interact"
   > = {
     receive,
     interact: interactions(settings, sessions, deliver),
-    async deliverOnce({ to, locale, purpose }, { card, reference, planRevision, privateEvidence }) {
+    async deliverOnce(session, { status, card, reference, planRevision, privateEvidence, personalSources }) {
       try {
+        const { to, locale, purpose } = session;
+        if (!sessions.has(session) || to.group || to.tenant !== tenant) return null;
         const background = settings.policy?.background;
         const watch =
           !purpose &&
@@ -381,10 +407,20 @@ export function teamsDeployment<Admin = Session>(
           Date.parse(background.until) > Date.now() &&
           background.actors.includes(to.actor) &&
           planRevision;
-        const reply = watch ? watchCard(card, locale, reference, watch) : card;
+        const result = resultReply(card);
+        const reply = watch ? withWatch(result, locale, reference, watch) : result;
+        // A worker or a fresh connection cannot stand in for the grants used
+        // to render this answer. A changed selection invalidates the old links.
+        const current = await Promise.all((personalSources ?? []).map(async source => {
+          const expected = session.personalSelections?.[source];
+          return !!expected && !!await personalGrant(settings, to.actor, source, expected);
+        }));
+        if (!current.every(Boolean)) return null;
         // Recheck directory membership immediately before the answer leaves Diraya.
-        if (enrolled && (!await enabled(to.actor) || !accounts.employee(to.actor))) return null;
-        const messageId = await deliver(to, "reply", { attachments: [reply] });
+        if ((enrolled || session.personalRevision !== undefined) &&
+            (!await enabled(to.actor) || !accounts.employee(to.actor) || !await choicesCurrent(session))) return null;
+        const messageId = await deliver(to, "reply", reply,
+          status === "verified" && !purpose && "text" in result ? "answer" : "other");
         report(messageId ? "delivered" : "unconfirmed");
         return messageId ? { activity: to.id, messageId } : null;
       } catch (error) {
@@ -405,6 +441,8 @@ export function teamsDeployment<Admin = Session>(
         authorize: permissions.authorize,
         orchestration: permissions.orchestration,
         microsoftMessages: permissions.microsoftMessages,
+        gmail: permissions.gmail,
+        slack: permissions.slack,
       },
       sharePoint: {
         request: settings.request,
@@ -435,6 +473,7 @@ export function teamsDeployment<Admin = Session>(
           return {
             ...identity,
             current: async () => !!accounts.employee(to.actor) &&
+              await choicesCurrent(session) &&
               (await (to.group || session.privateQuestion ? internal : enabled)(to.actor)),
           };
         },

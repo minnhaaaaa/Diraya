@@ -4,7 +4,7 @@ import { cloudflareModel } from "@diraya/company-brain";
 import type { Setup, Provider, EmbeddingProvider } from "../../company-brain/src/setup-contract.ts";
 import { enrolAuth, type EnrolSession } from "./enrol-auth.ts";
 import { member, siteLibrary, suggestedSites } from "./enrol-graph.ts";
-import { enrolWork, workFeatures, type SetupProfile } from "./enrol-work.ts";
+import { enrolWork, workFeatures, type SetupProfile, type ExternalConnections } from "./enrol-work.ts";
 import { entra, entraKeys } from "./entra.ts";
 
 type Options = {
@@ -14,6 +14,7 @@ type Options = {
   manifest?: string;
   freeAvailable?: boolean;
   profile?: SetupProfile;
+  connections?: ExternalConnections;
 };
 const fields = new Set(["csrf","lang","action","version","model","provider","apiKey","site","audience","employees","retentionDays","index",
   "install","embeddingProvider","embeddingApiKey","approveFree","work"]);
@@ -141,6 +142,7 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
       try {
         work = await enrolWork(value("work"), options.profile, {
           tenant, version: record.version, access, service: connection.token, ...library, audience, employees,
+          connections: options.connections, saved: config?.work?.options,
         }, request);
       } catch { return "work"; }
     } else if (config?.work) return "work";
@@ -177,7 +179,7 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
         sourcesUrl: ready ? "/admin/sources" : undefined,
         canInstall: !!options.manifest, installRequested: !!c?.teams, installation: row?.installation,
         freeAvailable: !!options.freeAvailable, embeddingProvider: c?.embeddingProvider,
-        workFeatures: options.profile && workFeatures(options.profile), work: c?.work?.options,
+        workFeatures: options.profile && workFeatures(options.profile, options.connections), work: c?.work?.options,
         provider: c?.provider, model: c?.model, site: c?.site, audience: c?.audience,
         employees: c?.employees.map(e => e.upn).join("\n"), retentionDays: c?.retentionDays,
         sites: row && !c ? await suggestedSites(session.access, request).catch(() => []) : [],

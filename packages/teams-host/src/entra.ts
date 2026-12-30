@@ -90,7 +90,14 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
       throw new Forbidden("Microsoft account does not match the Teams employee");
     remember(actor, grant);
   }
-  const usesBotGrant = (actor: string) => scopes(policy, actor).every(
+  // Work settings are a ceiling. Mail and message history require a separate
+  // employee choice and a provider grant, even when IT already gave consent.
+  const initial = (actor: string) => {
+    const base = scopes(policy, actor).filter(scope => scope.startsWith("Files."));
+    if (policy?.autoGroups || policy?.groups?.length) base.push("Chat.ReadBasic");
+    return base;
+  };
+  const usesBotGrant = (actor: string) => initial(actor).every(
     scope => scope === "Files.Read.All" || scope === "Chat.ReadBasic",
   );
   return {
@@ -117,7 +124,7 @@ export function entra({ appId, tenant, secret, keys, policy }: App, request: typ
           .includes("access_as_user")
       )
         throw new Forbidden("Employee token does not match the message");
-      const needed = scopes(policy, actor);
+      const needed = initial(actor);
       // The shared Bot connection is read-only. Keep privileged scopes on
       // the per-employee on-behalf-of flow, never on every employee's connection.
       if (usesBotGrant(actor)) {

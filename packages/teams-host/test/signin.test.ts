@@ -12,6 +12,7 @@ import { NotSent, type Send } from "../src/connector.ts";
 import { teamsDeployment, type DeploymentEvent } from "../src/deployment.ts";
 import { entra } from "../src/entra.ts";
 import { withoutCredentials } from "../src/policy.ts";
+import { personalChoices, type PersonalSource } from "../src/personal.ts";
 import { checkTables, readSettings } from "../src/production.ts";
 
 // Everything outside this process is simulated: Entra, Graph, Teams and the model.
@@ -63,7 +64,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
   {tenant, fact} = defaults, offline?: (role: "worker" | "application") => import("../../company-brain/src/runtime.ts").WatchAccess,
   useEnrolment = true) {
   const config: ProductionProfile = policy ? {
-    ...profile, tenant, limits:{...profile.limits, tools:["search","review","teams","outlook"]},
+    ...profile, tenant, limits:{...profile.limits, tools:["search","review","teams","teamsChannels","outlook","gmail","slack"]},
     workers:{librariesMs:1000,...(policy.background ? {assignmentsMs:1000} : {})},
   } : {...profile, tenant};
   const db = new PGlite({ extensions: { vector } });
@@ -80,13 +81,16 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     lastQuestion: "",
     statement: fact,
     workerId: sara,
-    tool: "search" as "search" | "teams" | "outlook",
+    tool: "search" as "search" | PersonalSource,
     lifetime: 3600,
     cached: false,
     needsClick: false,
     rejection: false,
     liveChecks: 0,
     internalChecks: 0,
+    connected: new Map<string, PersonalSource[]>(),
+    unavailable: new Set<PersonalSource>(),
+    beforeDelivery: undefined as ((sources: readonly PersonalSource[]) => Promise<void>) | undefined,
     revisionCurrent: true,
     exchangeHold: undefined as Promise<void> | undefined,
     lookupDown: false,
@@ -166,7 +170,8 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     }
     const destination = state.destination?.(pathname, init);
     if (destination) return destination;
-    const allowed = bearer === "service" || bearer === "delegated-worker" || [...state.readers].some((id) => bearer === "graph-" + id);
+    const allowed = bearer === "service" || bearer === "delegated-worker" ||
+      [...state.readers].some(id => bearer === "graph-" + id || bearer === "personal-" + id);
     if (!allowed) return new Response(null, { status: 403 });
     const date = "2026-12-01T00:00:00Z";
     const body = {contentType:"text",content:"Delivery. " + fact};
@@ -238,6 +243,13 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
       tenant,
       drives: [drive],
       limits: config.limits, policy, request:graph, libraries:config.libraries, acknowledgeEarly,
+      available: source => !state.unavailable.has(source),
+      connectPersonal: async (actor, enabled) => {
+        state.connected.set(actor, enabled);
+        return undefined;
+      },
+      personalToken: async (actor, source) => state.connected.get(actor)?.includes(source) ?
+        { token: "personal-" + actor, subject: actor, mailActions: source === "outlook", ...(source === "slack" ? {workspace: "T1"} : {}) } : null,
       oauth: {
         connectionName: "Diraya",
         async resource() {
@@ -308,6 +320,11 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
 
   async function launch() {
     const { deployment, service } = await start("application");
+    const deliver = deployment.deliverOnce!;
+    deployment.deliverOnce = async (session, result) => {
+      await state.beforeDelivery?.(result.personalSources ?? []);
+      return deliver(session, result);
+    };
     return { deployment, ...application(db, service, deployment, deployment.close!) };
   }
   let app = await launch();
@@ -376,6 +393,7 @@ test("signs an employee in silently and answers the question that was waiting", 
   assert.equal(await w.answerCard(sara, w.card().id), 200);
   await w.settle(2);
   assert.equal(w.sent[1]!.activity, "q1");
+  assert.ok("text" in w.sent[1]!.reply);
   assert.match(w.text(), /14 March/);
   assert.match(w.text(), /unit\.sharepoint\.com/);
   assert.equal(w.exchanges.length, 0);
@@ -459,8 +477,9 @@ test("one card signs in one employee once, whichever Teams client answers", asyn
   assert.equal(await w.answerCard(omar, w.card().id), 412);
 });
 
-test("outlook keeps actor-specific grants and handles Microsoft sign-in failures without searching", async () => {
-  const w = await world({revision: "pilot", outlook: true});
+test("initial sign-in omits optional message scopes and handles Microsoft failures without searching", async () => {
+  const w = await world({revision: "pilot", outlook: true, chats: [{id:"chat", label:"Team"}],
+    actions:[{key:"docs",actors:[sara],minutes:15,documents:[{drive,folder:"root",name:"Report.docx",title:"Report"}]}]});
   const cases = [
     [{ status: 400, error: "invalid_grant", code: 65001 }, "sign_in_refused"],
     [{ status: 400, error: "interaction_required", code: 50079 }, "sign_in_refused"],
@@ -476,7 +495,7 @@ test("outlook keeps actor-specific grants and handles Microsoft sign-in failures
     await w.db.query("UPDATE teams_sign_ins SET expires_at=now()");
   }
   assert.equal(w.exchanges[0]!.get("requested_token_use"), "on_behalf_of");
-  assert.equal(w.exchanges[0]!.get("scope"), "https://graph.microsoft.com/Files.Read.All https://graph.microsoft.com/Mail.Read");
+  assert.equal(w.exchanges[0]!.get("scope"), "https://graph.microsoft.com/Files.Read.All https://graph.microsoft.com/Files.ReadWrite.All");
   w.state.refuse = null;
   w.state.scope = "User.Read";
   await w.ask(sara, "narrow");
@@ -694,7 +713,7 @@ async function select(w: World, source: string, resources: string[]) {
   ]);
 }
 const groups = [{ id: room, key: "ops", label: "Operations" }];
-test("autoGroups discovers a Teams chat from /work and shares an assignment and passage without aliases", async () => {
+test("autoGroups discovers a Teams chat from /work and shares an assignment and passage without aliases", async t => {
   const w = await world({ revision: "pilot", autoGroups: true });
   w.state.readers.add(omar);
   const chat = (actor: string, id: string) => ({
@@ -702,8 +721,8 @@ test("autoGroups discovers a Teams chat from /work and shares an assignment and 
     conversation: { id: room, conversationType: "groupChat", tenantId: tenant },
   });
   const mention = "<at>Diraya</at>";
-  const board = (actor: string, id: string) => w.post({
-    ...chat(actor, id), type: "message", text: mention + " /work",
+  const mentionBot = (actor: string, id: string, text = "/work") => w.post({
+    ...chat(actor, id), type: "message", text: mention + " " + text,
     entities: [{ type: "mention", text: mention, mentioned: { id: "28:" + appId } }],
   });
   await signed(w);
@@ -712,28 +731,41 @@ test("autoGroups discovers a Teams chat from /work and shares an assignment and 
   await w.ask(sara, "unknown", "/share");
   assert.match(w.text(), /\/work/);
   assert.ok(!w.graphCalls.some(c => c.path.startsWith("/v1.0/chats/")));
-  await board(sara, "discover");
+  await mentionBot(sara, "discover");
   assert.match(w.text(), /\/share/);
   assert.doesNotMatch(w.text(), /supplier agreement|14 March/i);
-  await w.ask(sara, "preview", "/share");
-  for (const label of ["Delivery planning", "Sara", "Omar", "Share assignment"])
-    assert.ok(w.text().includes(label), w.text());
-  assert.doesNotMatch(w.text(), /14 March/);
-  assert.equal((await w.db.query("SELECT 1 FROM assignment_groups")).rows.length, 0);
+  await t.test("both private sharing requests preview the live audience before confirmation", async () => {
+    for (const [id, request] of [["preview", "/share"], ["natural-preview", "share this with my team"]] as const) {
+      await w.ask(sara, id, request);
+      for (const label of ["Delivery planning", "Sara", "Omar", "Share assignment"])
+        assert.ok(w.text().includes(label), w.text());
+      assert.ok(button(w, "confirm"));
+      assert.doesNotMatch(w.text(), /14 March/);
+      assert.equal((await w.db.query("SELECT 1 FROM assignment_groups")).rows.length, 0);
+    }
+  });
   await w.post({ ...w.envelope(sara, "approve"), type: "message", value: button(w, "confirm") });
   assert.match(w.text(), /Shared/);
 
+  function progress(language: "en" | "ar") {
+    const { reply } = w.sent.at(-1)!;
+    assert.ok("text" in reply, w.text());
+    assert.ok(!("attachments" in reply));
+    assert.equal(reply.textFormat, "plain");
+    if (language === "en") assert.match(reply.text, /In progress/);
+    assert.match(reply.text, language === "en" ? /No tasks yet/i : /لا توجد مهام/);
+    assert.doesNotMatch(reply.text, /https?:|14 March|14 مارس|\.pdf|sharepoint/i);
+    assert.equal(w.replacements.length, 0);
+  }
   const before = w.sent.length;
-  await board(omar, "join");
+  await mentionBot(omar, "join");
   const token = w.card().id;
   assert.equal(await w.post({
     ...chat(omar, "exchange"), type: "invoke", name: "signin/tokenExchange",
     value: { id: token, connectionName: "Diraya", token: await sign(employeeClaims(omar)) },
   }), 200);
   await w.settle(before + 2);
-  assert.match(w.text(), /In progress/);
-  assert.doesNotMatch(w.text(), /14 March/);
-  const shared = button(w, "refresh");
+  progress("en");
   assert.equal(w.state.brokerExchanges, 2);
   const prompt = "Which delivery date appears in the supplier agreement?";
   await w.ask(omar, "propose", "/contribute " + prompt);
@@ -742,11 +774,47 @@ test("autoGroups discovers a Teams chat from /work and shares an assignment and 
   assert.equal(w.state.lastQuestion, prompt);
   await w.post({ ...w.envelope(omar, "publish"), type: "message", value: button(w, "publish") });
   assert.match(w.text(), /Shared/);
-  await board(sara, "read");
-  assert.deepEqual(button(w, "refresh"), shared);
-  assert.match(w.text(), /14 March/);
-  assert.ok(w.text().includes(w.file.webUrl + "#page=1"));
+  const beforeCommand = w.sent.length;
+  await mentionBot(sara, "read");
+  assert.equal(w.sent.length, beforeCommand + 1);
+  progress("en");
   assert.ok(!w.text().includes(prompt));
+
+  await t.test("everyday English and Arabic requests distinguish progress, a cited finding and open search", async t => {
+    const embed = t.mock.method(w.models, "embed");
+    const calls = w.modelInput.length;
+    for (const [actor, language, request] of [
+      [sara, "en", "hey raya can u show me where we’re at?"],
+      [omar, "ar", "وريني آخر المستجدات"],
+    ] as const) {
+      const offset = w.sent.length;
+      await mentionBot(actor, "progress-" + language, request);
+      assert.equal(w.sent.length, offset + 1);
+      progress(language);
+    }
+    assert.equal((await w.db.query("SELECT 1 FROM assignment_groups")).rows.length, 1);
+    assert.equal((await w.db.query("SELECT 1 FROM teams_boards")).rows.length, 0);
+    assert.equal(w.modelInput.length, calls);
+
+    await mentionBot(sara, "source-en", "what does the first source say about the date?");
+    assert.match(w.state.lastQuestion, /date/i);
+    assert.match(w.text(), /14 March/);
+    assert.ok(w.text().includes(w.file.webUrl + "#page=1"));
+    w.state.statement = "تحدد اتفاقية المورد تاريخ التسليم في 14 مارس.";
+    await mentionBot(omar, "source-ar", "حسب المصدر الأول، متى الموعد؟");
+    assert.match(w.state.lastQuestion, /الموعد/);
+    assert.match(w.text(), /14 مارس/);
+    assert.ok(w.text().includes(w.file.webUrl + "#page=1"));
+    assert.equal(w.modelInput.length, calls + 2);
+    assert.equal(embed.mock.callCount(), 0);
+
+    w.state.statement = fact;
+    await mentionBot(sara, "ordinary", prompt);
+    assert.equal(w.state.lastQuestion, prompt);
+    assert.match(w.text(), /14 March/);
+    assert.equal(embed.mock.callCount(), 1);
+  });
+
   const roster = w.graphCalls.filter(c => c.path.endsWith("/members"));
   assert.deepEqual(new Set(roster.map(c => c.bearer)), new Set(["graph-" + sara, "graph-" + omar]));
   assert.ok(!w.graphCalls.some(c => c.path.includes("/messages")));
@@ -757,6 +825,28 @@ test("autoGroups discovers a Teams chat from /work and shares an assignment and 
   assert.match(w.text(), /Unable to confirm/);
   assert.doesNotMatch(w.text(), /14 March|Share passage/);
   assert.equal(w.modelInput.length, calls);
+
+  await t.test("after restart a missing reader gets bilingual guidance without exposing shared work", async () => {
+    w.state.members = [sara, omar];
+    w.state.cached = true;
+    await w.restart();
+    const edits = w.replacements.length;
+    for (const [id, request, hint] of [
+      ["restart-ar", "وين وصلنا؟", /الجميع ذكر دراية/],
+      ["restart-en", "where are we?", /everyone to mention Diraya/i],
+    ] as const) {
+      const offset = w.sent.length;
+      await mentionBot(omar, id, request);
+      assert.equal(w.sent.length, offset + 1);
+      const { reply } = w.sent.at(-1)!;
+      assert.ok("text" in reply);
+      assert.match(reply.text, hint);
+      assert.ok(!("attachments" in reply));
+      assert.doesNotMatch(reply.text, /https?:|Sara|Omar|Delivery planning|supplier|14 March|14 مارس|agreement|\.pdf/i);
+      assert.equal(w.replacements.length, edits);
+      assert.equal(w.modelInput.length, calls);
+    }
+  });
 });
 
 test("numbered group answers keep checks bounded and stop on lost access", async t => {
@@ -777,7 +867,8 @@ test("numbered group answers keep checks bounded and stop on lost access", async
   await w.ask(omar, "propose", "/contribute " + question);
   await w.post({ ...w.envelope(omar, "publish"), type: "message", value: button(w, "publish") });
   await message(sara, "read", "/work");
-  assert.match(w.text(), /14 March/);
+  assert.match(w.text(), /Shared sources · 1/);
+  assert.doesNotMatch(w.text(), /14 March/);
 
   const ask = (id: string) => message(sara, id, "/ask 1 " + question);
   let start = w.state.liveChecks;
@@ -814,7 +905,7 @@ test("numbered group answers keep checks bounded and stop on lost access", async
   assert.match(w.text(), /14 March/);
   assert.ok(w.text().includes(w.file.webUrl + "#page=1"));
   assert.deepEqual(steps, ["generate", "verify"]);
-  checkReads(43, 24, 16, 4);
+  checkReads(31, 20, 12, 4);
 
   // A plain question needs retrieval but no board summary or display-name lookup.
   start = w.state.liveChecks;
@@ -823,7 +914,7 @@ test("numbered group answers keep checks bounded and stop on lost access", async
   await message(sara, "plain", question);
   assert.match(w.text(), /14 March/);
   assert.deepEqual(steps, ["embed", "generate", "verify"]);
-  checkReads(42, 18, 8, 5);
+  checkReads(32, 18, 8, 5);
 
   for (const ordinal of [0, 2]) {
     w.graphCalls.length = 0;
@@ -834,10 +925,11 @@ test("numbered group answers keep checks bounded and stop on lost access", async
     if (ordinal === 0) assert.equal(w.graphCalls.length, 0);
   }
 
-  async function withheld(id: string, expected: readonly string[]) {
+  async function withheld(id: string, expected: readonly string[], plain = false) {
     steps.length = 0;
     const before = w.sent.length;
-    await ask(id);
+    if (plain) await message(sara, id, question);
+    else await ask(id);
     assert.deepEqual(steps, expected, id);
     assert.equal(w.sent.length, before + 1, id);
     assert.doesNotMatch(JSON.stringify(w.sent.slice(before)), /14 March|agreement\.pdf|unit\.sharepoint\.com/i, id);
@@ -846,16 +938,20 @@ test("numbered group answers keep checks bounded and stop on lost access", async
   // The initial roster is followed by checks before generation, verification and
   // delivery. File access can be lost while any of those checks is in flight.
   onModel = () => {};
-  for (const [target, expected] of [
-    [2, []],
-    [3, ["generate"]],
-    [4, ["generate", "verify"]],
+  for (const [target, expected, plain] of [
+    [2, [], false],
+    [3, ["generate"], false],
+    [4, ["generate", "verify"], false],
+    // Plain questions check the roster once more before embedding.
+    [3, ["embed"], true],
+    [4, ["embed", "generate"], true],
+    [5, ["embed", "generate", "verify"], true],
   ] as const) {
     let reads = 0;
     w.state.onRoster = () => {
       if (++reads === target) w.state.readers.delete(omar);
     };
-    await withheld("during-roster-" + target, expected);
+    await withheld((plain ? "plain-roster-" : "during-roster-") + target, expected, plain);
     assert.ok(reads >= target);
     w.state.readers.add(omar);
   }
@@ -915,7 +1011,8 @@ test("a returning teammate can read a shared PDF after the other reader's 12-min
   await w.ask(omar, "propose", "/contribute ops " + question);
   await w.post({ ...w.envelope(omar, "publish"), type: "message", value: button(w, "publish") });
   await message(omar, "read", "/work");
-  assert.match(w.text(), /14 March/);
+  assert.match(w.text(), /Shared sources · 1/);
+  assert.doesNotMatch(w.text(), /14 March/);
 
   // Only the owner has gone idle. The active user still has a signed grant.
   t.mock.timers.tick(4 * 60_000 + 1);
@@ -928,7 +1025,8 @@ test("a returning teammate can read a shared PDF after the other reader's 12-min
   assert.deepEqual(w.state.lookupSenders, ["29:" + sara]);
   assert.ok(!w.graphCalls.some(c => c.bearer === "service"));
   await message(omar, "refresh", "/work");
-  assert.match(w.text(), /14 March/);
+  assert.match(w.text(), /Shared sources · 1/);
+  assert.doesNotMatch(w.text(), /14 March/);
 
   w.state.statement = "تحدد اتفاقية المورد تاريخ التسليم في 14 مارس.";
   await message(omar, "arabic", "/ask ١ ما تاريخ التسليم؟");
@@ -1043,7 +1141,10 @@ test("integration with Teams group SSO, preview, second employee, updates, share
   );
   await w.settle(6);
   assert.match(w.text(), /In progress/);
-  assert.match(w.text(), /Omar/);
+  assert.match(w.text(), /Lead · Sara/);
+  await w.post({ ...chat("choose-action", omar), text: "update work" });
+  assert.match(w.text(), /Add work/);
+  assert.doesNotMatch(w.text(), /Refresh|Recent changes/);
   const {
     rows: [current],
   } = await w.db.query<{ id: string; version: string; revision: string }>(
@@ -1053,11 +1154,43 @@ test("integration with Teams group SSO, preview, second employee, updates, share
   const add = { ...chat("edit", omar), value: { action: "add", ...current, task: "Confirm dates" } };
   await w.post(add);
   assert.match(w.text(), /Confirm dates/);
-  assert.deepEqual(w.replacements, ["message-6"]);
+  assert.ok("text" in w.sent.at(-1)!.reply);
+  const posts = w.sent.length;
   await w.post(add);
+  assert.equal(w.sent.length, posts);
+  await w.post({ ...chat("chat-progress", omar), text: "where are we?" });
+  assert.equal(w.sent.length, posts + 1);
+  assert.match(w.text(), /0 of 1/);
+  assert.match(w.text(), /Confirm dates/);
+  await w.post({ ...chat("chat-progress-ar", omar), text: "وين وصلنا؟" });
+  assert.match(w.text(), /0 من 1/);
+  assert.deepEqual(w.replacements, []);
   assert.equal((await w.db.query("SELECT 1 FROM assignment_work")).rows.length, 1);
   await w.post({ ...chat("run"), text: "/run" });
+  assert.ok("text" in w.sent.at(-1)!.reply);
   assert.match(w.text(), /14 March/);
+  const { rows: [task] } = await w.db.query<{ id: string }>("SELECT id FROM assignment_work");
+  assert.ok(task);
+  for (const operation of ["blocked", "done"]) {
+    const { rows: [ref] } = await w.db.query<{ id: string; revision: string; version: string }>(
+      "SELECT assignment AS id, version::text, revision::text FROM assignment_groups WHERE assignment=$1", [current.id]);
+    assert.ok(ref);
+    await w.post({ ...chat("progress-" + operation, omar), value: {
+      ...ref, action: "progress", operation, item: task.id, detail: operation === "blocked" ? "Awaiting confirmation" : "Checked",
+    } });
+    assert.ok("text" in w.sent.at(-1)!.reply);
+    assert.match(w.text(), operation === "blocked" ? /1 blocked/ : /1 of 1/);
+  }
+  const countAfterUpdate = w.sent.length;
+  await w.post({ ...chat("check-again", omar), text: "hey raya, can you show me where we are at?" });
+  assert.equal(w.sent.length, countAfterUpdate + 1);
+  assert.match(w.text(), /1 of 1/);
+  assert.doesNotMatch(w.text(), /AdaptiveCard|14 March|Awaiting confirmation/);
+  await w.post({ ...chat("legacy-refresh", omar), value: { action: "refresh", id: current.id } });
+  assert.equal(w.sent.length, countAfterUpdate + 2);
+  assert.ok("text" in w.sent.at(-1)!.reply);
+  assert.match(w.text(), /1 of 1/);
+  assert.deepEqual(w.replacements, []);
   await w.post({ ...chat("forged"), value: { action: "approveSend", operation: "unknown" } });
   assert.doesNotMatch(w.text(), /14 March|Confirm dates/);
   const before = w.modelInput.length;
@@ -1108,19 +1241,25 @@ test("a Teams handoff keeps one assignment without lending the new lead the owne
   }), 200);
   await w.settle(firstShared + 2);
   assert.match(w.text(), /Lead · Sara/);
-  const before = button(w, "refresh") as { id?: string };
+  const { rows: [before] } = await w.db.query<{ id: string }>(
+    "SELECT assignment AS id FROM assignment_groups WHERE tenant=$1 AND destination=$2", [tenant, room]);
+  assert.ok(before);
   assert.ok(before.id);
 
   const queries = w.modelInput.length;
   await message(sara, "handoff", "/handoff " + omar);
   assert.match(w.text(), /Lead · Omar/);
   assert.match(w.text(), /Handed off/);
-  assert.equal((button(w, "refresh") as { id?: string }).id, before.id);
+  assert.ok("text" in w.sent.at(-1)!.reply);
+  assert.deepEqual(w.replacements, []);
   const deliveries = w.sent.length;
   assert.equal(await message(sara, "handoff", "/handoff " + omar), 200);
   assert.equal(w.sent.length, deliveries);
-  // Simulate a committed change with a board update still pending on a retry.
-  await w.db.query("UPDATE teams_boards SET version=version-1 WHERE tenant=$1 AND assignment=$2", [tenant, before.id]);
+  // A handoff can commit before Teams explicitly refuses the chat reply.
+  await w.db.query(
+    "UPDATE teams_deliveries SET state='failed',message_id=NULL WHERE tenant=$1 AND actor=$2 AND conversation=$3 AND activity='handoff' AND kind='reply'",
+    [tenant, sara, room],
+  );
   assert.equal(await message(sara, "handoff", "/handoff " + omar), 200);
   assert.equal(w.sent.length, deliveries + 1);
   assert.match(w.text(), /Lead · Omar/);
@@ -1163,19 +1302,27 @@ test("a Teams handoff keeps one assignment without lending the new lead the owne
   assert.deepEqual(latest.rows, [{ lead: sara }]);
 });
 
+async function optIn(w: World, choices: Partial<Record<PersonalSource, "true" | "false">>) {
+  await signed(w, "privacy settings");
+  assert.equal(await w.post({ ...w.envelope(sara, "choose"), type: "message",
+    value: { ...button(w, "save-personal"), ...choices } }), 200);
+}
+
 test("integration with independently selected Outlook and Teams resources and live delegated readback", async () => {
   const w = await world({ revision: "pilot", outlook: true, chats: [{ id: room, label: "Ops" }] });
   await select(w, "outlook", ["me"]);
   await select(w, "teams", [room]);
+  await optIn(w, { outlook: "true", teams: "true" });
   w.state.tool = "outlook";
-  await signed(w, "Check Delivery in my Outlook mail.");
+  await w.ask(sara, "mail", "Check Delivery in my Outlook mail.");
   assert.match(w.text(), /outlook.office.com/);
   w.state.tool = "teams";
   await w.ask(sara, "chat", "Check Delivery in my Teams messages.");
   assert.match(w.text(), /teams.microsoft.com/);
   assert.ok(w.graphCalls.some((c) => c.path.endsWith("/messages/mail")));
   assert.ok(w.graphCalls.some((c) => c.path.endsWith("/messages/chat")));
-  assert.ok(w.graphCalls.every((c) => c.bearer === "graph-" + sara && !c.path.includes("outside")));
+  assert.ok(w.graphCalls.every((c) => c.bearer === (c.path.includes("/drives/") ? "graph-" : "personal-") + sara &&
+    !c.path.includes("outside")));
   await select(w, "teams", []);
   w.graphCalls.length = 0;
   await w.ask(sara, "after", "Check Delivery in my Teams messages.");
@@ -1268,7 +1415,8 @@ test("integration with an approved Outlook draft route, exact recipients and one
     ],
   });
   await select(w, "outlook", ["me"]);
-  await signed(w, "/do review Check the supplier agreement and draft a delivery update.");
+  await optIn(w, { outlook: "true" });
+  await w.ask(sara, "draft", "/do review Check the supplier agreement and draft a delivery update.");
   const approval = button(w, "approveDraft");
   assert.match(w.text(), /buyer@example.com/);
   assert.equal(w.state.drafts.length, 0);
@@ -1288,12 +1436,13 @@ test("integration with an approved Outlook draft route, exact recipients and one
 test("integration with a private Outlook excerpt, an approved group, withdrawal and loss of consent", async () => {
   const w = await world({ revision: "pilot", outlook: true, shareMail: true, groups });
   await select(w, "outlook", ["me"]);
-  await signed(w);
+  await optIn(w, { outlook: "true" });
+  await w.ask(sara, "start");
   await w.ask(sara, "preview", "/share ops");
   const submit = (id: string, action: string) =>
     w.post({ ...w.envelope(sara, id), type: "message", value: button(w, action) });
   await submit("confirm", "confirm");
-  const board = (id: string, text = "/work") =>
+  const request = (id: string, text = "show shared sources") =>
     w.post({
       ...w.envelope(sara, id),
       type: "message",
@@ -1304,21 +1453,21 @@ test("integration with a private Outlook excerpt, an approved group, withdrawal 
   const approval = button(w, "publish");
   assert.match(w.text(), /14 March/);
   assert.doesNotMatch(w.text(), /outlook.office.com|Review|Delivery\. The supplier/);
-  await board("not-yet");
+  await request("not-yet");
   assert.doesNotMatch(w.text(), /14 March/);
   await w.post({ ...w.envelope(sara, "publish"), type: "message", value: approval });
-  await board("shared");
+  await request("shared");
   assert.match(w.text(), /14 March/);
   assert.doesNotMatch(w.text(), /outlook.office.com|Review|Delivery\. The supplier/);
-  await board("withdraw", "/withdraw 1");
+  await request("withdraw", "/withdraw 1");
   assert.doesNotMatch(w.text(), /14 March/);
   await w.ask(sara, "again", "/mail ops Delivery | 14 March");
   await submit("again-confirm", "publish");
   await select(w, "outlook", []);
-  await board("removed");
-  assert.match(w.text(), /In progress/);
+  await request("removed");
+  assert.match(w.text(), /No shared sources/);
   assert.doesNotMatch(w.text(), /14 March/);
-  assert.ok(w.replacements.length >= 3);
+  assert.deepEqual(w.replacements, []);
 });
 
 test("integration with a mismatched offline identity never uses the service account to read for a user", async () => {
@@ -1458,7 +1607,8 @@ test("integration with two private approvals, Word readback and a lost send resp
     if (path === sentItems + "/sent") return Response.json(sent[0]);
     if (path === "/v1.0/me/messages/sent/attachments") return Response.json({ value: [] });
   };
-  await signed(w, "/do deliver Write a report on the delivery date and email the link.");
+  await optIn(w, { outlook: "true" });
+  await w.ask(sara, "deliver", "/do deliver Write a report on the delivery date and email the link.");
   const approve = (id: string, value: object) => w.post({ ...w.envelope(sara, id), type: "message", value });
   const document = button(w, "approveDocument");
   assert.equal(uploads.length, 0);
@@ -1578,14 +1728,15 @@ test("a verification racing a failed exchange resumes the original question once
 });
 
 test("private read-only turns avoid repeated directory requests and keep delegated checks", async t => {
-  for (const [fast, policy] of [[false, undefined], [true, undefined], [true, { revision: "pilot", groups }]] as const) {
+  const optional = { revision: "pilot", groups, outlook: true, shareMail: true, chats: [{id: room, label: "Ops"}] };
+  for (const [fast, policy] of [[false, undefined], [true, undefined], [true, { revision: "pilot", groups }], [true, optional]] as const) {
     const w = await world(policy, true, defaults, undefined, fast);
     w.state.cached = true;
     await w.ask(sara, "original");
     await w.settle(1);
     assert.match(w.text(), /14 March/);
     const { liveChecks, internalChecks } = w.state;
-    t.diagnostic(JSON.stringify({fast, groups: !!policy, liveChecks, internalChecks, delegated: w.graphCalls.length}));
+    t.diagnostic(JSON.stringify({fast, groups: !!policy, optional: policy === optional, liveChecks, internalChecks, delegated: w.graphCalls.length}));
     assert.ok(fast ? liveChecks <= 32 && internalChecks > 0 : liveChecks > 300 && internalChecks === 0);
     assert.ok(liveChecks > w.graphCalls.length);
     assert.equal(w.graphCalls.length, 8);
@@ -1671,4 +1822,227 @@ test("the bot rejects a different Graph member, guests, expired prompts and a mi
   assert.doesNotMatch(w.text(), /PRIVATE/);
   assert.equal(w.graphCalls.length + w.modelInput.length, 0);
   assert.equal((await w.db.query("SELECT 1 FROM assignments")).rows.length, 0);
+});
+
+test("the first private question still gets a company answer and a separate opt-in only once", async () => {
+  const w = await world({ revision: "pilot", outlook: true });
+  await select(w, "outlook", ["me"]);
+  await w.ask(sara, "first");
+  await w.answerCard(sara, w.card().id);
+  await w.settle(3);
+  assert.match(w.text(1), /Your personal sources/);
+  assert.match(w.text(2), /14 March/);
+  assert.deepEqual(await personalChoices(w.db, tenant, sara), { revision: "0", enabled: [] });
+  assert.equal(w.graphCalls.some(c => c.path.includes("/messages")), false);
+  await w.db.query("UPDATE teams_personal_choices SET prompt_until=now() WHERE actor=$1", [sara]);
+  await w.ask(sara, "next");
+  assert.equal(w.sent.length, 4);
+  assert.match(w.text(), /14 March/);
+  await w.ask(sara, "review", "إعدادات الخصوصية");
+  assert.match(w.text(), /مصادرك الشخصية/);
+  assert.match(w.text(), /"rtl":true/);
+  const reject = button(w, "disable-personal");
+  await w.post({ ...w.envelope(sara, "decline"), type: "message", value: { ...reject, outlook: "true" } });
+  const declined = await personalChoices(w.db, tenant, sara);
+  assert.notEqual(declined.revision, "0");
+  assert.deepEqual(declined.enabled, []);
+  assert.deepEqual(w.state.connected.get(sara), []);
+  await w.ask(sara, "next-help", "hello");
+  assert.doesNotMatch(w.text(), /save-personal/);
+  assert.deepEqual(await personalChoices(w.db, omar, sara), { revision: "0", enabled: [] });
+});
+
+test("personal choices require a private verified button, bind the employee and conversation and expire", async () => {
+  const w = await world({ revision: "pilot", outlook: true, groups });
+  await select(w, "outlook", ["me"]);
+  await signed(w, "Hi");
+  const pending = { ...button(w, "save-personal"), outlook: "true" };
+  assert.match(w.text(), /"value":"false"/);
+  const submit = (id: string, value: object = pending) => ({ ...w.envelope(sara, id), type: "message", value });
+  assert.equal(await w.post(submit("unverified"), "invalid"), 401);
+  await w.post({ ...submit("group"), conversation: { id: room, conversationType: "groupChat", tenantId: tenant } });
+  assert.match(w.text(), /private chat/);
+  await w.post({ ...submit("different-conversation"), conversation: { ...w.envelope(sara, "x").conversation, id: "other" } });
+  await w.post(submit("forged-id", { ...pending, actor: omar }));
+  await w.post(submit("malformed", { ...pending, outlook: true }));
+  await w.post(submit("not-offered", { ...pending, gmail: "true" }));
+  w.state.cached = true;
+  await w.post({ ...submit("different-employee"), from: w.envelope(omar, "x").from });
+  await w.db.query("UPDATE teams_personal_choices SET prompt_until=now() WHERE actor=$1", [sara]);
+  await w.post(submit("expired"));
+  assert.equal((await personalChoices(w.db, tenant, sara)).revision, "0");
+  assert.equal((await personalChoices(w.db, tenant, omar)).revision, "0");
+  assert.equal(w.state.connected.size, 0);
+  await w.ask(sara, "new", "show my privacy settings");
+  const save = { ...button(w, "save-personal"), outlook: "true" };
+  await w.post(submit("save", save));
+  assert.deepEqual((await personalChoices(w.db, tenant, sara)).enabled, ["outlook"]);
+  w.state.unavailable.add("outlook");
+  await w.ask(sara, "disable", "my personal sources");
+  assert.doesNotMatch(w.text(), /save-personal/);
+  await w.post(submit("revoke", button(w, "disable-personal")));
+  const revoked = await personalChoices(w.db, tenant, sara);
+  assert.deepEqual(revoked.enabled, []);
+  w.state.unavailable.clear();
+  await w.post(submit("stale", save));
+  assert.deepEqual(await personalChoices(w.db, tenant, sara), revoked);
+});
+
+test("chats, channels, Outlook, Gmail and Slack need independent choices and current single-user grants", async () => {
+  const channel = tenant + ":19:ops@thread.tacv2";
+  const w = await world({ revision: "pilot", outlook: true, gmail: true, gmailDomain: "example.com",
+    chats: [{ id: room, label: "Ops" }], channels: [{ id: channel, label: "Ops" }],
+    slack: [{ id: "T1:C1", label: "Ops" }] });
+  for (const [source, id] of Object.entries({
+    teams: room, teamsChannels: channel, outlook: "me", gmail: "me", slack: "T1:C1",
+  })) await select(w, source, [id]);
+  await optIn(w, { teams: "false", teamsChannels: "true", gmail: "true", slack: "true", outlook: "false" });
+  const { brain } = w.app().deployment.host;
+  const q = { actor: sara, audience: [sara], assignment: "a", assignmentRevision: "1", purpose: "question" };
+  const group = { ...q, audience: [sara, omar] };
+  const microsoft = brain.microsoftMessages!;
+  assert.equal(await microsoft.delegated(tenant, "outlook", q), null);
+  assert.equal(await microsoft.delegated(tenant, "teams", q), null);
+  assert.equal(await microsoft.delegated(tenant, "teamsChannels", group), null);
+  assert.deepEqual((await microsoft.delegated(tenant, "teamsChannels", q))?.resources, [channel]);
+  assert.equal(await brain.gmail!.delegated(tenant, group), null);
+  assert.equal(await brain.slack!.delegated(omar, q), null);
+  assert.deepEqual((await brain.gmail!.delegated(tenant, q))?.resources, ["me"]);
+  assert.deepEqual((await brain.slack!.delegated(tenant, q))?.resources, ["T1:C1"]);
+  await select(w, "slack", ["T1:C2"]);
+  assert.equal(await brain.slack!.delegated(tenant, q), null);
+  w.state.connected.clear();
+  assert.equal(await microsoft.delegated(tenant, "teamsChannels", q), null);
+  assert.equal(await brain.gmail!.delegated(tenant, q), null);
+  await w.ask(sara, "reconnect", "my sources");
+  assert.match(w.text(), /Teams channels \(reconnect\)/);
+  assert.match(w.text(), /Gmail \(reconnect\)/);
+  assert.doesNotMatch(w.text(), /"id":"slack"/);
+  await w.post({ ...w.envelope(sara, "revoke"), type: "message", value: button(w, "disable-personal") });
+  w.state.connected.set(sara, ["teamsChannels", "gmail"]);
+  assert.equal(await microsoft.delegated(tenant, "teamsChannels", q), null);
+  assert.equal(await brain.gmail!.delegated(tenant, q), null);
+});
+
+test("turning Outlook off during model generation withholds the private result", async () => {
+  const w = await world({ revision: "pilot", outlook: true });
+  await select(w, "outlook", ["me"]);
+  await optIn(w, { outlook: "true" });
+  await w.ask(sara, "settings", "privacy settings");
+  const revoke = button(w, "disable-personal");
+  w.state.tool = "outlook";
+  let release!: () => void;
+  w.state.hold = new Promise<void>(resolve => { release = resolve; });
+  const answer = w.ask(sara, "private", "Check Delivery in my Outlook mail.");
+  try {
+    for (let i = 0; i < 400 && !w.modelInput.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(w.modelInput.length);
+    await w.post({ ...w.envelope(sara, "revoke"), type: "message", value: revoke });
+    assert.deepEqual((await personalChoices(w.db, tenant, sara)).enabled, []);
+  } finally {
+    release();
+    await answer;
+  }
+  assert.doesNotMatch(JSON.stringify(w.sent), /14 March|outlook\.office\.com/);
+});
+
+test("a changed selection, expired connection or fresh opt-in invalidates an already rendered result", async () => {
+  const w = await world({ revision: "pilot", outlook: true });
+  await select(w, "outlook", ["me"]);
+  await optIn(w, { outlook: "true" });
+  w.state.tool = "outlook";
+  const checked: string[] = [];
+  for (const id of ["selection", "expired", "reconnected"]) {
+    w.state.connected.set(sara, ["outlook"]);
+    w.state.beforeDelivery = async sources => {
+      assert.deepEqual(sources, ["outlook"]);
+      checked.push(id);
+      if (id === "selection") {
+        // Even a reselected admin resource must not validate the old evidence.
+        await select(w, "outlook", []);
+        await select(w, "outlook", ["me"]);
+      } else if (id === "expired") {
+        w.state.connected.clear();
+      } else {
+        await w.ask(sara, "my-settings", "مصادري");
+        assert.match(w.text(), /مصادرك الشخصية/);
+        await w.post({ ...w.envelope(sara, "re-authorise"), type: "message",
+          value: { ...button(w, "save-personal"), outlook: "true" } });
+      }
+    };
+    await w.ask(sara, id, "Check Delivery in my Outlook mail.");
+    assert.doesNotMatch(JSON.stringify(w.sent), /14 March|outlook\.office\.com/);
+  }
+  assert.deepEqual(checked, ["selection", "expired", "reconnected"]);
+});
+
+test("a Teams message withdrawn during the final objective check never reaches chat", async () => {
+  const w = await world({ revision: "pilot", personalChats: true });
+  await select(w, "teams", ["employee-chats"]);
+  await optIn(w, { teams: "true" });
+  w.state.tool = "teams";
+  let verified = false, checkedAfter = false;
+  const verify = w.models.verifyObjective;
+  w.models.verifyObjective = async requirements => {
+    verified = true;
+    w.state.destination = path => {
+      if (path.endsWith("/messages/chat")) {
+        checkedAfter = true;
+        return new Response(null, { status: 404 });
+      }
+    };
+    return verify(requirements);
+  };
+  await w.ask(sara, "disappeared", "Check Delivery in my Teams messages.");
+  assert.ok(verified && checkedAfter);
+  assert.doesNotMatch(JSON.stringify(w.sent), /14 March|teams\.microsoft\.com/);
+});
+
+test("private answers cite the selected source with all five personal connections enabled", async t => {
+  const channelIdentity = { teamId: tenant, channelId: "19:ops@thread.tacv2" };
+  const channel = tenant + ":" + channelIdentity.channelId;
+  const w = await world({ revision: "pilot", outlook: true, gmail: true, gmailDomain: "example.com",
+    personalChats: true, channels: [{ id: channel, label: "Ops" }], slack: [{ id: "T1:C1", label: "Ops" }] });
+  for (const [source, id] of Object.entries({
+    teams: "employee-chats", teamsChannels: channel, outlook: "me", gmail: "me", slack: "T1:C1",
+  })) await select(w, source, [id]);
+  await optIn(w, { teams: "true", teamsChannels: "true", outlook: "true", gmail: "true", slack: "true" });
+  const channelPath = "/v1.0/teams/" + tenant + "/channels/" + encodeURIComponent(channelIdentity.channelId) + "/messages/100";
+  const channelLink = "https://teams.microsoft.com/l/message/" + encodeURIComponent(channelIdentity.channelId) + "/100";
+  w.state.destination = (path, init) => {
+    if (path === "/v1.0/search/query" && JSON.parse(String(init?.body)).requests[0].fields?.includes("channelIdentity"))
+      return Response.json({value:[{hitsContainers:[{hits:[{resource:{id:"100", channelIdentity, webUrl:channelLink}}]}]}]});
+    if (path === channelPath) return Response.json({id:"100", channelIdentity, etag:"v1", messageType:"message",
+      createdDateTime:"2026-12-01T00:00:00Z", body:{contentType:"text",content:fact}});
+    if (path === "/gmail/v1/users/me/messages") return Response.json({messages:[{id:"mail1"}]});
+    if (path === "/gmail/v1/users/me/messages/mail1") return Response.json({id:"mail1",historyId:"1",labelIds:["INBOX"],
+      payload:{mimeType:"text/plain",body:{data:Buffer.from(fact).toString("base64url")}}});
+    if (path === "/api/assistant.search.context") return Response.json({ok:true,results:{messages:[{
+      team_id:"T1",channel_id:"C1",message_ts:"1704220800.123456",content:fact,
+      permalink:"https://unit.slack.com/archives/C1/p1704220800123456",
+    }]}});
+  };
+  for (const [source, link] of [
+    ["search", "unit.sharepoint.com"], ["teams", "teams.microsoft.com/l/message/19%3Aoperations"],
+    ["teamsChannels", "teams.microsoft.com/l/message/19%3Aops"], ["outlook", "outlook.office.com"],
+    ["gmail", "mail.google.com"], ["slack", "unit.slack.com"],
+  ] as const) {
+    await t.test(source, async () => {
+      w.state.tool = source;
+      w.graphCalls.length = w.state.liveChecks = w.state.internalChecks = 0;
+      const before = w.sent.length;
+      const start = performance.now();
+      assert.equal(await w.ask(sara, "cited-" + source, "Check the delivery date in " + source + "."), 200);
+      t.diagnostic(JSON.stringify({ source, elapsedMs: Math.round(performance.now() - start),
+        directory: w.state.liveChecks, internal: w.state.internalChecks, requests: w.graphCalls.length }));
+      assert.equal(w.sent.length, before + 1);
+      assert.match(w.text(), /14 March/);
+      assert.ok(w.text().includes(link), w.text());
+      // One result, including the final read after objective verification.
+      // Personal chats also check thread ownership before each message read.
+      const ceiling = source === "search" ? 8 : source === "teams" ? 13 : source === "slack" ? 6 : 7;
+      assert.ok(w.graphCalls.length <= ceiling && w.graphCalls.length > 0);
+      assert.ok(w.graphCalls.every(c => c.bearer === (c.path.includes("/drives/") ? "graph-" : "personal-") + sara));
+    });
+  }
 });

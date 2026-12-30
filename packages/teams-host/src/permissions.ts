@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { ProductionProfile } from "@diraya/company-brain";
+import type { MessageSource, ProductionProfile } from "@diraya/company-brain";
+import { employeeChats, teamsChannel } from "../../company-brain/src/source-contract.ts";
 
 export type Unit = { id: string; label: string };
 export type Destination = {
@@ -14,7 +15,12 @@ export type TeamsPolicy = {
   autoGroups?: boolean;
   groups?: (Unit & { key: string; backup?: string })[];
   people?: Unit[];
+  personalChats?: boolean;
   chats?: Unit[];
+  channels?: Unit[];
+  gmail?: boolean;
+  gmailDomain?: string;
+  slack?: Unit[];
   outlook?: boolean;
   shareMail?: boolean;
   actions?: Destination[];
@@ -54,16 +60,21 @@ export function teamsPolicy(
   } catch {
     throw new Error("Check DIRAYA_TEAMS_POLICY");
   }
-  fields(policy, "revision autoGroups groups people chats outlook shareMail actions background");
+  fields(policy, "revision autoGroups groups people personalChats chats channels gmail gmailDomain slack outlook shareMail actions background");
   check(text(policy.revision));
-  for (const toggle of [policy.autoGroups, policy.outlook, policy.shareMail])
+  for (const toggle of [policy.autoGroups, policy.personalChats, policy.outlook, policy.gmail, policy.shareMail])
     check(toggle === undefined || typeof toggle === "boolean");
   check(
     !policy.shareMail ||
       (policy.outlook && policy.groups?.length && profile.limits.tools.includes("outlook")),
   );
-  const { groups = [], chats = [], people = [], actions = [], background } = policy;
-  for (const list of [groups, chats, people]) {
+  const { groups = [], chats = [], channels = [], slack = [], people = [], actions = [], background } = policy;
+  if (policy.gmail) {
+    const domain = policy.gmailDomain;
+    check(profile.limits.tools.includes("gmail") && typeof domain === "string" && text(domain) && domain.length <= 253 &&
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain));
+  } else check(policy.gmailDomain === undefined);
+  for (const list of [groups, chats, channels, slack, people]) {
     check(Array.isArray(list));
     for (const item of list) {
       fields(item, list === groups ? "key id label backup" : "id label");
@@ -75,6 +86,12 @@ export function teamsPolicy(
     groups.every((g) => key(g.key) && (g.backup === undefined || employees.has(g.backup))) &&
       unique(groups.map((g) => g.key)),
   );
+  check(chats.every(chat => chat.id !== employeeChats));
+  check(!policy.personalChats || (!chats.length && profile.limits.tools.includes("teams")));
+  check(!channels.length || (profile.limits.tools.includes("teamsChannels") && channels.every(c => teamsChannel(c.id))));
+  check(!slack.length || (profile.limits.tools.includes("slack") &&
+    slack.every(c => /^T[A-Z0-9]+:C[A-Z0-9]+$/.test(c.id)) &&
+    new Set(slack.map(c => c.id.split(":")[0])).size === 1));
   check(people.every((p) => employees.has(p.id)));
   check(Array.isArray(actions));
   for (const a of actions) {
@@ -135,9 +152,20 @@ export function teamsPolicy(
 }
 
 export const mailbox = "me";
+export function policyResources(policy: TeamsPolicy | undefined, source: MessageSource): string[] {
+  if (!policy) return [];
+  switch (source) {
+    case "outlook": return policy.outlook ? [mailbox] : [];
+    case "gmail": return policy.gmail && policy.gmailDomain ? [mailbox] : [];
+    case "teams": return policy.personalChats ? [employeeChats] : policy.chats?.map(c => c.id) ?? [];
+    case "teamsChannels": return policy.channels?.map(c => c.id) ?? [];
+    case "slack": return policy.slack?.map(c => c.id) ?? [];
+  }
+}
+
 export function scopes(policy: TeamsPolicy | undefined, actor: string) {
   const result = ["Files.Read.All"];
-  if (policy?.chats?.length) result.push("Chat.Read");
+  if (policy?.personalChats || policy?.chats?.length) result.push("Chat.Read");
   else if (policy?.autoGroups || policy?.groups?.length) result.push("Chat.ReadBasic");
   const routes = policy?.actions?.filter((a) => a.actors.includes(actor)) ?? [];
   if (routes.some((a) => a.documents?.length)) result.push("Files.ReadWrite.All");

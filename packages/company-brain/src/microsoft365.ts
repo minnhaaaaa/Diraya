@@ -2,10 +2,10 @@ import { assignmentMemory, type AssignmentRef, type PrivateChat } from "./assign
 import { answerReceipt } from "./clarifications.ts";
 import { collaborationCards, submitCollaboration } from "./cards.ts";
 import type { CollaborationOptions } from "./collaboration.ts";
-import { embeddingSpace, prioritizeFile, type Database } from "./db.ts";
+import { coalesceChecks, embeddingSpace, prioritizeFile, type Database } from "./db.ts";
 import { parseDecision, type ExecutionOptions, type ExecutionResult } from "./execution.ts";
 import { companyBrain } from "./index.ts";
-import { isMessage } from "./messages.ts";
+import { isMessage, type MessageSource } from "./messages.ts";
 import { executionLimits } from "./orchestration.ts";
 import { permittedText } from "./reading.ts";
 import { sharePoint } from "./sharepoint.ts";
@@ -82,6 +82,7 @@ export type PrivateReply =
       reference: AssignmentRef;
       planRevision?: number;
       privateEvidence?: true;
+      personalSources?: MessageSource[];
       card: ReturnType<ReturnType<typeof collaborationCards>["execution"]>;
     };
 type Check = () => Promise<void>;
@@ -241,7 +242,7 @@ export function microsoft365<Session, AdminSession = Session>(
     others: string[] = [],
     shutdown?: AbortSignal,
   ) {
-    async function check() {
+    const check = coalesceChecks(async () => {
       await guard();
       const live = await selection(db, tenant, "sharepoint");
       requireAccess(
@@ -249,7 +250,7 @@ export function microsoft365<Session, AdminSession = Session>(
           (live.revision !== "initial" ||
             JSON.stringify(live.resources) === JSON.stringify(selected.resources)),
       );
-    }
+    });
     const source = library(drive, selected, check, shutdown);
     const brain = companyBrain({
       ...settings,
@@ -277,7 +278,7 @@ export function microsoft365<Session, AdminSession = Session>(
     if (needsSource && !active) {
       // Independent mailbox search can still work without an indexed drive.
       const sources = [
-        ...(settings.microsoftMessages ? (["outlook", "teams"] as const) : []),
+        ...(settings.microsoftMessages ? (["outlook", "teams", "teamsChannels"] as const) : []),
         ...(settings.gmail ? (["gmail"] as const) : []),
         ...(settings.slack ? (["slack"] as const) : []),
       ];
@@ -444,20 +445,20 @@ export function microsoft365<Session, AdminSession = Session>(
       const live = await memory.resume(result.reference.id);
       requireAccess(live.revision === result.reference.revision);
       const card = cards.execution(result);
+      const steps = "report" in result ? result.report?.steps : undefined;
+      const personalSources = [...new Set(steps?.flatMap(step =>
+        isMessage(step.tool) && step.citations.length ? [step.tool] : []) ?? [])];
       await check();
       return {
         status: result.status,
         target,
         reference: result.reference,
         card,
-        ...(result.status === "verified" && result.report
-          ? {
-              planRevision: result.report.planRevision,
-              ...(result.report.steps.some((s) => isMessage(s.tool))
-                ? { privateEvidence: true as const }
-                : {}),
-            }
-          : {}),
+        ...(personalSources.length ? { personalSources, privateEvidence: true as const } : {}),
+        ...(result.status === "verified" && result.report ? {
+          planRevision: result.report.planRevision,
+          ...(result.report.steps.some(step => isMessage(step.tool)) ? { privateEvidence: true as const } : {}),
+        } : {}),
       };
     } catch {
       // Never forward raw Graph, model, permission or database errors to Teams.
@@ -468,6 +469,7 @@ export function microsoft365<Session, AdminSession = Session>(
   function groupOptions(
     { actor, conversation, kind }: Pick<TeamsIdentity, "actor" | "conversation" | "kind">,
     check: Check,
+    employee: Check = check,
   ): CollaborationOptions {
     const options = teams.collaboration;
     requireAccess(options);
@@ -475,7 +477,10 @@ export function microsoft365<Session, AdminSession = Session>(
       ...options,
       chat: { tenant, actor, conversation, kind },
       authorize: async (access, phase) => {
-        await check();
+        // Internal reads still verify identity and assignment. Refresh the
+        // source selection at every live decision and delegated grant.
+        if (phase === "internal" && (access.action === "read" || access.action === "ask")) await employee();
+        else await check();
         return options.authorize(access, phase);
       },
       members: teamsRoster(async (org, reader) => {
@@ -490,8 +495,8 @@ export function microsoft365<Session, AdminSession = Session>(
   }
 
   async function collaboration(session: Session) {
-    const { identity, check, brain } = await turn(session, false);
-    const group = brain.collaborate(groupOptions(identity, check));
+    const { identity, check, employee, brain } = await turn(session, false);
+    const group = brain.collaborate(groupOptions(identity, check, employee));
     return {
       identity,
       session: group,

@@ -84,7 +84,7 @@ export function collaborationCards(
     if (page.sharedExcerpt) return line(local("Approved mailbox excerpt", "مقتطف معتمد من البريد"));
     const label = page.source
       ? [
-          { outlook: "Outlook", teams: "Teams", gmail: "Gmail", slack: "Slack" }[page.source],
+          { outlook: "Outlook", teams: "Teams", teamsChannels: "Teams", gmail: "Gmail", slack: "Slack" }[page.source],
           page.title,
           ...(page.attachment ? [local("Page ", "صفحة ") + page.page] : []),
         ]
@@ -362,6 +362,18 @@ export function collaborationCards(
     }
     return lines;
   }
+  // Explicit editing requests need the controls, without a copy of shared evidence.
+  function edit(view: View) {
+    const forms = editors(view);
+    return {
+      contentType: "application/vnd.microsoft.card.adaptive",
+      content: {
+        type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar,
+        body: [line(local("What would you like to change?", "ما الذي تريد تغييره؟")), ...forms.work],
+        actions: forms.goal,
+      },
+    };
+  }
   function summary(p: Result<"summary">) {
     const forms = editors(p);
     const status = {
@@ -389,6 +401,7 @@ export function collaborationCards(
     slack: local("Slack search", "البحث في Slack"),
     outlook: local("Outlook mail search", "البحث في بريد Outlook"),
     teams: local("Teams chat search", "البحث في محادثات Teams"),
+    teamsChannels: local("Teams channel search", "البحث في قنوات Teams"),
     procedure: local("Procedure check", "التحقق من الإجراء"),
     review: local("Evidence review", "مراجعة الأدلة"),
   };
@@ -968,6 +981,7 @@ export function collaborationCards(
     privateBrief,
     invitation,
     contribution,
+    edit,
     summary,
     specialists,
     evidence,

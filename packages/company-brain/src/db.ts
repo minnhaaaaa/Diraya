@@ -9,6 +9,22 @@ export interface Database extends SQL {
   transaction<T>(run: (tx: SQL) => Promise<T>): Promise<T>;
 }
 
+// Combine simultaneous checks only until the read starts. A caller arriving
+// during the I/O or after a revocation always starts a new read.
+export function coalesceChecks<T, K = void>(read: (key: K) => Promise<T>) {
+  const queued = new Map<K, Promise<T>>();
+  return (key: K) => {
+    const existing = queued.get(key);
+    if (existing) return existing;
+    const next = Promise.resolve().then(() => {
+      queued.delete(key);
+      return read(key);
+    });
+    queued.set(key, next);
+    return next;
+  };
+}
+
 export function embeddingSpace(models: Pick<Models, "space" | "dimensions">) {
   if (
     !models.space ||

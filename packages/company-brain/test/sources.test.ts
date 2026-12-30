@@ -161,9 +161,10 @@ test("admin source management and live index controls", async (t) => {
     },
   );
 
-  await t.test("show all six sources and only start consent through a host route", async () => {
+  await t.test("show all seven sources and only start consent through a host route", async () => {
     const rows = await list();
-    assert.equal(rows.length, 6);
+    assert.equal(rows.length, 7);
+    assert.equal(rows.find((r) => r.source === "teamsChannels")?.status, "unavailable");
     assert.equal(rows.find((r) => r.source === "gmail")?.status, "pending_consent");
     assert.equal(rows.find((r) => r.source === "slack")?.status, "unavailable");
     assert.equal(rows.find((r) => r.source === "slack")?.action, null);

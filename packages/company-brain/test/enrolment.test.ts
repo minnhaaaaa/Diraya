@@ -6,11 +6,34 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { enrolments, type Configuration } from "../src/enrolment.ts";
 import { firstLibrary, organisationSettings, workerReady } from "../src/fleet.ts";
+import { coalesceChecks } from "../src/db.ts";
 import { selection, sourceManagement } from "../src/sources.ts";
 import { selfService, supervise } from "../src/control.ts";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { getEventListeners } from "node:events";
 import type { Deployment } from "../src/runtime.ts";
+
+test("coalesced checks never share a stale, failed or other reader's decision", async () => {
+  let finish!: (ok: boolean) => void;
+  const first = new Promise<boolean>(resolve => { finish = resolve; });
+  const calls: string[] = [];
+  const current = coalesceChecks(async (reader: string) => {
+    calls.push(reader);
+    if (calls.length === 1) return first;
+    if (calls.length === 4) throw new Error("unavailable");
+    return false;
+  });
+  const waiting = current("owner");
+  assert.equal(current("owner"), waiting);
+  assert.equal(await current("peer"), false);
+  // The first read is still in flight, but a revocation has taken effect.
+  assert.equal(await current("owner"), false);
+  finish(true);
+  assert.equal(await waiting, true);
+  await assert.rejects(current("owner"), /unavailable/);
+  assert.equal(await current("owner"), false);
+  assert.deepEqual(calls, ["owner", "peer", "owner", "owner", "owner"]);
+});
 
 const config: Configuration = {
   actor: randomUUID(), audience: "all", employees: [], provider: "gemini", model: "gemini-test",

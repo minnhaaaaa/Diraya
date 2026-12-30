@@ -1,9 +1,9 @@
 import {
   connectedMessages,
+  readMessages,
   type EmployeeGrant,
   type ExternalSource,
   type ConnectedMessages,
-  type ConnectedGrant,
   type ExternalHit,
   type Reference,
 } from "./connected.ts";
@@ -14,17 +14,18 @@ import type { Database, SQL } from "./db.ts";
 import { graphCall, segment, safeUrl } from "./microsoft.ts";
 import { readableText } from "./ranking.ts";
 import { selection } from "./sources.ts";
+import { employeeChats, teamsChannel } from "./source-contract.ts";
 import type { Request } from "./types.ts";
 
-type MicrosoftSource = "teams" | "outlook";
+type MicrosoftSource = "teams" | "teamsChannels" | "outlook";
 export type MessageSource = MicrosoftSource | ExternalSource;
 export const isMessage = (value: unknown): value is MessageSource =>
-  value === "teams" || value === "outlook" || value === "gmail" || value === "slack";
+  value === "teams" || value === "teamsChannels" || value === "outlook" || value === "gmail" || value === "slack";
 export const isMessageKey = (key: string) => key.startsWith("message:");
 
 export type MicrosoftMessages = {
   // Verify the token's tenant and employee at the broker. Resources are the
-  // approved personal mailbox scope or specific Teams chat IDs, never a wildcard.
+  // approved personal mailbox scope or specific Teams chats or channels, never a wildcard.
   delegated: (tenant: string, source: MicrosoftSource, request: Request) => Promise<EmployeeGrant | null>;
   request?: typeof fetch;
 };
@@ -45,11 +46,46 @@ function parse(key: string) {
     !valid(stamp) ||
     !valid(id) ||
     !valid(hash) ||
-    (source === "teams" || source === "slack" ? !valid(chat) : chat !== "") ||
+    (source === "teams" || source === "teamsChannels" || source === "slack" ? !valid(chat) : chat !== "") ||
     (file !== undefined && (!valid(file) || !Number.isSafeInteger(page) || page < 1))
   )
     throw new Error(denied);
   return { source, revision, stamp, id, chat, file, page };
+}
+
+// A reply needs its parent ID to reopen. Microsoft Search exposes this in
+// the Teams deep link, but not as a selectable chatMessage field. Never
+// follow a search result URL or use a snippet as evidence.
+function channelHit(hit: { id?: string; channelIdentity?: { teamId?: string; channelId?: string }; webUrl?: string }) {
+  const { teamId, channelId } = hit.channelIdentity ?? {};
+  const { id, webUrl } = hit;
+  if (!valid(teamId) || !valid(channelId) || !valid(id) || !/^\d+$/.test(id)) return;
+  const chat = teamId.toLowerCase() + ":" + channelId;
+  if (!teamsChannel(chat)) return;
+  let parent: string | null = null;
+  if (webUrl) {
+    try {
+      const url = new URL(safeUrl(webUrl, "teams"));
+      parent = url.searchParams.get("parentMessageId");
+      if (parent !== null && !/^\d+$/.test(parent)) return;
+    } catch {
+      return;
+    }
+  }
+  return { chat, id: parent && parent !== id ? parent + "/" + id : id };
+}
+
+function channelMessage(chat: string, ref: string) {
+  const channel = teamsChannel(chat);
+  const match = /^(?:(\d+)\/)?(\d+)$/.exec(ref);
+  if (!channel || !match) throw new Error(denied);
+  const [, parent, id] = match;
+  const { teamId, channelId } = channel;
+  const path = "/teams/" + segment(teamId) + "/channels/" + segment(channelId) +
+    "/messages/" + (parent ? parent + "/replies/" : "") + id;
+  const link = "https://teams.microsoft.com/l/message/" + segment(channelId) + "/" + id +
+    "?groupId=" + teamId + "&parentMessageId=" + (parent ?? id);
+  return { teamId, channelId, id, parent, path, link };
 }
 
 // Hold the same admin selection lock used by document-backed proposals.
@@ -92,7 +128,7 @@ export function personalMessages(
         ? await connected[source]?.delegated(tenant, request)
         : undefined;
     const grant =
-      source === "outlook" || source === "teams" ? await config?.delegated(tenant, source, request) : remote;
+      source === "outlook" || source === "teams" || source === "teamsChannels" ? await config?.delegated(tenant, source, request) : remote;
     if (
       remote &&
       (!valid(remote.subject) ||
@@ -108,6 +144,7 @@ export function personalMessages(
       !valid(grant.token) ||
       !Array.isArray(grant.resources) ||
       !grant.resources.length ||
+      (source === "teamsChannels" && !grant.resources.every(r => valid(r) && teamsChannel(r))) ||
       !grant.resources.every((v) => valid(v) && selected.resources.includes(v))
     )
       throw new Error(denied);
@@ -135,10 +172,10 @@ export function personalMessages(
   function external(source: ExternalSource, request: Request, check: () => Promise<void>, stamp: string) {
     const provider = connected[source];
     if (!provider) throw new Error(denied);
-    const authorize = async (): Promise<ConnectedGrant> => {
+    const authorize = async () => {
       const current = await access(source, request, check);
       if (!current.remote || current.stamp !== stamp) throw new Error(denied);
-      return current.remote;
+      return { ...current.remote, selectionRevision: current.revision };
     };
     return connectedMessages({ tenant, source, config: provider, request, access: authorize });
   }
@@ -151,6 +188,10 @@ export function personalMessages(
     const data = [1, page.source, revision, stamp, chat, id, digest(page), ...(file ? [file, part] : [])];
     return { key: "message:" + Buffer.from(JSON.stringify(data)).toString("base64url"), page };
   }
+  function employeeChat(resources: string[], chat: string) {
+    return resources.length === 1 && resources[0] === employeeChats &&
+      /^19:[\w.=-]+@(?:thread\.v2|unq\.gbl\.spaces)$/.test(chat);
+  }
   async function read(
     source: MessageSource,
     request: Request,
@@ -158,47 +199,63 @@ export function personalMessages(
     ref: Identifier,
     stamp: string,
   ) {
-    const current = await access(source, request, check);
-    const { chat, id } = ref;
-    if (current.stamp !== stamp || (source === "teams" && !current.resources.includes(chat)))
-      throw new Error(denied);
     if (source === "gmail" || source === "slack") {
-      const hit = await external(source, request, check, stamp).reopen(ref);
-      return hit && screened(hit, current.revision, stamp);
+      const { hit, revision } = await external(source, request, check, stamp).reopen(ref);
+      return hit && screened(hit, revision, stamp);
     }
+    let current = await access(source, request, check);
+    const { chat, id } = ref;
+    if (current.stamp !== stamp) throw new Error(denied);
+    if (source === "teams" && employeeChat(current.resources, chat)) {
+      // A search hit is only a candidate. The employee's own grant must
+      // still open the chat in this tenant on every read and recheck.
+      if (!config) throw new Error(denied);
+      const response = await graphCall(config.request ?? fetch, current.token, "/chats/" + segment(chat));
+      if (response.status !== 200) return;
+      const thread = await response.json();
+      if (thread.id !== chat || thread.tenantId !== tenant ||
+          (thread.chatType !== "oneOnOne" && thread.chatType !== "group")) return;
+      current = await access(source, request, check);
+      if (current.stamp !== stamp) throw new Error(denied);
+    } else if ((source === "teams" || source === "teamsChannels") &&
+        (chat === employeeChats || !current.resources.includes(chat))) throw new Error(denied);
     if (!config) throw new Error(denied);
-    const path =
+    const channel = source === "teamsChannels" ? channelMessage(chat, id) : undefined;
+    const path = channel?.path ?? (
       source === "outlook"
         ? "/me/messages/" +
           segment(id) +
           "?$select=id,subject,body,receivedDateTime,changeKey,isDraft,webLink,hasAttachments"
-        : "/chats/" + segment(chat) + "/messages/" + segment(id);
+        : "/chats/" + segment(chat) + "/messages/" + segment(id));
     const response = await graphCall(config.request ?? fetch, current.token, path);
     if (response.status !== 200) throw new Error(denied);
     const record = await response.json();
-    if (record?.id !== id) throw new Error(denied);
+    if (record?.id !== (channel?.id ?? id)) throw new Error(denied);
+    if (channel && (record.channelIdentity?.teamId?.toLowerCase() !== channel.teamId ||
+        record.channelIdentity.channelId !== channel.channelId ||
+        (record.replyToId ?? undefined) !== channel.parent)) throw new Error(denied);
     const mail = source === "outlook";
     if (
       mail
         ? record.isDraft !== false
-        : record.chatId !== chat || record.deletedDateTime || record.messageType !== "message"
+        : (!channel && record.chatId !== chat) || record.deletedDateTime || record.messageType !== "message"
     )
       return;
     const version = mail ? record.changeKey : record.etag;
     const date = mail ? record.receivedDateTime : record.createdDateTime;
     if (!valid(version) || !valid(date)) throw new Error(denied);
-    const title = mail && valid(record.subject) ? record.subject : source === "teams" ? "Teams" : "Outlook";
+    const title = (mail || channel) && valid(record.subject) ? record.subject : mail ? "Outlook" : "Teams";
     const url = safeUrl(
       mail
         ? record.webLink
-        : (record.webUrl ??
+        : (channel?.link ?? record.webUrl ??
             "https://teams.microsoft.com/l/message/" +
               segment(chat) +
               "/" +
               segment(id) +
               "?context=" +
               encodeURIComponent('{"contextType":"chat"}')),
-      source,
+      mail ? "outlook" : "teams",
     );
     const body = messageText(record.body);
     if (!body.trim()) return;
@@ -230,16 +287,17 @@ export function personalMessages(
     stamp: string,
     includeAttachments = true,
   ) {
-    const current = await access(source, request, check);
-    if (stamp !== current.stamp) throw new Error(denied);
     if (source === "gmail" || source === "slack") {
       const pages = new Map<string, Passage>();
-      for (const hit of await external(source, request, check, stamp).search(query, includeAttachments)) {
-        const item = await screened(hit, current.revision, stamp);
+      const { hits, revision } = await external(source, request, check, stamp).search(query, includeAttachments);
+      for (const hit of hits) {
+        const item = await screened(hit, revision, stamp);
         if (item) pages.set(item.key, item.page);
       }
       return pages;
     }
+    const current = await access(source, request, check);
+    if (stamp !== current.stamp) throw new Error(denied);
     if (!config) throw new Error(denied);
     const http = config.request ?? fetch;
     const refs: Identifier[] = [];
@@ -257,7 +315,7 @@ export function personalMessages(
               query: { queryString: '"' + query + '"' },
               from: 0,
               size: 25,
-              fields: ["id", "chatId"],
+              fields: source === "teamsChannels" ? ["id", "channelIdentity", "webUrl"] : ["id", "chatId"],
             },
           ],
         })
@@ -265,15 +323,21 @@ export function personalMessages(
       const hits = data?.value?.[0]?.hitsContainers?.[0];
       if (!hits || (!Array.isArray(hits.hits) && hits.total !== 0)) throw new Error(denied);
       for (const hit of hits.hits ?? []) {
+        if (source === "teamsChannels") {
+          const ref = channelHit(hit?.resource ?? {});
+          if (ref && current.resources.includes(ref.chat)) refs.push(ref);
+          continue;
+        }
         const { id, chatId } = hit?.resource ?? {};
-        if (valid(id) && valid(chatId) && current.resources.includes(chatId)) refs.push({ chat: chatId, id });
+        if (valid(id) && valid(chatId) && chatId !== employeeChats &&
+            (current.resources.includes(chatId) || employeeChat(current.resources, chatId)))
+          refs.push({ chat: chatId, id });
       }
     }
     const pages = new Map<string, Passage>();
-    for (const ref of refs.slice(0, 6)) {
-      const item = await read(source, request, check, ref, stamp);
-      if (item) pages.set(item.key, item.page);
-    }
+    const items = await readMessages(refs.slice(0, 6), ref => read(source, request, check, ref, stamp));
+    for (const item of items) if (item) pages.set(item.key, item.page);
+    if ((await available(source, request, check)) !== stamp) throw new Error(denied);
     return pages;
   }
   async function reopen(
@@ -284,16 +348,22 @@ export function personalMessages(
   ) {
     const pages = new Map<string, Passage>();
     const stamps = new Map<MessageSource, string>();
-    for (const key of keys) {
+    const refs = keys.map(key => {
       const ref = parse(key);
+      if (!tools.includes(ref.source) || (stamps.has(ref.source) && stamps.get(ref.source) !== ref.stamp))
+        throw new Error(denied);
       stamps.set(ref.source, ref.stamp);
-      if (!tools.includes(ref.source)) throw new Error(denied);
+      return { key, ref };
+    });
+    const items = await readMessages(refs, async ({ key, ref }) => {
       const item = await read(ref.source, request, check, ref, ref.stamp);
       if (!item || item.key !== key) throw new Error(denied);
-      pages.set(key, item.page);
-    }
-    for (const [source, stamp] of stamps)
-      if ((await available(source, request, check)) !== stamp) throw new Error(denied);
+      return item;
+    }, refs.some(({ref}) => ref.file || ref.source === "slack") ? 1 : 3);
+    for (const item of items) pages.set(item.key, item.page);
+    const stillAvailable = await Promise.all([...stamps].map(async ([source, stamp]) =>
+      await available(source, request, check) === stamp));
+    if (!stillAvailable.every(Boolean)) throw new Error(denied);
     return pages;
   }
   // Only the server can construct a path. Check the employee, resource and

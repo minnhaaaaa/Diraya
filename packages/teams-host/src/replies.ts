@@ -2,7 +2,7 @@ import { citationUrl, type Answer, type Citation } from "@diraya/company-brain";
 
 export type Locale = "en" | "ar";
 export type Reply =
-  | { text: string; textFormat: "plain" }
+  | { text: string; textFormat: "plain" | "xml" }
   | { attachments: { contentType: string; content: object }[] };
 
 // Reply in the script that dominates the question.
@@ -79,36 +79,61 @@ export function signInCard(connectionName: string,
   };
 }
 
+// Keep each employee or source field on one line. Teams can auto-link plain
+// text, so only append a verified citation URL outside these fields.
+export function chatText(text: string): string {
+  return text.replace(/\p{Bidi_Control}/gu, "").replace(/\s+/gu, " ").trim()
+    .replace(/</g, "‹").replace(/>/g, "›").replace(/@/g, "[at]")
+    .replace(/\b([a-z][a-z0-9+.-]*):(?=\/\/)|\b(https?|ftp|tel|mailto|javascript|data|file|msteams):(?=\S)/gi,
+      scheme => scheme.slice(0, -1) + "[:]")
+    .replace(/(?<=[\p{L}\p{N}-])[.。．｡](?!pdf\b)(?=[\p{L}]|\d+\.\d+\.\d+)/giu, "[.]");
+}
+
+export type ChatLine = string | { label: string; url: string };
+
+// Teams web leaves bare URLs in plain messages inert. Use only its basic
+// HTML subset for citations and escape all other text, including the label.
+export function chatLines(lines: ChatLine[]): Extract<Reply, { text: string }> {
+  if (lines.every(line => typeof line === "string"))
+    return { text: lines.join("\n"), textFormat: "plain" };
+  const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const text = lines.map(line => {
+    if (typeof line === "string") return escape(line);
+    const url = new URL(line.url);
+    if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
+    return '<a href="' + escape(url.href) + '">' + escape(line.label) + '</a>';
+  }).join("<br/>");
+  return { text, textFormat: "xml" };
+}
+
 export function answerReply(answer: Answer, locale: Locale): Reply {
   if (answer.status === "insufficient_evidence") return notice("no_answer", locale);
   const ar = locale === "ar";
-  // TextRuns keep any Markdown or links inside document text inert.
-  const line = (text: string, style: object = {}) => ({
-    type: "RichTextBlock",
-    inlines: [{ type: "TextRun", text, ...style }],
-  });
-  function source(page: Citation) {
-    if (page.sharedExcerpt) return line(ar ? "مقتطف تمت مشاركته" : "Shared excerpt");
-    const label = [page.title, (ar ? "صفحة " : "Page ") + page.page];
-    if (page.partial) label.push(ar ? "استخراج جزئي" : "Partial extraction");
-    return line(label.join(" · "), {
-      color: "Accent",
-      selectAction: { type: "Action.OpenUrl", url: citationUrl(page) },
-    });
+  const sources = new Map<string, { number: number; labels: Set<string> }>();
+  function reference(page: Citation) {
+    const url = page.sharedExcerpt ? "" : citationUrl(page);
+    let source = sources.get(url);
+    if (!source) {
+      source = { number: sources.size + 1, labels: new Set() };
+      sources.set(url, source);
+    }
+    if (page.sharedExcerpt) source.labels.add(ar ? "مقتطف تمت مشاركته" : "Shared excerpt");
+    else {
+      const label = [chatText(page.title)];
+      if (!page.source || page.attachment) label.push((ar ? "صفحة " : "Page ") + page.page);
+      if (page.partial) label.push(ar ? "استخراج جزئي" : "Partial extraction");
+      source.labels.add(label.join(" · "));
+    }
+    return "[" + source.number + "]";
   }
-  const body =
-    answer.status === "conflict"
-      ? [
-          line(answer.message, { weight: "Bolder" }),
-          ...answer.citations.flatMap((page) => [line(page.quote), source(page)]),
-        ]
-      : answer.claims.flatMap(({ statement, citation }) => [line(statement), source(citation)]);
-  return {
-    attachments: [
-      {
-        contentType: "application/vnd.microsoft.card.adaptive",
-        content: { type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar, body },
-      },
-    ],
-  };
+  const lines: ChatLine[] = answer.status === "conflict"
+    ? [chatText(answer.message), ...answer.citations.map(page =>
+        "“" + chatText(page.quote) + "” " + reference(page))]
+    : answer.claims.map(({ statement, citation }) => chatText(statement) + " " + reference(citation));
+  for (const [url, { number, labels }] of sources) {
+    const label = "[" + number + "] " + [...labels].join(" · ");
+    lines.push("", url ? { label, url } : label);
+  }
+  return chatLines(lines);
 }

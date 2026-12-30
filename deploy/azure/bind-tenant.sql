@@ -25,7 +25,7 @@ BEGIN
     'assignments','assignment_revisions','assignment_invitations','assignment_groups',
     'assignment_group_events','assignment_findings','assignment_work','assignment_runs',
     'assignment_watches','assignment_drafts','assignment_documents',
-    'teams_sign_ins','teams_replies','teams_deliveries','teams_boards'
+    'teams_sign_ins','teams_replies','teams_deliveries','teams_boards','teams_personal_choices'
   ]::regclass[] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_constraint WHERE conrelid=target AND conname='diraya_directory'
