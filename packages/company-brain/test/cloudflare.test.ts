@@ -229,3 +229,31 @@ test("Workers AI only binds complete objective results to exact numbered sources
     });
   }
 });
+
+test("one-question audit needs independent positive verdicts and the original verifier", async () => {
+  let response: Record<string,unknown> = {};
+  const model = workersAI("c".repeat(32), async () => "test", async (_, init) => {
+    const { messages } = JSON.parse(String(init?.body));
+    const data = JSON.parse(messages[1].content);
+    if (data.answer_language === "Arabic") assert.match(messages[0].content, /الترجمة/);
+    return Response.json({ success:true, result:{ response } });
+  });
+  const question = "من يمكنه فتح الملف؟";
+  const claims = [{ statement: "كل قارئ.", quote: "Every reader." }];
+  const verifier = model.verifyObjective!;
+  const complete = { language:"valid", support:"yes", coverage:"complete" };
+  for (const bad of [{ support:"no" }, { language:"invalid" }, { coverage:["complete"] }, { extra:true }]) {
+    const audit = { verifier };
+    response = { ...complete, ...bad };
+    assert.deepEqual(await model.verify(question, claims, audit), [false]);
+    assert.ok(!("supported" in audit));
+  }
+  response = complete;
+  const audit = { verifier };
+  assert.deepEqual(await model.verify(question, claims, audit), [true]);
+  assert.deepEqual(audit, { verifier, supported:{ question, quote:"Every reader." } });
+  response = { verdicts:["supported"] };
+  const custom = { verifier: async () => null };
+  assert.deepEqual(await model.verify(question, claims, custom), [true]);
+  assert.ok(!("supported" in custom));
+});

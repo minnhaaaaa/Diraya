@@ -517,7 +517,8 @@ test("private natural language openings on persistent assignment storage", async
         stages.push(name);
         if (name === "check_evidence") {
           assert.match(JSON.stringify(schema), /coverage/);
-          return { verdicts: ["supported"], coverage };
+          assert.equal((_input as { answer_language: string }).answer_language, "English");
+          return { language: "valid", support: "yes", coverage };
         }
         assert.equal(name, "verify_objective");
         return { checks: ["missing"] };
@@ -527,6 +528,11 @@ test("private natural language openings on persistent assignment storage", async
         verifyObjective: provider.verifyObjective });
       const report = await service.orchestrate(memory(), task);
       const full = coverage === "complete";
+      if (!coverage) {
+        assert.deepEqual(stages, ["check_evidence"]);
+        assert.equal(report.status, "blocked");
+        continue;
+      }
       assert.deepEqual(stages, full ? ["check_evidence"] : ["check_evidence", "verify_objective"]);
       assert.equal(report.calls, full ? 4 : 5);
       assert.equal(report.completion?.status, full ? "verified" : "incomplete");
