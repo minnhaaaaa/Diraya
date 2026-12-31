@@ -12,7 +12,7 @@ import { graphFile, maxMailBytes } from "./mail.ts";
 import type { Passage } from "./collaboration.ts";
 import type { Database, SQL } from "./db.ts";
 import { graphCall, segment, safeUrl } from "./microsoft.ts";
-import { readableText, terms } from "./ranking.ts";
+import { answerProblem, readableText, terms } from "./ranking.ts";
 import { selection } from "./sources.ts";
 import { employeeChats, teamsChannel } from "./source-contract.ts";
 import type { Request } from "./types.ts";
@@ -109,6 +109,26 @@ function messageText(body: { content: string; contentType: string }) {
     .replace(/&(lt|gt|amp|quot|nbsp|apos);/gu, (_, name) => entities[name]!)
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+// Propose an extract only for a single declarative fact whose subject is
+// the literal search phrase. Never copy instructions, formatting, links,
+// fragments or a truncated message. The verifier receives the full source.
+export function directChatClaim(question: string, query: string, page: Passage) {
+  if (page.source !== "teams" || page.partial || page.sharedExcerpt ||
+      !/(?:\bwhat (?:is|was)\b|ما (?:هو|هي))/iu.test(question)) return;
+  const lines = page.quote.split("\n");
+  if (lines.length !== 3 || lines[1] !== page.title) return;
+  const body = lines[2]!;
+  if (body.length > 320 || !/^[\p{L}\p{M}\p{N} .،,'%’-]+$/u.test(body)) return;
+  const sentence = body.match(/^[^.]+\.(?=\s|$)/u)?.[0];
+  if (!sentence || sentence.length > 180 || answerProblem(question, sentence, page.quote)) return;
+  const topic = terms(query);
+  const words = terms(sentence);
+  if (!topic.length || !topic.every((word, i) => words[i] === word) ||
+      !["is", "was", "هو", "هي"].includes(words[topic.length] ?? "") ||
+      words.length <= topic.length + 1) return;
+  return { statement: sentence, evidence: 1, quote: page.quote };
 }
 
 // A named chat is a retrieval boundary. Directory-wide Microsoft Search can

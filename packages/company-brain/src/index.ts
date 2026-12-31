@@ -1,4 +1,5 @@
 import { validatedPlan } from "./planning.ts";
+import { directChatClaim } from "./messages.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { GenerationUnavailable, VerificationUnavailable } from "./answers.ts";
 import {
@@ -763,15 +764,20 @@ export function companyBrain({
     if (!(await permittedText(question, "question"))) return insufficient;
     const pages = await currentPages();
     if (!pages) return insufficient;
-    await saved.checkAudience!();
-    await saved.reserveModel?.();
-    const claims = await models.generate(
-      readableText(question),
-      pages.map((p, i) => ({ id: i + 1, text: p.quote })),
-      () => {
-        saved.needsEvidence = true;
-      },
-    );
+    // A short complete source sentence can itself be the draft. It must
+    // still pass the same language, support, coverage and disclosure checks.
+    const direct = saved.directChatQuery && saved.audit && pages.length === 1
+      ? directChatClaim(question, saved.directChatQuery, pages[0]!) : undefined;
+    const claims = direct ? [direct] : await generate();
+    async function generate() {
+      await saved.checkAudience!();
+      await saved.reserveModel?.();
+      return models.generate(
+        readableText(question),
+        pages!.map((p, i) => ({ id: i + 1, text: p.quote })),
+        () => { saved.needsEvidence = true; },
+      );
+    }
     if (!Array.isArray(claims) || !claims.length || claims.length > 8) return insufficient;
     for (const claim of claims) {
       if (
@@ -787,7 +793,9 @@ export function companyBrain({
       )
         return insufficient;
     }
-    if (!(await currentPages())) return insufficient;
+    // Only a generated draft has crossed an inference boundary since
+    // currentPages(). Always reopen after verification before disclosure.
+    if (!direct && !(await currentPages())) return insufficient;
     await saved.checkAudience!();
     await saved.reserveModel?.();
     const checks = await models.verify(

@@ -77,6 +77,7 @@ export type EvidenceKeys = {
 };
 export type AnswerReceipt = EvidenceKeys & {
   audit?: import("./types.ts").QuestionAudit;
+  directChatQuery?: string;
   check: () => Promise<void>;
   checkAudience?: () => Promise<void>;
   reserveModel?: () => Promise<void>;

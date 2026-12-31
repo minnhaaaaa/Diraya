@@ -1,6 +1,6 @@
 import type { Address } from "./activity.ts";
 import type { Settings } from "./deployment.ts";
-import { configuredSources, permittedResources, personalChoices, personalSources, type PersonalSource } from "./personal.ts";
+import { configuredSources, permittedResources, personalChoices, personalGrant, personalSources, type PersonalSource } from "./personal.ts";
 import type { Locale, Reply } from "./replies.ts";
 
 const labels = {
@@ -11,9 +11,23 @@ const labels = {
   slack: ["Slack", "قنوات Slack"],
 } as const;
 
+// Match questions about a connection only. Extra words can be a search
+// term or a request for specific messages and must follow ordinary intake.
+function asksAboutAccess(text: string) {
+  const request = text.replace(/^(?:hey )?(?:di)?raya[,،]? /iu, "").replace(/(?:,? please| الآن| الحين)$/iu, "");
+  const source = /^(?:(?:my|me) )?(?:(?:microsoft )?teams(?: (?:chats?|channels?|messages?|dms?))?|(?:gmail|outlook|slack)(?: (?:inbox|emails?|mail|messages?|channels?|chats?))?|(?:personal |private )?(?:chats?|messages?|emails?|inbox))(?: (?:in|on) (?:teams|gmail|outlook|slack))?$/iu;
+  const target = /^(?:(?:can|could) (?:you|u) (?:see|read|access|view|search)|(?:do|can) (?:you|u) (?:have|get) access to|are (?:you|u) connected to) (.+)$/iu.exec(request)
+    ?? /^(?:is|are) (.+) (?:connected|enabled|linked|on)$/iu.exec(request);
+  if (target) return source.test(target[1]!);
+  const arabic = request.replace(/[\u064b-\u065fـ]/gu, "");
+  const object = /^(?:هل )?(?:(?:يمكنك|تقدر|تستطيع|بإمكانك) (?:تشوف|تقرأ|قراءة|رؤية|الوصول (?:إلى|الى|ل)|الاطلاع على)|(?:عندك|لديك) (?:صلاحية (?:قراءة|الوصول إلى|الوصول الى)|وصول (?:إلى|الى))) (.+)$/u.exec(arabic)
+    ?? /^(?:هل )?(.+) (?:متصل|متصلة|مربوط|مربوطة|مفعل|مفعلة)$/u.exec(arabic);
+  return !!object && /^(?:(?:محادثاتي|محادثات|رسائلي|رسائل|قنواتي|قنوات|بريدي|حسابي)(?: الشخصية| الخاصة| الإلكتروني)?(?: (?:في |على )?(?:تيمز|تيمس|Teams|جيميل|Gmail|أوتلوك|اوتلوك|Outlook|سلاك|Slack))?|(?:تيمز|تيمس|Teams|جيميل|Gmail|أوتلوك|اوتلوك|Outlook|سلاك|Slack))(?: الخاصة بي)?$/iu.test(object[1]!);
+}
+
 export function personalSettingsRequest(text: string) {
   const request = text.trim().replace(/[.!?؟،…]+$/u, "").replace(/\s+/gu, " ");
-  return /^(?:\/privacy|(?:please )?(?:(?:show(?: me)?|open|manage|change|update|reconnect) )?(?:my sources|(?:my )?(?:privacy|personal sources?|connected accounts?|source settings|privacy settings)))$/iu.test(request) ||
+  return asksAboutAccess(request) || /^(?:\/privacy|(?:please )?(?:(?:show(?: me)?|open|manage|change|update|reconnect) )?(?:my sources|(?:my )?(?:privacy|personal sources?|connected accounts?|source settings|privacy settings)))$/iu.test(request) ||
     /^(?:(?:اعرض|افتح|تغيير|إدارة|ادارة|شو|ما هي) )?(?:مصادري|مصادري الشخصية|الخصوصية|[إا]عدادات الخصوصية|[إا]عدادات المصادر|حساباتي المرتبطة)$/u.test(request);
 }
 
@@ -50,10 +64,13 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
     settings.policy?.actions?.some(route => route.mail && route.actors.includes(to.actor));
   const toggles = await Promise.all(options.map(async source => {
     const enabled = row.enabled.includes(source);
-    const reconnect = enabled && row.revision && !await settings.personalToken?.(to.actor, source, row.revision).catch(() => null);
+    const connected = enabled && row.revision &&
+      await personalGrant(settings, to.actor, source).then(Boolean).catch(() => false);
+    const status = !enabled ? local("off", "متوقف") : connected
+      ? local("connected", "متصل") : local("reconnect", "أعد الاتصال");
     return {
       type: "Input.Toggle", id: source,
-      title: labels[source][locale === "ar" ? 1 : 0] + (reconnect ? local(" (reconnect)", " (أعد الاتصال)") : ""),
+      title: labels[source][locale === "ar" ? 1 : 0] + " (" + status + ")",
       value: String(enabled), valueOn: "true", valueOff: "false", wrap: true,
     };
   }));
@@ -64,6 +81,9 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
       { type: "TextBlock", wrap: true, text: local(
         "Choose which messages I can search for your private requests. I can use relevant excerpts with your organisation’s AI. Sharing with others needs your approval. You can still ask about company documents with all options off.",
         "اختر الرسائل التي يمكنني البحث فيها لطلباتك الخاصة. قد أستخدم مقتطفات ذات صلة مع خدمة الذكاء الاصطناعي لمؤسستك. مشاركة المعلومات مع الآخرين تتطلب موافقتك. يمكنك السؤال عن مستندات الشركة حتى مع إيقاف جميع الخيارات.") },
+      ...(explicit ? [{ type: "TextBlock", wrap: true, text: local(
+        "I can search connected sources when you ask. These are your saved settings. I didn’t read any messages to check them.",
+        "يمكنني البحث في المصادر المتصلة عندما تطلب ذلك. هذه إعداداتك المحفوظة. لم أقرأ أي رسائل للتحقق منها.") }] : []),
       ...toggles,
       ...(mailActions ? [{ type: "TextBlock", wrap: true, text: local(
         "Outlook may request permission to draft or send mail. I’ll ask you to approve each action first.",

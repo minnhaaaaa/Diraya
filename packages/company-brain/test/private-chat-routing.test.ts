@@ -1,3 +1,4 @@
+import { interpreter } from "../src/intake.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -10,6 +11,39 @@ import { employeeChats } from "../src/source-contract.ts";
 const english = 'In our Teams chat, what was the “Rank Fusion” constant?';
 const arabic = "في محادثة تيمز، ما هو «ثابت الدمج»؟";
 const unquoted = "What did we agree in the Teams chat?";
+
+test("numbered intake keeps short unpunctuated questions verbatim and partitions complex requests", async () => {
+  const calls: string[][] = [];
+  let intent = "question";
+  const interpret = interpreter(async (_, __, ___, schema) => {
+    calls.push((schema as { required: string[] }).required);
+    return { intent };
+  }, true);
+  for (const [text, query] of [
+    ["What is the project reference in our Teams chat", "project reference"],
+    ["ما هو موعد التسليم في محادثة تيمز", "موعد التسليم"],
+  ] as const) {
+    assert.deepEqual(await interpret(text), { intent: "question", parts: [{ role: "objective", text }] });
+    assert.deepEqual(calls.pop(), ["intent"]);
+    assert.deepEqual(teamsChatQuestion({ objective: text, constraints: [], interpretation: {
+      intent: "question", explicitCompletion: false, constraintRoles: [],
+    }}), { query });
+  }
+  for (const text of [
+    "What is the reference and send it to the owner",
+    "What is the date only if confirmed",
+    "What is the reference; keep the owner private",
+    "ما هو موعد التسليم ثم أرسل النتيجة",
+    "ما هو موعد التسليم وأرسل النتيجة",
+    "Send a message",
+  ]) {
+    await interpret(text);
+    assert.deepEqual(calls.pop(), ["intent", "parts"]);
+  }
+  intent = "action";
+  assert.equal(await interpret("What is the reference"), null);
+  assert.deepEqual(calls, [["intent"]]);
+});
 
 test("explicit chat routing never promotes a quote, comparison or negative instruction to a source request", () => {
   const brief = { objective: english, constraints: [], interpretation: {
@@ -45,6 +79,8 @@ test("private chat questions use only a current delegated chat and preserve the 
   const memory = assignmentMemory({ db, chat, authorize: yes, allowText: yes });
   let resources = [room], enabled = false, revoke = false, reads = 0, generations = 0, embeds = 0;
   const plans: unknown[] = [];
+  const probes: string[] = [];
+  let reject = false;
   let html: string | undefined;
   let body = "The Rank Fusion constant is 60.";
   const brain = companyBrain({
@@ -63,11 +99,11 @@ test("private chat questions use only a current delegated chat and preserve the 
         generations++;
         return [{ evidence: pages[0]!.id, statement: body, quote: body }];
       },
-      verify: async () => [true],
+      verify: async () => [!reject],
       verifyObjective: async () => ({ checks: [{ requirement: 1, verdict: "supported", gap: "", evidence: [{ source: 1, quote: body }] }] }),
     },
     microsoftMessages: {
-      delegated: async (_, source) => enabled && source === "teams"
+      delegated: async (_, source) => (probes.push(source), enabled) && source === "teams"
         ? { token: "employee", tenant, actor, resources, revision: "1" } : null,
       request: async input => {
         reads++;
@@ -115,8 +151,8 @@ test("private chat questions use only a current delegated chat and preserve the 
     assert.equal(row.rows[0]?.query, query);
   }
   body = "The Rank Fusion constant is 60.";
-  const question = "What is the Rank Fusion constant in our Teams chat?";
   for (const formatted of [false, true]) {
+    const question = "What is the Rank Fusion constant in our Teams chat" + (formatted ? "?" : "");
     html = formatted ? "<p><strong>" + body + "</strong></p>" : "<p>" + body + "</p>";
     const result = await ask(question);
     assert.equal(result.completion?.status, "verified");
@@ -127,7 +163,19 @@ test("private chat questions use only a current delegated chat and preserve the 
   assert.equal((await ask(english.replace("Rank Fusion", "Missing"))).status, "blocked");
   revoke = true;
   assert.equal((await ask(english)).status, "blocked");
+  assert.ok(probes.length && probes.every(p => p === "teams"));
   assert.equal(generations, 4);
+  body = "Delivery date is 14 March.";
+  enabled = true;
+  revoke = false;
+  const direct = "What is the delivery date in our Teams chat";
+  const extracted = await ask(direct);
+  assert.equal(extracted.completion?.status, "verified");
+  assert.equal(generations, 4);
+  reject = true;
+  assert.equal((await ask(direct)).status, "blocked");
+  assert.equal(generations, 4);
+  reject = false;
   assert.equal(plans.length, 0);
   assert.equal(embeds, 0);
   enabled = true;

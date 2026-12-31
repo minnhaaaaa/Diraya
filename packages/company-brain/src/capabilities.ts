@@ -91,10 +91,12 @@ export function capabilityDiscovery(
   canCheckProcedures: boolean,
   messages?: MessageReader,
 ) {
-  return async (turn: Turn, policy: Limits) => {
+  return async (turn: Turn, policy: Limits, only?: MessageSource) => {
     const { request, brief } = turn;
     const tools: Capability[] = [];
-    const view = await open(request, brief.objective, turn.check);
+    // A source restriction can only narrow the policy. Do not open unrelated
+    // document libraries or request employee grants for unused providers.
+    const view = only ? undefined : await open(request, brief.objective, turn.check);
     let singleChat = false;
     const stamps = new Map<MessageSource, string>();
     const ready = [models.plan, models.generate, models.verify].every((f) => typeof f === "function");
@@ -102,7 +104,7 @@ export function capabilityDiscovery(
     if (messages && ready && !turn.group && !turn.background && turn.groupVersion === "0") {
       // The sources have independent user grants. Preserve policy order even
       // when a faster provider completes first.
-      const grants = await Promise.all(policy.tools.filter(isMessage).map(async source =>
+      const grants = await Promise.all(policy.tools.filter(isMessage).filter(s => !only || s === only).map(async source =>
         [source, await messages.inspect(source, request, turn.check)] as const));
       for (const [source, grant] of grants) {
         if (!grant) continue;

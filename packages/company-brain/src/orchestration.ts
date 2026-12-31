@@ -235,7 +235,7 @@ export function orchestrator(
   sources: string,
   resolve: ReturnType<typeof capabilityDiscovery>,
 ) {
-  async function prepare(turn: Turn) {
+  async function prepare(turn: Turn, execution = false) {
     if (!policy) throw new Error(stopped);
     await turn.checkAudience();
     const { request, brief } = turn;
@@ -256,7 +256,11 @@ export function orchestrator(
     await guard();
     for (const field of [brief.objective, ...brief.constraints, brief.completionCheck])
       if (field !== undefined) await screened(field);
-    const available = await resolve(turn, approved);
+    const privateResearch = !turn.background && !turn.group && turn.groupVersion === "0" &&
+      request.audience.length === 1 && request.audience[0] === request.actor &&
+      approved.objectiveVerification === "research" && !approved.documentIntents?.length;
+    const chat = privateResearch ? teamsChatQuestion(brief) : undefined;
+    const available = await resolve(turn, approved, execution && chat ? "teams" : undefined);
     await guard();
     async function checkProcedure(keys: readonly string[]) {
       const current = await available.procedures();
@@ -267,7 +271,7 @@ export function orchestrator(
       if (step.tool === "procedure") await checkProcedure(step.proof?.preferred ?? []);
       return verifiedPages(reader, turn, step, check);
     }
-    return { source, approved, available, screened, guard, reopenStep, checkProcedure };
+    return { source, approved, available, screened, guard, reopenStep, checkProcedure, privateResearch, chat };
   }
 
   const discover: Discover = async (turn) => {
@@ -298,12 +302,8 @@ export function orchestrator(
 
   async function attempt(turn: Turn, hops: number): Promise<RunReport | undefined> {
     const { request, brief } = turn;
-    const { source, approved, available, screened, guard, reopenStep, checkProcedure } = await prepare(turn);
+    const { source, approved, available, screened, guard, reopenStep, checkProcedure, privateResearch, chat } = await prepare(turn, true);
     const { parallelism, maxSteps } = approved;
-    const privateResearch = !turn.background && !turn.group && turn.groupVersion === "0" &&
-      request.audience.length === 1 && request.audience[0] === request.actor &&
-      approved.objectiveVerification === "research" && !approved.documentIntents?.length;
-    const chat = privateResearch ? teamsChatQuestion(brief) : undefined;
     // An unavailable chat must not silently become a document or mailbox search.
     let tools = chat ? available.tools.filter(tool => tool === "teams" && !chat.unsupported) : available.tools;
     const run = await claim(db, source, turn, approved, sources, hops > 0);
@@ -465,6 +465,9 @@ export function orchestrator(
                   brief.interpretation?.intent === "question" && !brief.interpretation.explicitCompletion &&
                   !brief.constraints.length && !brief.completionCheck && objective === brief.objective)
                 receipt.audit = { verifier: verifyObjective };
+              if (receipt.audit && plan?.directQuestion && available.singleChat && chat?.query &&
+                  step.tool === "teams" && step.query === chat.query && !step.dependencies.length)
+                receipt.directChatQuery = chat.query;
               return reader.answer(request, objective, receipt);
             },
             check,

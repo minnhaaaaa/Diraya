@@ -1,3 +1,4 @@
+import { unpunctuatedQuestion } from "./intake.ts";
 import { isMessage } from "./messages.ts";
 import type { Structured } from "./answers.ts";
 import { readableText } from "./ranking.ts";
@@ -79,7 +80,7 @@ function validQuery(query: unknown): query is string {
 function simpleQuestion({ objective, constraints, completionCheck, interpretation }: Objective) {
   return !constraints.length && !completionCheck && interpretation?.intent === "question" &&
     !interpretation.explicitCompletion && !interpretation.constraintRoles.length &&
-    /^[^?؟;؛!\n]+[?؟]$/u.test(objective.trim());
+    (/^[^?؟;؛!\n]+[?؟]$/u.test(objective.trim()) || unpunctuatedQuestion(objective));
 }
 
 // Treat an explicit source as a restriction, never a grant. Quoted content
@@ -101,9 +102,9 @@ export function teamsChatQuestion(brief: Objective) {
   // not rewrite it or drop words when the employee specifies a qualifier.
   if (!literals.length) {
     const topic = request.trim().match(
-      /^(?:what (?:is|was) (?:the )?|what did (?:we|they) say about )(.+?)\s+(?:in|from) (?:(?:my|our|the|this) )?(?:microsoft )?teams chat\?$/iu,
+      /^(?:what (?:is|was) (?:the )?|what did (?:we|they) say about )(.+?)\s+(?:in|from) (?:(?:my|our|the|this) )?(?:microsoft )?teams chat[?؟]?$/iu,
     )?.[1] ?? request.trim().match(
-      /^(?:ما (?:هو |هي )?|ماذا قالوا عن )(.+?)\s+(?:في|من) (?:محادثة|دردشة|شات) (?:تيمز|تيمس|teams)[؟?]$/iu,
+      /^(?:ما (?:هو |هي )?|ماذا قالوا عن )(.+?)\s+(?:في|من) (?:محادثة|دردشة|شات) (?:تيمز|تيمس|teams)[؟?]?$/iu,
     )?.[1];
     return validQuery(topic) && topic.split(/\s+/u).length <= 6 ? { query: topic } : {};
   }
