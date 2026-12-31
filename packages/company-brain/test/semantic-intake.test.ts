@@ -88,3 +88,53 @@ test("a conversation scope requires the employee's own title or name and preserv
   });
   assert.equal(requestedSource(meeting.parsed!)?.query, "قسم التخطيط");
 });
+
+test("general Teams and SharePoint questions keep their scope without requesting connection settings", async () => {
+  for (const [source, query, message] of [
+    ["teams", "handover", "what did we say about the handover in Teams?"],
+    ["search", "مشاركة الملفات", "حسب مستند مشاركة الملفات في SharePoint مين لازم يقدر يفتح الملف؟"],
+  ] as const) {
+    const model = interpreter(async (_, input, stage, schema) => {
+      assert.equal(stage, "interpret_assignment");
+      assert.deepEqual(input, { message });
+      const details = (schema as { properties: { details: { enum: string[] } } }).properties.details;
+      assert.ok(details.enum.includes("general"));
+      return { ...common, source, query, details: "general" };
+    }, true);
+    const result = openingIntent(message, await model(message, "private"));
+    assert.equal(result.view, undefined);
+    assert.equal(result.parsed?.objective, message);
+    assert.deepEqual(result.parsed?.interpretation.lookup, { source, query });
+  }
+});
+
+test("a named Teams group and a meeting with the same title require distinct permissions", () => {
+  const selection = { ...common, source: "teams", query: "Project Review" };
+  const group = openingIntent("What did they say in the Project Review group chat?",
+    { ...selection, details: "groupThread" });
+  assert.deepEqual(group.parsed?.interpretation.lookup, {
+    source: "teams", query: selection.query, thread: "group",
+  });
+  const meeting = openingIntent("What did they say in the Project Review meeting chat?",
+    { ...selection, details: "meetingThread" });
+  assert.deepEqual(meeting.parsed?.interpretation.lookup, {
+    source: "teams", query: selection.query, thread: "meeting", meetingChat: true,
+  });
+  for (const details of ["groupThread", "meetingThread", "meetingChat"])
+    assert.throws(() => openingIntent(selection.query, { ...selection, source: "search", details }));
+  assert.throws(() => openingIntent(selection.query, { ...selection, details: "inboxMail" }));
+});
+
+test("an empty sendMail partition preserves the whole employee request only for the Outlook picker", () => {
+  const message = "Please email me the handover date, but leave out the supplier names.";
+  const request = { ...common, intent: "action", source: "outlook", details: "sendMail" };
+  const result = openingIntent(message, request);
+  assert.equal(result.parsed?.objective, message);
+  assert.equal(result.parsed?.interpretation.mailChoice, "outlook_send");
+  assert.equal(result.parsed?.interpretation.lookup, undefined);
+  for (const invalid of [
+    { intent: "question" }, { source: "gmail" }, { query: "supplier" },
+    { parts: [{ role: "objective", text: "Please email me the handover date" }] },
+    { parts: [{ role: "objective", text: "Email all supplier names." }] },
+  ]) assert.throws(() => openingIntent(message, { ...request, ...invalid }));
+});
