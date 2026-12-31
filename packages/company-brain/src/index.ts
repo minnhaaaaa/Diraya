@@ -817,7 +817,11 @@ export function companyBrain({
     if (direct && saved.directSource !== "teams" &&
         (saved.audit?.supported?.question !== question || saved.audit.supported.quote !== direct.quote))
       return insufficient;
-    const confirmed = await currentPages();
+    // Only the sole direct lookup has no intervening work before collection.
+    // Its collector checks this exact passage before committing any result.
+    if (saved.directSource && pages.length === 1 && saved.audit?.supported?.question === question)
+      saved.pendingConfirmation = pages[0]!;
+    const confirmed = saved.pendingConfirmation ? pages : await currentPages();
     if (!confirmed) return insufficient;
     saved.evidence.push(...new Set(claims.map((c) => keys[c.evidence - 1]!)));
     return {

@@ -411,11 +411,12 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
     notify?: (provider: string) => Promise<void>): Promise<Reply | undefined> {
     const choices = await personalChoices(db, tenant, actor);
     const { revision } = choices;
-    if (!origin || !await active(actor) || enabled.length !== choices.enabled.length ||
-        !enabled.every(s => choices.enabled.includes(s))) return;
+    // Revoke stale in-memory access even when the directory is offline.
     for (const [key, grant] of grants) {
       if (grant.until <= Date.now() || (key.startsWith(actor + ":") && revision !== grant.revision)) grants.delete(key);
     }
+    if (!enabled.length || !origin || enabled.length !== choices.enabled.length ||
+        !enabled.every(s => choices.enabled.includes(s)) || !await active(actor)) return;
     const buttons: {type: string; title: string; url: string}[] = [];
     const arabic = locale === "ar";
     let mailOption: "upgrade" | "choice" | undefined;

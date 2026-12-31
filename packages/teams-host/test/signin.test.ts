@@ -2031,6 +2031,7 @@ test("confirmed connections notify only the original private chat and identical 
   assert.deepEqual(await connections(), { microsoft: "sealed" });
   await w.ask(sara, "disable", "privacy settings");
   await w.post({ ...w.envelope(sara, "off"), type: "message", value: button(w, "disable-personal") });
+  assert.match(w.text(), /All personal sources are off/);
   assert.deepEqual(await connections(), {});
   assert.notEqual((await personalChoices(w.db, tenant, sara)).revision, original.revision);
   const count = w.sent.length;
@@ -2291,8 +2292,33 @@ test("a named Teams fact uses only the selected chat and rechecks the original",
     c.path === (i ? root + "/chat" : root) && c.bearer === "personal-" + sara));
   t.diagnostic(stages.join(" "));
   assert.deepEqual(stages, ["interpret_assignment", "check_evidence"]);
-  assert.equal(w.graphCalls.length, 4);
-  assert.ok(liveChecks <= 11 && revisionReads <= 160);
+  // One list request, one read before inference, one before disclosure.
+  assert.equal(w.graphCalls.length, 3);
+  assert.ok(liveChecks <= 9 && revisionReads <= 70);
+  let changed = false;
+  w.state.destination = path => {
+    if (path === root) return Response.json({ value: [row] });
+    if (path === root + "/chat") return Response.json(changed ? { ...row, etag: "v2" } : row);
+  };
+  const verified = w.models.verify;
+  w.models.verify = async (...args) => {
+    const decision = await verified(...args);
+    changed = true;
+    return decision;
+  };
+  const prior = w.sent.length;
+  await w.ask(sara, "changed-before-collection", query);
+  assert.ok(changed);
+  assert.doesNotMatch(JSON.stringify(w.sent.slice(prior)), /14 March|teams\.microsoft\.com/);
+  const stopped = await w.db.query(
+    `SELECT r.steps->0->>'status' AS status, r.objective_check IS NULL AS unconfirmed
+       FROM assignment_runs r JOIN assignments a ON a.tenant=r.tenant AND a.id=r.assignment
+       WHERE a.tenant=$1 AND a.owner_id=$2 AND a.start_activity=$3`,
+    [tenant, sara, "changed-before-collection"],
+  );
+  assert.deepEqual(stopped.rows, [{ status: "evidence_changed", unconfirmed: true }]);
+  changed = false;
+  w.models.verify = verified;
   attempted = false;
   revoke = true;
   const sent = w.sent.length;
@@ -2375,7 +2401,7 @@ test("an informal next-call question reaches the calendar and cites the event wi
     if (language === "Arabic") assert.match(checked.answer, /\p{Script=Arabic}/u);
     assert.ok(w.text().includes(checked.answer));
     assert.match(w.text(), /outlook\.office365\.com\/calendar\/item\/event-A/);
-    assert.equal(w.graphCalls.length, 4);
+    assert.equal(w.graphCalls.length, 3);
     // Previously 145 tenant reads per single-event answer. Keep the same
     // access boundaries while combining independent checks within each.
     assert.ok(w.state.revisionReads > 0 && w.state.revisionReads <= 75);

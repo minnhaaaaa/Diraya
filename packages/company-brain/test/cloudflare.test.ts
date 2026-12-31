@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cloudflareModel, workersAI } from "../src/cloudflare.ts";
 import { scheduleClaim } from "../src/meetings.ts";
+import { validatedPlan } from "../src/planning.ts";
 
 test("the free model uses one account for multilingual retrieval, grounded answers and verification", async () => {
   const account = "e".repeat(32);
@@ -285,4 +286,35 @@ test("one-question audit needs independent positive verdicts and the original ve
   const custom = { verifier: async () => null };
   assert.deepEqual(await model.verify(question, claims, custom), [true]);
   assert.ok(!("supported" in custom));
+});
+
+test("mail evidence planning separates recipients and actions from document and chat lookups", async () => {
+  const document = { tool: "search", question: "What does the delivery policy require?", dependencies: [] };
+  const chat = { tool: "teams", question: "متى أكدوا موعد الشحن؟", query: "موعد الشحن", dependencies: [] };
+  const tools = ["search", "teams", "outlook"] as const;
+  for (const action of ["outlook_send", "outlook_draft"] as const) {
+    const send = action === "outlook_send";
+    const objective = send ? "Email me the delivery policy." : "احفظ مسودة بموعد الشحن من محادثتنا.";
+    const model = workersAI("c".repeat(32), async () => "offline", async (_, init) => {
+      const { messages, response_format } = JSON.parse(String(init?.body));
+      const prompt = messages[0].content;
+      assert.match(prompt, /separately reviewed actions/);
+      assert.match(prompt, send ? /private review.*Outlook send/ : /Outlook draft.*Sending is unsupported/);
+      assert.doesNotMatch(prompt, /including external actions/);
+      assert.equal(JSON.parse(messages[1].content).objective, objective);
+      const steps = response_format.json_schema.properties.steps;
+      assert.equal(steps.minItems, 1);
+      assert.equal(steps.maxItems, 2);
+      assert.deepEqual(steps.items.properties.tool.enum, [...tools, "unavailable"]);
+      assert.match(steps.items.properties.query.description, /teams, outlook.*other tool set query to ""/);
+      const step = send ? { ...document, query: "" } : chat;
+      return Response.json({ success: true, result: { response: { steps: [step] } } });
+    });
+    const result = await model.plan!({ objective, constraints: [] }, tools, 2, undefined, false, action);
+    assert.deepEqual(validatedPlan(result, 2), [send ? document : chat]);
+  }
+  for (const invalid of [
+    [], [document, chat, { ...chat, question: "Who confirmed?" }],
+    [{ ...document, query: chat.query }], [{ ...chat, query: "" }], [{ ...document, tool: "outlook_send" }],
+  ]) assert.throws(() => validatedPlan(invalid, 2), /Invalid orchestration plan/);
 });

@@ -77,6 +77,9 @@ export type EvidenceKeys = {
 };
 export type AnswerReceipt = EvidenceKeys & {
   audit?: import("./types.ts").QuestionAudit;
+  // One private message may defer its post-model check to collection.
+  // This in-memory passage must never become part of the saved proof.
+  pendingConfirmation?: Passage;
   directSource?: "teams" | "teamsChannels" | "teamsMeetings" | "outlook" | "gmail";
   check: () => Promise<void>;
   checkAudience?: () => Promise<void>;

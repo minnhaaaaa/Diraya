@@ -155,7 +155,8 @@ test("only selected Microsoft scopes, current actor and one-time browser binding
   assert.equal(await f.personalToken(actor,"outlook","2"),null);
   f.state.revision="2";
   f.state.enabled=[];
-  await f.connectPersonal(actor,[],"en");
+  f.state.active=false;
+  assert.equal(await f.connectPersonal(actor,[],"en"), undefined);
   assert.equal(await f.personalToken(actor,"outlook","1"),null);
 });
 

@@ -334,6 +334,7 @@ export function orchestrator(
       if (history.length >= maxReplans) return "replans" as const;
     }
     const answers = new Map<Checkpoint, Claims>();
+    let confirming: { step: Checkpoint; original: Passage } | undefined;
     // Only this attempt may explain a failed read. Never persist the refusal
     // or infer a reason from the employee's wording or a previous attempt.
     let lookupFailure: RunReport["lookupFailure"];
@@ -494,7 +495,7 @@ export function orchestrator(
                   brief.interpretation?.intent === "question" && !brief.interpretation.explicitCompletion &&
                   !brief.constraints.length && !brief.completionCheck && objective === brief.objective)
                 receipt.audit = { verifier: verifyObjective };
-              if (receipt.audit && plan?.directQuestion && lookup?.semantic && lookup.query &&
+              if (privateResearch && receipt.audit && plan?.directQuestion && lookup?.semantic && lookup.query &&
                   step.tool === lookup.source && step.query === lookup.query && !step.dependencies.length &&
                   (step.tool === "teams" || step.tool === "teamsChannels" || step.tool === "outlook" || step.tool === "gmail" ||
                     (step.tool === "teamsMeetings" && brief.interpretation?.lookup?.details)))
@@ -522,9 +523,16 @@ export function orchestrator(
               for (const key of evidence) if (prior.origins[key]) origins[key] = prior.origins[key];
             }
             step.proof = { evidence, origins, preferred };
-            // Document search and a single private message lookup both re-open
-            // the exact evidence after verification. The result collector still
-            // rechecks before and after objective verification and on replay.
+            // The sole audited private lookup needs one live post-model read.
+            // Keep the checkpoint pending until the collector completes it.
+            if (receipt.pendingConfirmation && result.status === "answered") {
+              if (!receipt.directSource || !receipt.audit?.supported || steps.length !== 1 || step.dependencies.length)
+                throw new EvidenceChanged();
+              confirming = { step, original: receipt.pendingConfirmation };
+              answers.set(step, result.claims);
+              audited = { step, ...receipt.audit.supported };
+              return;
+            }
             const directMessage = isMessage(step.tool) && steps.length === 1 &&
               !turn.group && !turn.background && !step.specialist;
             if ((step.tool !== "search" && !directMessage) || result.status !== "answered" || step.dependencies.length)
@@ -764,24 +772,40 @@ export function orchestrator(
       await guard();
       const results: Result[] = [];
       for (const [index, step] of steps.entries()) {
-        const { proof: _, running: __, query: _query, ...result } = step;
         await screened(step.question);
         let citations: Passage[] = [];
-        if (result.status === "verified" || (result.status === "conflict" && step.proof)) {
+        if (confirming?.step === step || step.status === "verified" || (step.status === "conflict" && step.proof)) {
           try {
             await inputs(step);
             citations = await reopen(step);
+            if (confirming?.step === step) {
+              const { original } = confirming;
+              const [live] = citations;
+              if (citations.length !== 1 || !live || live.quote !== original.quote ||
+                  live.title !== original.title || live.url !== original.url || live.version !== original.version ||
+                  live.page !== original.page) throw new EvidenceChanged();
+              step.status = "verified";
+              step.endedAt = new Date().toISOString();
+              await run.save(index);
+              confirming = undefined;
+            }
           } catch (error) {
             if (!(error instanceof EvidenceChanged)) throw error;
+            if (confirming?.step === step) {
+              confirming = undefined;
+              answers.delete(step);
+              audited = undefined;
+              citations = [];
+              step.endedAt = new Date().toISOString();
+            }
             const waiting = step.dependencies.some((n) => steps[n - 1]?.status !== "verified");
-            step.status = result.status = waiting
+            step.status = waiting
               ? "waiting"
               : step.tool === "procedure" && !(await available.procedures()).size
                 ? "unavailable"
                 : "evidence_changed";
             delete step.proof;
             delete step.reused;
-            delete result.reused;
             await run.save(index);
           }
         }
@@ -798,6 +822,7 @@ export function orchestrator(
           ),
         );
         if (current) for (const c of claims!) await screened(c.statement);
+        const { proof: _, running: __, query: _query, ...result } = step;
         results.push({ ...result, citations, ...(current ? { claims } : {}) });
       }
       await guard(check);

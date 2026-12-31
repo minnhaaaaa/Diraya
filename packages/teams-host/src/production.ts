@@ -12,6 +12,7 @@ import {
   type ProcessRole,
   type ProductionProfile,
 } from "@diraya/company-brain";
+import { timedMicrosoft } from "./access.ts";
 import { sourceAdmin, type AdminSession } from "./admin.ts";
 import { connectorKeys } from "./auth.ts";
 import { member } from "./enrol-graph.ts";
@@ -133,16 +134,17 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   const bot = { appId, tenant: settings.botTenant ?? tenant, secret };
   const bearer = botBearer(bot);
   const accounts = entra({ appId, tenant, secret, keys: entraKeys(tenant), policy });
+  // Status names and numbers only. Error details can contain links or identities.
+  const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ source: "teams", ...entry }));
+  const graph = timedMicrosoft(log);
   const selected = (actor: string) => env.DIRAYA_MEMBER_ACCESS === "all" || employees.has(actor);
   // Multiple sources may check the same employee at the same instant.
   // Once I/O starts, every subsequent request must check afresh.
   const checkMember = coalesceChecks(async (actor: string) => {
     try {
-      return !!current && await current() && (await member(await accounts.service(), actor)).id === actor;
+      return !!current && await current() && (await member(await accounts.service(), actor, graph)).id === actor;
     } catch { return false; }
   });
-  // Status names and numbers only. Error details can contain links or identities.
-  const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ source: "teams", ...entry }));
   await checkTables(db);
   const personal = role === "application" && current && policy ? sourceConnections({
     db, tenant, policy, env, appId, secret: settings.secret, vault,
@@ -154,7 +156,8 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
     acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants, watches,
     keys: connectorKeys(), timing: log, graphTiming: log,
     // The bot authenticates in its home directory. Employee checks remain tenant-specific.
-    send: connector(bot, fetch, bearer),
+    send: connector(bot, timedMicrosoft(({ status, elapsedMs }) =>
+      log({ event: "connector_timing", status, elapsedMs })), bearer),
     oauth: botOAuth(appId, settings.connectionName, bearer),
     eligible: async (organisation, actor) => organisation === tenant && (current
       ? selected(actor) && await checkMember(actor)

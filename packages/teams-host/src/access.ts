@@ -5,6 +5,33 @@ import type { Session, Settings } from "./deployment.ts";
 import { destination } from "./permissions.ts";
 import { personalPermission, configuredSources, personalChoices, personalGrant } from "./personal.ts";
 
+// Keep paths, query strings, response bodies and credentials out of timings.
+// Only fixed endpoint classes and numbers leave this function.
+export function timedMicrosoft(observe: NonNullable<Settings["graphTiming"]>, request: typeof fetch = fetch): typeof fetch {
+  return async (input, init) => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    const stage = path === "/v1.0/search/query" ? "search" :
+      path.startsWith("/v1.0/users/") ? "directory" :
+      path.startsWith("/v1.0/chats/") ? (path.endsWith("/messages") ? "chat_list" :
+        path.includes("/messages/") ? "post" : "thread") :
+      path.startsWith("/v1.0/me/calendar/") ? "calendar" :
+      path.startsWith("/v1.0/me/onlineMeetings") ? "meeting" :
+      path.startsWith("/v1.0/me/mailFolders/") || path.startsWith("/v1.0/me/messages") ? "mail" :
+      path.startsWith("/v1.0/drives/") ? "file" : "other";
+    const start = performance.now();
+    let status = 0;
+    try {
+      const response = await request(input, init);
+      status = response.status;
+      return response;
+    } finally {
+      try {
+        observe({ event: "graph_timing", stage, status, elapsedMs: Math.round(performance.now() - start) });
+      } catch { /* telemetry cannot change the outcome of a read */ }
+    }
+  };
+}
+
 // Set only by the host. An approved action has its own opaque purpose, even
 // when the employee asks the same question that launched the action.
 export const researchPurpose = "Answer an employee question from approved company sources";
@@ -144,25 +171,7 @@ export function access(
   const microsoftMessages: Host["brain"]["microsoftMessages"] =
     configured.some(source => source === "teams" || source === "teamsChannels" || source === "teamsMeetings" || source === "outlook")
       ? {
-          request: !settings.graphTiming ? request : async (input, init) => {
-            // Never log the URL, query, response, identifiers or error body.
-            const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-            const stage = path === "/v1.0/search/query" ? "search" :
-              path.startsWith("/v1.0/chats/") ? (path.includes("/messages/") ? "post" : "thread") :
-              path.startsWith("/v1.0/me/calendar/") ? "calendar" :
-              path.startsWith("/v1.0/me/onlineMeetings") ? "meeting" : "other";
-            const start = performance.now();
-            let status = 0;
-            try {
-              const response = await (request ?? fetch)(input, init);
-              status = response.status;
-              return response;
-            } finally {
-              try {
-                settings.graphTiming?.({event: "graph_timing", stage, status, elapsedMs: Math.round(performance.now() - start)});
-              } catch { /* telemetry cannot change the outcome of a read */ }
-            }
-          },
+          request: settings.graphTiming ? timedMicrosoft(settings.graphTiming, request) : request,
           // Explicit actions still check live membership for metadata. Every
           // actual Graph request requires a fresh delegated credential.
           ...(enrolled ? {

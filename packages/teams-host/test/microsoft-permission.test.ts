@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { personalMessages } from "../../company-brain/src/messages.ts";
 import { employeeChats } from "../../company-brain/src/source-contract.ts";
-import { access } from "../src/access.ts";
+import { access, timedMicrosoft } from "../src/access.ts";
 import type { Settings } from "../src/deployment.ts";
 
 test("read-only Microsoft source metadata never authorises a Graph call", async () => {
@@ -59,4 +59,17 @@ test("read-only Microsoft source metadata never authorises a Graph call", async 
   assert.equal(await reader.available("teamsMeetings", q, check), undefined);
   assert.equal(directory, 2);
   assert.equal(access("application", settings).microsoftMessages?.permission, undefined);
+});
+
+test("Microsoft timing distinguishes directory, list, post and mail without recording personal data", async () => {
+  const events: Record<string, unknown>[] = [];
+  const request = timedMicrosoft(entry => events.push(entry), async () => new Response("private", { status: 200 }));
+  for (const path of ["users/private", "chats/private/messages", "chats/private/messages/private", "me/mailFolders/private/messages"])
+    await request("https://graph.microsoft.com/v1.0/" + path + "?q=private", { headers: {Authorization: "private"} });
+  assert.deepEqual(events.map(e => e.stage), ["directory", "chat_list", "post", "mail"]);
+  for (const e of events) assert.deepEqual(Object.keys(e).sort(), ["elapsedMs", "event", "stage", "status"]);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+  const broken = timedMicrosoft(e => { events.push(e); throw Error("observer"); }, async () => { throw Error("transport"); });
+  await assert.rejects(broken("https://graph.microsoft.com/v1.0/users/private"), /transport/);
+  assert.equal(events.at(-1)?.status, 0);
 });

@@ -785,5 +785,32 @@ The [private intake checks](packages/company-brain/test/semantic-intake.test.ts)
 
 **Final checks.** Frozen installs and TypeScript checks passed with Node 24.15.0, pnpm 10.31.0 and Poppler 26.01.0. All 456 Company Brain and 199 Teams host tests passed with no skips. Eleven separate replays of the earlier pilot responses matched their expected outcomes. No new AI requests were made.
 
-- [ ] With approval for a Test 2 session, apply the [tenant migration](packages/teams-host/README.md#employee-connection-setup), connect once and repeat a cited lookup after an app restart. Confirm the first question, account notification, disconnect and revoked access in Teams.
+- [x] Apply the [tenant migration](packages/teams-host/README.md#employee-connection-setup), connect Test 2, confirm the private notification and repeat a cited lookup after an application restart.
+- [ ] Verify the first question for a new employee and the post-disconnect response in Teams.
 - [ ] Compare private chat, channel, meeting, Outlook and SharePoint results to originals. Measure the final answer from the employee’s message through Teams delivery. Only use an approved test destination for a live send. Verify a separate approved Workspace mailbox before testing Gmail.
+
+### Test 2 live source connections and latency · 31 December 2026
+
+**Scope.** One returning employee in the Microsoft 365 trial. The employee enabled one named Teams chat and their Outlook mailbox. The organisation had two indexed SharePoint PDFs. The session used Cloudflare Free. Test 1, Gmail, Slack, channel and meeting retrieval were outside this run.
+
+**Live result.** A natural-language connection request opened the source choices. Microsoft sign-in succeeded and Diraya sent a private confirmation. The encrypted connection survived an application revision without another sign-in. This did not exercise first use by a new employee or a long-term renewal.
+
+Before the [intake change](https://github.com/minnhaaaaa/Diraya/commit/14fc98f717524862dc811a42913085c545fbf44c), two ordinary chat lookups went to meeting search, document questions failed, and mail requests did not produce previews. After updating only the app, the following three questions returned correct answers. Timings use the Teams question and reply timestamps. They exclude device rendering. Progress notices, approval cards and failed attempts are separate from the final answers.
+
+| Source | Progress notice | Final answer | Citation |
+|---|---:|---:|---|
+| Named Teams chat | 5.865 s | 13.015 s | Matched the original conversation and post identifiers |
+| Outlook inbox | 3.966 s | 7.509 s | Opened the matching message |
+| SharePoint PDF | 4.243 s | 10.443 s | Correct page 3 label, viewer opened page 1 |
+
+**Zero of three final answers met the five-second target.** The first chat reply after restart included two model calls totalling 2.051 seconds and four Graph reads totalling 2.273 seconds. The remaining time was not fully attributed. The sample does not establish a production percentile.
+
+**Mail.** The private recipient picker offered only the approved self-address. Preview paused after evidence planning. No draft or attempted send was recorded. One message sent manually from Outlook was verified in Sent Items and Inbox. Diraya then answered from that email. Sending through Diraya remains an open release check.
+
+**Disconnect.** The client showed an error after turning sources off. The next settings view and database confirmed both sources were off and no personal credential remained. All four temporary Microsoft grants were revoked and the six original grants remained. The pilot mailbox selection and the self-send action were withdrawn. Azure confirmed the original service profiles, all three services stopped, zero temporary firewall rules, the original workstation rule intact and the free-trial spending limit on.
+
+**Follow-up checks run offline.** The [intake tests](packages/company-brain/test/semantic-intake.test.ts) distinguish a source from the topic it discusses. The [planning tests](packages/company-brain/test/cloudflare.test.ts) separate evidence collection from recipient review and approval. The [source tests](packages/teams-host/test/source-connections.test.ts) check that disconnection evicts old access even if the directory is unavailable. The [private lookup tests](packages/teams-host/test/signin.test.ts) reopen the original before inference and before disclosure. An edit during verification leaves no verified checkpoint or completion receipt. In the same simulated named-chat case, delegated Graph requests fell from four to three, live directory checks from ten to nine, and registry reads from 71 to 64. These are request counts. Frozen installs and type checks passed, followed by all 460 Company Brain and 200 Teams host tests. The follow-up changes were not deployed in this session.
+
+- [ ] Retest the final answers with separate timings for directory checks and Teams delivery. Include the first request after a restart and repeated questions using different phrasing.
+- [ ] Verify one independently approved send through Diraya, including preview, recipient approval, destination readback and duplicate prevention.
+- [ ] Verify the cited page in the Teams PDF viewer and confirm the disconnect reply agrees with the saved choices.
