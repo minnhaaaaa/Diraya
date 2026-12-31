@@ -18,7 +18,7 @@ import type { Eligible } from "./policy.ts";
 import { access } from "./access.ts";
 import { execution } from "./actions.ts";
 import { purpose, type TeamsPolicy } from "./permissions.ts";
-import { chatPermission, configuredSources, personalChoices, personalGrant, personalSnapshot, type PersonalSource } from "./personal.ts";
+import { microsoftPermission, configuredSources, personalChoices, personalGrant, personalSnapshot, type PersonalSource } from "./personal.ts";
 import { personalSettingsRequest, welcome } from "./personal-settings.ts";
 import { conversationIntent } from "./conversation.ts";
 import { interactions, withWatch } from "./interactions.ts";
@@ -450,8 +450,9 @@ export function teamsDeployment<Admin = Session>(
           const current = await Promise.all((personalSources ?? []).map(async source => {
             const expected = session.personalSelections?.[source];
             if (!expected) return false;
-            return !!await (enrolled && source === "teams"
-              ? chatPermission(settings, to.actor, expected)
+            // enabled() above already checked live membership for this delivery.
+            return !!await (enrolled && source !== "gmail" && source !== "slack"
+              ? microsoftPermission(settings, to.actor, source, expected)
               : personalGrant(settings, to.actor, source, expected));
           }));
           return current.every(Boolean) && !!accounts.employee(to.actor) && await choicesCurrent(session);

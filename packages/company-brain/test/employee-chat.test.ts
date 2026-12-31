@@ -16,6 +16,8 @@ test("employee chat search requires a current personal grant and tenant-owned th
     async request(input, init) {
       const url = new URL(String(input));
       assert.equal(new Headers(init?.headers).get("authorization"),"Bearer employee");
+      assert.equal(new Headers(init?.headers).get("prefer"),
+        url.pathname.endsWith("/search/query") ? "include-unknown-enum-members" : null);
       if (url.pathname.endsWith("/search/query")) return Response.json({value:[{hitsContainers:[{hits:[
         {resource:{id,chatId}},{resource:{id,chatId:"19:channel@thread.tacv2"}},
       ]}]}]});

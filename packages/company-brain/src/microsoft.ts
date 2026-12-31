@@ -62,6 +62,7 @@ export async function graphCall(
     headers: {
       Authorization: "Bearer " + token,
       ...(etag ? { "If-Match": etag } : {}),
+      ...(path === "/search/query" ? { Prefer: "include-unknown-enum-members" } : {}),
       "Content-Type": "application/json",
       ...(path.startsWith("/me/messages") || path.startsWith("/me/mailFolders/")
         ? { Prefer: 'IdType="ImmutableId", outlook.body-content-type="text"' }

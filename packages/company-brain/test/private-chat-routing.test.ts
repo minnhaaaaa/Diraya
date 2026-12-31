@@ -171,10 +171,11 @@ test("private chat questions use only a current delegated chat and preserve the 
   const direct = "What is the delivery date in our Teams chat";
   const extracted = await ask(direct);
   assert.equal(extracted.completion?.status, "verified");
-  assert.equal(generations, 4);
+  // This older interpreter has no model-selected source. It must generate a draft.
+  assert.equal(generations, 5);
   reject = true;
   assert.equal((await ask(direct)).status, "blocked");
-  assert.equal(generations, 4);
+  assert.equal(generations, 6);
   reject = false;
   assert.equal(plans.length, 0);
   assert.equal(embeds, 0);

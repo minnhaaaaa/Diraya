@@ -3,7 +3,7 @@ import { coalesceChecks } from "../../company-brain/src/db.ts";
 import type { ProcessRole, ProductionHost } from "@diraya/company-brain";
 import type { Session, Settings } from "./deployment.ts";
 import { destination } from "./permissions.ts";
-import { chatPermission, configuredSources, personalChoices, personalGrant } from "./personal.ts";
+import { microsoftPermission, configuredSources, personalChoices, personalGrant } from "./personal.ts";
 
 type Host = ProductionHost<Session>;
 export function access(
@@ -137,10 +137,10 @@ export function access(
           request,
           // Use local consent metadata only in a read-only deployment.
           // The actual delegated credential still requires live membership.
-          ...(enrolled && configured.includes("teams") ? {
-            chatPermission: async (org, q) => tenant === org && q.audience.length === 1 &&
-              q.audience[0] === q.actor && limits.tools.includes("teams")
-              ? chatPermission(settings, q.actor) : null,
+          ...(enrolled ? {
+            permission: async (org, source, q) => tenant === org && q.audience.length === 1 &&
+              q.audience[0] === q.actor && limits.tools.includes(source)
+              ? microsoftPermission(settings, q.actor, source) : null,
           } : {}),
           async delegated(org, source, q) {
             if (

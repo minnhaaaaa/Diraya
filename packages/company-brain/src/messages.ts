@@ -30,7 +30,7 @@ export type MicrosoftMessages = {
   // approved personal mailbox scope or specific Teams chats or channels, never a wildcard.
   delegated: (tenant: string, source: MicrosoftSource, request: Request) => Promise<EmployeeGrant | null>;
   // No token. Used only to compare the current employee and source scope.
-  chatPermission?: (tenant: string, request: Request) => Promise<Omit<EmployeeGrant, "token"> | null>;
+  permission?: (tenant: string, source: MicrosoftSource, request: Request) => Promise<Omit<EmployeeGrant, "token"> | null>;
   request?: typeof fetch;
 };
 type Identifier = Reference;
@@ -115,23 +115,16 @@ function messageText(body: { content: string; contentType: string }) {
     .trim();
 }
 
-// Propose an extract only for a single declarative fact whose subject is
-// the literal search phrase. Never copy instructions, formatting, links,
-// fragments or a truncated message. The verifier receives the full source.
-export function directChatClaim(question: string, query: string, page: Passage) {
+// A complete short message can be proposed without guessing its meaning
+// from sentence structure. The verifier still checks the whole question.
+export function directChatClaim(question: string, page: Passage) {
   if (page.source !== "teams" || page.partial || page.sharedExcerpt) return;
   const lines = page.quote.split("\n");
   if (lines.length !== 3 || lines[1] !== page.title) return;
   const body = lines[2]!;
-  if (body.length > 320 || !/^[\p{L}\p{M}\p{N} .،,'%’-]+$/u.test(body)) return;
-  const sentence = body.match(/^[^.]+\.(?=\s|$)/u)?.[0];
-  if (!sentence || sentence.length > 180 || answerProblem(question, sentence, page.quote)) return;
-  const topic = terms(query);
-  const words = terms(sentence);
-  if (!topic.length || !topic.every((word, i) => words[i] === word) ||
-      !["is", "was", "هو", "هي"].includes(words[topic.length] ?? "") ||
-      words.length <= topic.length + 1) return;
-  return { statement: sentence, evidence: 1, quote: page.quote };
+  if (body.length > 180 || !/^[\p{L}\p{M}\p{N} .،,'%’-]+$/u.test(body) ||
+      answerProblem(question, body, page.quote)) return;
+  return { statement: body, evidence: 1, quote: page.quote };
 }
 
 // A named chat is a retrieval boundary. Directory-wide Microsoft Search can
@@ -200,10 +193,13 @@ export function personalMessages(
       source === "gmail" || source === "slack"
         ? await connected[source]?.delegated(tenant, request)
         : undefined;
-    const inspectChat = metadata && source === "teams" && !selected.resources.includes(employeeChats)
-      ? config?.chatPermission : undefined;
-    const grant = inspectChat ? await inspectChat(tenant, request) :
-      source === "outlook" || source === "teams" || source === "teamsChannels" || source === "teamsMeetings" ? await config?.delegated(tenant, source, request) : remote;
+    const microsoft = source !== "gmail" && source !== "slack";
+    // Only metadata comparisons can use this path. Each Graph call must
+    // acquire a fresh delegated grant, even after a successful comparison.
+    const inspect = metadata && microsoft ? config?.permission : undefined;
+    const grant = !microsoft ? remote : inspect
+      ? await inspect(tenant, source, request)
+      : await config?.delegated(tenant, source, request);
     const token = grant && "token" in grant && valid(grant.token) ? grant.token : undefined;
     if (
       remote &&
@@ -217,7 +213,7 @@ export function personalMessages(
       grant.tenant !== tenant ||
       grant.actor !== request.actor ||
       !valid(grant.revision) ||
-      (!inspectChat && !token) ||
+      (!inspect && !token) ||
       !Array.isArray(grant.resources) ||
       !grant.resources.length ||
       (source === "teams" && grant.resources.some(id => /^19:meeting_/iu.test(id))) ||

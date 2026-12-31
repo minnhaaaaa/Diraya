@@ -473,9 +473,9 @@ export function orchestrator(
                   brief.interpretation?.intent === "question" && !brief.interpretation.explicitCompletion &&
                   !brief.constraints.length && !brief.completionCheck && objective === brief.objective)
                 receipt.audit = { verifier: verifyObjective };
-              if (receipt.audit && plan?.directQuestion && available.singleChat && lookup?.source === "teams" && lookup.query &&
+              if (receipt.audit && plan?.directQuestion && lookup?.semantic && lookup.source === "teams" && lookup.query &&
                   step.tool === "teams" && step.query === lookup.query && !step.dependencies.length)
-                receipt.directChatQuery = lookup.query;
+                receipt.directChat = true;
               return reader.answer(request, objective, receipt);
             },
             check,

@@ -2195,7 +2195,7 @@ test("private answers cite the selected source with all five personal connection
 });
 
 test("a named Teams fact uses only the selected chat and rechecks the original", async t => {
-  const fact = "Delivery date is 14 March.";
+  const fact = "We moved the delivery date to 14 March.";
   const w = await world({ revision: "pilot", chats: [{ id: room, label: "Ops" }], outlook: true }, false, { tenant, fact });
   await select(w, "teams", [room]);
   await select(w, "outlook", ["me"]);

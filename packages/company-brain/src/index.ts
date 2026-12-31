@@ -767,8 +767,8 @@ export function companyBrain({
     if (!pages) return insufficient;
     // A short complete source sentence can itself be the draft. It must
     // still pass the same language, support, coverage and disclosure checks.
-    const direct = saved.directChatQuery && saved.audit && pages.length === 1
-      ? directChatClaim(question, saved.directChatQuery, pages[0]!) : undefined;
+    const direct = saved.directChat && saved.audit && pages.length === 1
+      ? directChatClaim(question, pages[0]!) : undefined;
     const claims = direct ? [direct] : await generate();
     async function generate() {
       await saved.checkAudience!();
