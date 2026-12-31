@@ -77,7 +77,7 @@ export type EvidenceKeys = {
 };
 export type AnswerReceipt = EvidenceKeys & {
   audit?: import("./types.ts").QuestionAudit;
-  directChat?: boolean;
+  directSource?: "teams" | "teamsMeetings";
   check: () => Promise<void>;
   checkAudience?: () => Promise<void>;
   reserveModel?: () => Promise<void>;
@@ -91,7 +91,10 @@ export type AnswerReceipt = EvidenceKeys & {
   evidenceChanged?: boolean;
   needsEvidence?: boolean;
 };
-export type Passage = Citation & { quote: string };
+export type Passage = Citation & {
+  quote: string;
+  schedule?: { start: number; end: number };
+};
 export type Reader = {
   mailbox?: (
     request: Request,

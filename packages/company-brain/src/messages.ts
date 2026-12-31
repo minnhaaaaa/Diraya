@@ -273,7 +273,10 @@ export function personalMessages(
       page,
     } = hit;
     if (!(await allow(page.title)) || !(await allow(page.url)) || !(await allow(page.quote))) return;
-    const data = [1, page.source, revision, stamp, chat, id, digest(page), ...(file ? [file, part] : [])];
+    // The version and quote already bind both times. Keep persisted
+    // references compatible with calendar reads from before structured dates.
+    const { schedule: _, ...evidence } = page;
+    const data = [1, page.source, revision, stamp, chat, id, digest(evidence), ...(file ? [file, part] : [])];
     return { key: "message:" + Buffer.from(JSON.stringify(data)).toString("base64url"), page };
   }
   function employeeChat(resources: string[], chat: string) {

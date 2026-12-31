@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { meetingReader } from "../src/meetings.ts";
+import { GraphForbidden } from "../src/microsoft.ts";
+import { meetingReader, scheduleClaim } from "../src/meetings.ts";
 
 const calendar = "/v1.0/me/calendar/calendarView";
 const lookup = "/v1.0/me/onlineMeetings";
@@ -57,6 +58,20 @@ function fixture() {
   return { reader, paths, state };
 }
 
+test("a non-organizer can read schedules but never fetch an attendance report, including on replay", async () => {
+  const { reader, state, paths } = fixture();
+  const [record] = await reader.search("monthly", { details: "attendance" });
+  assert.ok(record);
+  const first = paths.length;
+  Object.assign(state.event, { isOrganizer: false });
+  state.events = [state.event];
+  await assert.rejects(reader.search("monthly", { details: "attendance" }), GraphForbidden);
+  await assert.rejects(reader.reopen(record.ref), GraphForbidden);
+  const [schedule] = await reader.search("monthly", { details: "schedule" });
+  assert.ok(schedule?.page.schedule);
+  assert.deepEqual(paths.slice(first), [calendar, "/v1.0/me/calendar/events/event-A", calendar]);
+});
+
 test("one report is bound to the right occurrence and each reopen uses fresh delegated reads", async () => {
   const { reader, paths, state } = fixture();
   state.sessions.unshift({ ...session, id: "prior", meetingStartDateTime: "2026-12-03T10:02:00Z",
@@ -65,6 +80,7 @@ test("one report is bound to the right occurrence and each reopen uses fresh del
   assert.ok(hit);
   assert.deepEqual(paths, [calendar, lookup, reports, reports + "/report-1"]);
   assert.equal(hit.page.source, "teamsMeetings");
+  assert.equal(scheduleClaim("What time was the meeting?", hit.page), undefined);
   assert.equal(hit.page.url, "https://outlook.office365.com/calendar/item/event-A");
   assert.match(hit.page.quote, /Scheduled.*10:00:00.*11:00:00/);
   assert.match(hit.page.quote, /Actual start.*10:02:00.*Actual end.*10:57:00/);
@@ -102,6 +118,20 @@ test("scheduled info never implies attendance and needs no online meeting or rep
   assert.deepEqual(await reader.reopen(past.ref), past);
   assert.equal((await reader.search("unknown")).length, 0);
   assert.ok(paths.every(path => path.startsWith("/v1.0/me/calendar/")));
+});
+
+test("a schedule candidate preserves both UTC dates and never uses incomplete or shared excerpts", async () => {
+  const { reader, state } = fixture();
+  state.events = [{ ...event, start: { ...event.start, dateTime: "2026-12-09T23:59:30" },
+    end: { ...event.end, dateTime: "2026-12-10T00:01:00" } }];
+  const [hit] = await reader.search("monthly", { details: "schedule" });
+  assert.ok(hit);
+  const question = "When was the review scheduled?";
+  const claim = scheduleClaim(question, hit.page);
+  assert.match(claim!.statement, /9 Dec 2026.*23:59:30.*10 Dec 2026.*00:01:00.*UTC/);
+  assert.equal(claim!.quote, hit.page.quote);
+  assert.equal(scheduleClaim(question, { ...hit.page, partial: true }), undefined);
+  assert.equal(scheduleClaim(question, { ...hit.page, sharedExcerpt: true }), undefined);
 });
 
 test("fail closed for missing or ambiguous reports, channel meetings and mismatched IDs", async () => {

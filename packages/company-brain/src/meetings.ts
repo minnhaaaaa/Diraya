@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ExternalHit, Reference } from "./connected.ts";
-import { graphCall, safeUrl, segment } from "./microsoft.ts";
-import { readableText, terms } from "./ranking.ts";
+import { GraphForbidden, graphCall, safeUrl, segment } from "./microsoft.ts";
+import { answerLanguage, answerProblem, readableText, terms } from "./ranking.ts";
 
 export type MeetingSearch = {
   when?: "latest" | "next" | "recent";
@@ -27,7 +27,7 @@ function utc(value: unknown) {
 }
 const iso = (ms: number) => new Date(ms).toISOString();
 type CalendarEvent = {
-  id: string; changeKey: string; subject: string; isOnlineMeeting: boolean;
+  id: string; changeKey: string; subject: string; isOrganizer?: boolean; isOnlineMeeting: boolean;
   onlineMeetingProvider: string; isCancelled: boolean; onlineMeeting?: { joinUrl?: string };
   start: { dateTime: string; timeZone: string }; end: { dateTime: string; timeZone: string };
 };
@@ -41,7 +41,7 @@ function occurrence(row: CalendarEvent) {
   need(end > start);
   const title = readableText(row.subject).replace(/\s+/gu, " ").trim() || "Teams meeting";
   const join = row.onlineMeeting?.joinUrl;
-  return { id: row.id, title, start, end, join, version: hash([row.changeKey, start, end, join, title]) };
+  return { id: row.id, title, start, end, join, isOrganizer: row.isOrganizer, version: hash([row.changeKey, start, end, join, title]) };
 }
 type Occurrence = NonNullable<ReturnType<typeof occurrence>>;
 type Report = { id: string; meetingStartDateTime: string; meetingEndDateTime: string };
@@ -49,6 +49,25 @@ function overlaps(event: Occurrence, report: Report) {
   const start = utc(report.meetingStartDateTime), end = utc(report.meetingEndDateTime);
   need(identifier(report.id) && end > start);
   return start < event.end && end > event.start;
+}
+
+// Use only a calendar record freshly reopened by the connector. The verifier
+// still has to establish that the schedule answers the entire question.
+export function scheduleClaim(question: string, page: ExternalHit["page"]) {
+  if (page.source !== "teamsMeetings" || !page.schedule || page.partial || page.sharedExcerpt) return;
+  const { start, end } = page.schedule;
+  const ar = answerLanguage(question) === "Arabic";
+  const range = new Intl.DateTimeFormat(ar ? "ar-AE-u-nu-latn" : "en-GB", {
+    timeZone: "UTC", day: "numeric", month: "short", year: "numeric", hourCycle: "h23",
+    hour: "2-digit", minute: "2-digit",
+    ...(start % 60_000 || end % 60_000 ? { second: "2-digit" } : {}),
+    ...(start % 1000 || end % 1000 ? { fractionalSecondDigits: 3 } : {}),
+  }).formatRange(start, end);
+  const statement = ar
+    ? "الموعد المقرر لاجتماع «" + page.title + "» هو " + range + " بالتوقيت العالمي (UTC)."
+    : "The calendar lists “" + page.title + "” for " + range + " UTC.";
+  if (answerProblem(question, statement, page.quote)) return;
+  return { statement, evidence: 1, quote: page.quote };
 }
 
 // All access goes through the signed-in employee. Never send a search phrase,
@@ -60,11 +79,11 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
     return response.json();
   }
 
-  async function find(subject: string, when: NonNullable<MeetingSearch["when"]>) {
+  async function find(subject: string, when: NonNullable<MeetingSearch["when"]>, attendance: boolean) {
     const at = now(), future = when === "next";
     const params = new URLSearchParams({
       startDateTime: iso(future ? at : at - windowMs), endDateTime: iso(future ? at + windowMs : at),
-      $select: fields, $top: "100",
+      $select: attendance ? fields + ",isOrganizer" : fields, $top: "100",
     });
     const path = calendar + "/calendarView";
     const phrase = terms(subject).join(" ");
@@ -148,6 +167,7 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
     const key = Buffer.from(JSON.stringify([id, binding, session?.meeting, session?.report])).toString("base64url");
     return { ref: { chat: "", id: key }, page: {
       source: "teamsMeetings", title, version: hash([key, text]), page: 1,
+      ...(!session ? { schedule: { start, end } } : {}),
       url: safeUrl("https://outlook.office365.com/calendar/item/" + segment(id), "outlook"),
       quote: text.slice(0, 2400), partial: partial || text.length > 2400,
     } };
@@ -159,7 +179,13 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
     need(["latest", "next", "recent"].includes(when) &&
       (options.details === undefined || options.details === "schedule" || options.details === "attendance"));
     if (when === "next" && options.details === "attendance") return [];
-    const events = await find(query, when);
+    const attendance = options.details === "attendance";
+    const events = await find(query, when, attendance);
+    // Graph only exposes attendance reports to the organizer. An explicit
+    // negative can reject the entire request without probing meeting links.
+    // A positive or missing flag never authorizes a read on its own.
+    if (attendance && events.some(event => event.isOrganizer === false))
+      throw new GraphForbidden("Attendance report restricted");
     const rows = await Promise.all(events.map(async event => {
       if (options.details !== "attendance") return hit(event);
       const session = await actual(event);
@@ -176,8 +202,9 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
     const [id, version, meeting, report] = data;
     need(identifier(id) && typeof version === "string" && /^[a-f0-9]{64}$/.test(version) &&
       ((meeting === null && report === null) || (identifier(meeting) && identifier(report))));
-    const event = occurrence(await get(calendar + "/events/" + segment(id) + "?$select=" + fields));
+    const event = occurrence(await get(calendar + "/events/" + segment(id) + "?$select=" + fields + (meeting ? ",isOrganizer" : "")));
     if (!event || event.id !== id || hash([event.version, meeting, report]) !== version) return;
+    if (meeting && event.isOrganizer === false) throw new GraphForbidden("Attendance report restricted");
     return hit(event, meeting ? { meeting, report } : undefined);
   }
   return { search, reopen };

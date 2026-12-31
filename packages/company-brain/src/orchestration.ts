@@ -7,6 +7,7 @@ import {
   type InputRecord,
 } from "./clarifications.ts";
 import { isMessage } from "./messages.ts";
+import { GraphForbidden } from "./microsoft.ts";
 import { Budget, claim, runIdentity, stopped, type Change, type Checkpoint, type Turn } from "./runs.ts";
 import { helpOptions, linkHelp, lookup as specialistLookup, addsEvidence, type RequestHelp } from "./coordination.ts";
 import {
@@ -44,6 +45,7 @@ export type RunReport = {
   status: "verified" | "partial" | "blocked";
   completion?: ObjectiveReport;
   humanInput?: HumanInput;
+  lookupFailure?: { source: "attendance" | "calendar" | "chat"; reason: "denied" | "empty" | "unavailable" };
   calls: number;
   reference: { id: string; revision: string; version?: string };
   planRevision: number;
@@ -329,6 +331,9 @@ export function orchestrator(
       if (history.length >= maxReplans) return "replans" as const;
     }
     const answers = new Map<Checkpoint, Claims>();
+    // Only this attempt may explain a failed read. Never persist the refusal
+    // or infer a reason from the employee's wording or a previous attempt.
+    let lookupFailure: RunReport["lookupFailure"];
     let audited: { step: Checkpoint; question: string; quote: string } | undefined;
     const deferred = new Set<Checkpoint>();
     const check = run.check;
@@ -433,8 +438,19 @@ export function orchestrator(
           }
           if (isMessage(step.tool) && run.saved.calls >= approved.maxModelCalls)
             throw new Budget("Plan budget exhausted");
+          const direct = privateResearch && lookup?.semantic && lookup.source === step.tool &&
+            brief.interpretation?.intent === "question" && !brief.interpretation.explicitCompletion &&
+            !brief.constraints.length && !brief.completionCheck && !history.length &&
+            steps.length === 1 && !step.specialist && step.question === brief.objective;
+          const lookupSource = !direct ? undefined : step.tool === "teams" ? "chat" :
+            step.tool !== "teamsMeetings" ? undefined :
+            brief.interpretation?.lookup?.details === "attendance" ? "attendance" : "calendar";
           const focus = isMessage(step.tool)
-            ? await available.searchMessages(step.tool, step.query!)
+            ? await available.searchMessages(step.tool, step.query!).catch(error => {
+                if (lookupSource)
+                  lookupFailure = { source: lookupSource, reason: error instanceof GraphForbidden ? "denied" : "unavailable" };
+                throw error;
+              })
             : step.tool === "review"
               ? await inputs(step)
               : step.tool === "procedure"
@@ -442,7 +458,8 @@ export function orchestrator(
                 : undefined;
           if (isMessage(step.tool) && !focus?.size) {
             step.status = "insufficient_evidence";
-            if (approved.humanInput) step.needsEvidence = true;
+            if (lookupSource) lookupFailure = { source: lookupSource, reason: "empty" };
+            else if (approved.humanInput) step.needsEvidence = true;
             await run.save(i);
             return;
           }
@@ -473,9 +490,10 @@ export function orchestrator(
                   brief.interpretation?.intent === "question" && !brief.interpretation.explicitCompletion &&
                   !brief.constraints.length && !brief.completionCheck && objective === brief.objective)
                 receipt.audit = { verifier: verifyObjective };
-              if (receipt.audit && plan?.directQuestion && lookup?.semantic && lookup.source === "teams" && lookup.query &&
-                  step.tool === "teams" && step.query === lookup.query && !step.dependencies.length)
-                receipt.directChat = true;
+              if (receipt.audit && plan?.directQuestion && lookup?.semantic && lookup.query &&
+                  step.tool === lookup.source && step.query === lookup.query && !step.dependencies.length &&
+                  (step.tool === "teams" || (step.tool === "teamsMeetings" && brief.interpretation?.lookup?.details === "schedule")))
+                receipt.directSource = step.tool;
               return reader.answer(request, objective, receipt);
             },
             check,
@@ -857,6 +875,7 @@ export function orchestrator(
         change: history.at(-1)?.reason,
         limit: stoppedBy,
         mode: results.some((s) => s.specialist) ? "delegated" : "direct",
+        ...(lookupFailure ? { lookupFailure } : {}),
         status: verified === 0 ? "blocked" : verified === steps.length ? "verified" : "partial",
         ...(approved.objectiveVerification
           ? { completion: completion ?? { status: "blocked" as const, reason: "steps" as const } }

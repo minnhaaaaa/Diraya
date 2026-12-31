@@ -2272,34 +2272,134 @@ test("an informal next-call question reaches the calendar and cites the event wi
   const w = await world({ revision: "pilot", teamsMeetings: true }, false, { tenant, fact: "Release planning" });
   await select(w, "teamsMeetings", ["me"]);
   await optIn(w, { teamsMeetings: "true" });
-  const start = new Date(Date.now() + 3_600_000).toISOString();
-  const end = new Date(Date.now() + 7_200_000).toISOString();
+  await w.ask(sara, "meeting-settings", "privacy settings");
+  const disable = button(w, "disable-personal");
+  const day = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  const start = day + "T08:05:00.000Z", end = day + "T08:35:00.000Z";
   const row = { id: "event-A", isCancelled: false, isOnlineMeeting: true, onlineMeetingProvider: "teamsForBusiness",
     changeKey: "v1", subject: "Release planning", start: { timeZone: "UTC", dateTime: start },
     end: { timeZone: "UTC", dateTime: end } };
   const calendar = "/v1.0/me/calendar/";
+  let events = [row];
   w.state.destination = path => {
-    if (path === calendar + "calendarView") return Response.json({ value: [row] });
-    if (path === calendar + "events/event-A") return Response.json(row);
+    if (path === calendar + "calendarView") return Response.json({ value: events });
+    const original = events.find(e => path === calendar + "events/" + e.id);
+    if (original) return Response.json(original);
   };
   const { groundedAnswers } = await import("../../company-brain/src/answers.ts");
   const stages: string[] = [];
+  let subject = "", coverage = "complete", revoke = false;
+  let audit: unknown;
   Object.assign(w.models, groundedAnswers(async (_, input, stage) => {
     stages.push(stage);
     if (stage === "interpret_assignment") return {
-      intent: "question", source: "teamsMeetings", when: "next", details: "schedule", query: "", parts: [],
+      intent: "question", source: "teamsMeetings", when: events.length > 1 ? "recent" : "next",
+      details: "schedule", query: subject, parts: [],
     };
-    if (stage === "cited_answer") {
-      assert.match(JSON.stringify(input), /Release planning/);
-      return { source_id: "1", answer: "Release planning is scheduled for " + start + "." };
-    }
+    if (stage === "cited_answer") return { source_id: "1", answer: "The latest session was scheduled for 08:05 UTC." };
     if (stage !== "check_evidence") throw new Error("Unexpected inference");
-    return { language: "valid", support: "yes", coverage: "complete" };
+    audit = input;
+    if (revoke) await w.post({ ...w.envelope(sara, "disconnect"), type: "message", value: disable });
+    return { language: "valid", support: "yes", coverage };
   }, { numberedSources: true }));
-  await w.ask(sara, "next-call", "raya whens my nxt call pls");
-  t.diagnostic(stages.join(" "));
-  assert.match(w.text(), /Release planning/);
-  assert.match(w.text(), /outlook\.office365\.com\/calendar\/item\/event-A/);
-  assert.ok(w.graphCalls.length > 1 && w.graphCalls.every(c => c.path.startsWith(calendar) && c.bearer === "personal-" + sara));
+  for (const [id, question, language] of [
+    ["next-call", "raya whens my nxt call pls", "English"],
+    ["next-named", "متى موعد اجتماع Release planning القادم؟", "Arabic"],
+  ] as const) {
+    subject = id === "next-call" ? "" : row.subject;
+    w.state.liveChecks = w.state.revisionReads = w.graphCalls.length = stages.length = 0;
+    await w.ask(sara, id, question);
+    t.diagnostic(JSON.stringify({ language, stages, directory: w.state.liveChecks,
+      revisions: w.state.revisionReads, graph: w.graphCalls.length }));
+    assert.deepEqual(stages, ["interpret_assignment", "check_evidence"]);
+    const checked = audit as { question: string; answer_language: string; answer: string; source: string };
+    assert.equal(checked.question, question);
+    assert.equal(checked.answer_language, language);
+    assert.ok(checked.source.includes(start) && checked.source.includes(end));
+    assert.match(checked.answer, /Release planning.*08:05.*08:35/);
+    if (language === "Arabic") assert.match(checked.answer, /\p{Script=Arabic}/u);
+    assert.ok(w.text().includes(checked.answer));
+    assert.match(w.text(), /outlook\.office365\.com\/calendar\/item\/event-A/);
+    assert.equal(w.graphCalls.length, 4);
+    assert.ok(w.graphCalls.every(c => c.path.startsWith(calendar) && c.bearer === "personal-" + sara));
+  }
+  // A recurring subject alone cannot select a single calendar record.
+  events = [1, 2].map(days => {
+    const past = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+    return { ...row, id: "past-" + days, start: { ...row.start, dateTime: start.replace(day, past) },
+      end: { ...row.end, dateTime: end.replace(day, past) } };
+  });
+  stages.length = 0;
+  await w.ask(sara, "recent-calls", "when did we schedule Release planning recently");
   assert.deepEqual(stages, ["interpret_assignment", "cited_answer", "check_evidence"]);
+  assert.match(w.text(), /calendar\/item\/past-1/);
+
+  events = [row];
+  subject = "";
+  for (const id of ["partial-answer", "lost-access"]) {
+    coverage = id === "partial-answer" ? "missing" : "complete";
+    revoke = id === "lost-access";
+    const count = w.sent.length;
+    stages.length = 0;
+    await w.ask(sara, id, "raya whens my nxt call pls");
+    assert.deepEqual(stages, ["interpret_assignment", "check_evidence"]);
+    assert.doesNotMatch(JSON.stringify(w.sent.slice(count)), /08:05|08:35|Release planning|calendar\/item/);
+    if (revoke) assert.deepEqual((await personalChoices(w.db, tenant, sara)).enabled, []);
+  }
+});
+
+test("private attendance and chat failures give one safe reply without a decision form or unrelated search", async () => {
+  const w = await world({ revision: "pilot", personalChats: true, teamsMeetings: true });
+  const { employeeChats } = await import("../../company-brain/src/source-contract.ts");
+  await select(w, "teamsMeetings", ["me"]);
+  await select(w, "teams", [employeeChats]);
+  await optIn(w, { teams: "true", teamsMeetings: "true" });
+  const calendar = "/v1.0/me/calendar/calendarView", meetings = "/v1.0/me/onlineMeetings";
+  const reports = meetings + "/meeting/attendanceReports", search = "/v1.0/search/query";
+  const joinUrl = "https://teams.microsoft.com/meet/12345?p=private";
+  const time = (offset: number) => ({ timeZone: "UTC", dateTime: new Date(Date.now() - offset).toISOString() });
+  let status = 403;
+  let organizer = true, calendarOnly = false;
+  w.state.destination = path => {
+    if (path === calendar && calendarOnly) return Response.json({ value: [] });
+    if (path === calendar) return Response.json({ value: [{ id: "event", subject: "Release", changeKey: "v1", isOrganizer: organizer,
+      isOnlineMeeting: true, isCancelled: false, onlineMeetingProvider: "teamsForBusiness",
+      onlineMeeting: { joinUrl }, start: time(3_600_000), end: time(900_000) }] });
+    if (path === meetings) return Response.json({ value: [{ id: "meeting", joinWebUrl: joinUrl }] });
+    if (path !== reports && path !== search) return;
+    if (status !== 200) return new Response("private upstream error", { status });
+    return Response.json({ value: path === reports ? [] : [{ hitsContainers: [{ total: 0 }] }] });
+  };
+  const { groundedAnswers } = await import("../../company-brain/src/answers.ts");
+  const stages: string[] = [];
+  let attendance = true;
+  Object.assign(w.models, groundedAnswers(async (_, __, stage) => {
+    stages.push(stage);
+    return { intent: "question", source: attendance || calendarOnly ? "teamsMeetings" : "teams", query: "Release",
+      when: "recent", details: calendarOnly ? "schedule" : attendance ? "attendance" : "meetingChat", parts: [] };
+  }, { numberedSources: true }));
+  for (const [id, code, prompt, expected] of [
+    ["calendar-empty", 200, "what time was Release meant to start", /matching Teams meeting/],
+    ["report-attendee", 200, "who joined Release", /Microsoft.*attendance/],
+    ["report-denied", 403, "who joined Release", /Microsoft.*attendance/],
+    ["report-missing", 200, "من حضر اجتماع Release؟", /تقرير حضور/],
+    ["report-offline", 503, "who joined the Release call", /couldn’t check attendance/],
+    ["chat-denied", 403, "what was in the Release call chat", /Microsoft.*Teams chat/],
+    ["chat-empty", 200, "anything in the Release meeting chat", /matching Teams message/],
+    ["chat-offline", 503, "ماذا ورد في محادثة اجتماع Release؟", /تعذّر.*محادثات/],
+  ] as const) {
+    status = code;
+    attendance = id.startsWith("report");
+    calendarOnly = id === "calendar-empty";
+    organizer = id !== "report-attendee";
+    w.graphCalls.length = stages.length = 0;
+    const before = w.sent.length;
+    await w.ask(sara, id, prompt);
+    assert.equal(w.sent.length, before + 1);
+    assert.match(w.text(), expected);
+    assert.doesNotMatch(w.text(), /attachments|private|https|Evidence verified|0 of 1|Microsoft Graph|403|503/);
+    assert.deepEqual(w.graphCalls.map(c => c.path), calendarOnly || !organizer ? [calendar] :
+      attendance ? [calendar, meetings, reports] : [search]);
+    assert.deepEqual(stages, ["interpret_assignment"]);
+  }
 });

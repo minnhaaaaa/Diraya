@@ -46,6 +46,9 @@ export function segment(id: string) {
   return encodeURIComponent(id);
 }
 
+// Preserve a refusal without exposing a Graph error body, URL or resource.
+export class GraphForbidden extends Error {}
+
 export async function graphCall(
   request: typeof fetch,
   token: string,
@@ -70,6 +73,7 @@ export async function graphCall(
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
+  if (response.status === 403) throw new GraphForbidden(failure);
   if (!response.ok) throw new Error(failure);
   return response;
 }

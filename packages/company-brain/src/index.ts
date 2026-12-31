@@ -1,5 +1,6 @@
 import { validatedPlan } from "./planning.ts";
 import { directChatClaim } from "./messages.ts";
+import { scheduleClaim } from "./meetings.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { GenerationUnavailable, VerificationUnavailable } from "./answers.ts";
 import {
@@ -765,10 +766,10 @@ export function companyBrain({
     if (!(await permittedText(question, "question"))) return insufficient;
     const pages = await currentPages();
     if (!pages) return insufficient;
-    // A short complete source sentence can itself be the draft. It must
-    // still pass the same language, support, coverage and disclosure checks.
-    const direct = saved.directChat && saved.audit && pages.length === 1
-      ? directChatClaim(question, pages[0]!) : undefined;
+    // A complete chat message or a single calendar event can supply the
+    // draft. Both must pass language, support, coverage and disclosure checks.
+    const direct = saved.directSource && saved.audit && pages.length === 1
+      ? (saved.directSource === "teams" ? directChatClaim : scheduleClaim)(question, pages[0]!) : undefined;
     const claims = direct ? [direct] : await generate();
     async function generate() {
       await saved.checkAudience!();
@@ -805,6 +806,9 @@ export function companyBrain({
       ...(saved.audit ? [saved.audit] : []),
     );
     if (!Array.isArray(checks) || checks.length !== claims.length || !checks.every((x) => x === true))
+      return insufficient;
+    if (direct && saved.directSource === "teamsMeetings" &&
+        (saved.audit?.supported?.question !== question || saved.audit.supported.quote !== direct.quote))
       return insufficient;
     const confirmed = await currentPages();
     if (!confirmed) return insufficient;

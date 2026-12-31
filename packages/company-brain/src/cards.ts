@@ -928,6 +928,35 @@ export function collaborationCards(
         return state.action === "document" ? document(state.preview) : draft(state.preview);
       if (state.mail) return draftResult(state.mail);
       if (state.report) {
+        const failure = state.report.lookupFailure;
+        if (state.status === "blocked" && failure) {
+          const responses = failure.source === "attendance" ? {
+            denied: local(
+              "Microsoft didn’t let me check attendance. Ask the organizer for the Teams attendance report.",
+              "لم تسمح Microsoft لحسابك بالاطّلاع على الحضور. اطلب تقرير الحضور من منظّم الاجتماع.",
+            ),
+            empty: local(
+              "I couldn’t verify which attendance report belongs to this meeting. Ask the organizer for a copy.",
+              "لم أتمكن من ربط الاجتماع بتقرير حضور واحد. اطلب التقرير من منظّم الاجتماع.",
+            ),
+            unavailable: local("I couldn’t check attendance. Please try again later.", "تعذّر التحقق من الحضور. حاول لاحقًا."),
+          } : failure.source === "calendar" ? {
+            denied: local("Microsoft denied access to your calendar.", "لم تسمح Microsoft بقراءة تقويمك."),
+            empty: local(
+              "I couldn’t find a matching Teams meeting in that time range. Can you give me the meeting name or date?",
+              "لم أجد اجتماع Teams مطابقًا في تلك الفترة. ما اسم الاجتماع أو تاريخه؟",
+            ),
+            unavailable: local("I couldn’t check your calendar. Please try again later.", "تعذّر التحقق من تقويمك. حاول لاحقًا."),
+          } : {
+            denied: local(
+              "Microsoft denied access to Teams chat messages. Ask your admin to check your access.",
+              "لم تسمح Microsoft بقراءة رسائل محادثات Teams. اطلب من المسؤول مراجعة صلاحياتك.",
+            ),
+            empty: local("I couldn’t verify a matching Teams message.", "لم أجد رسالة مطابقة في Teams يمكنني التحقق منها."),
+            unavailable: local("I couldn’t check Teams chats. Please try again later.", "تعذّر التحقق من محادثات Teams. حاول لاحقًا."),
+          };
+          return evidenceCard([line(responses[failure.reason])]);
+        }
         // For one completed question, lead with the answer and its current
         // sources. Keep the full report for gaps, replans and multi-step work.
         const { steps, planRevision, completion } = state.report;
