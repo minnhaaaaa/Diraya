@@ -8,6 +8,7 @@ test("private intake uses one semantic call for informal settings, mixed languag
   for (const numbered of [true, false]) {
     for (const [message, fields] of [
       ["can u see me teams chats", { intent: "sources" }],
+      ["how do I connect my calls", { intent: "sources", source: "teamsMeetings", details: "meetingChat" }],
       ["وين أقدر أغير اللي تقراه", { intent: "sources" }],
       ["عن موعد الشحن شو قالوا بالـ Teams", { source: "teams", query: "موعد الشحن" }],
       ["raya anything on the budget in that channel", { source: "teamsChannels", query: "budget" }],
@@ -58,6 +59,7 @@ test("models cannot enable connections or select unregistered tools, and researc
     parts: [{ text, role: "objective" }] };
   assert.equal(requestedSource(openingIntent(text, proposal).parsed!)?.source, "gmail");
   assert.throws(() => openingIntent(text, { ...common, source: "mailSend" }));
+  assert.throws(() => openingIntent(text, { ...common, source: "teamsMeetings", details: "meetingChat" }));
   assert.throws(() => openingIntent(text, { ...common, intent: "sources", enable: ["gmail"] }));
   assert.throws(() => openingIntent(text, { ...proposal, intent: "sources" }));
   const invalid = interpreter(async () => ({intent: "question", parts: []}), true);
