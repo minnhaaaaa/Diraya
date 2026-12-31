@@ -814,3 +814,23 @@ Before the [intake change](https://github.com/minnhaaaaa/Diraya/commit/14fc98f71
 - [ ] Retest the final answers with separate timings for directory checks and Teams delivery. Include the first request after a restart and repeated questions using different phrasing.
 - [ ] Verify one independently approved send through Diraya, including preview, recipient approval, destination readback and duplicate prevention.
 - [ ] Verify the cited page in the Teams PDF viewer and confirm the disconnect reply agrees with the saved choices.
+
+### Test 2 retrieval and Outlook retest · 31 December 2026
+
+Partial evidence for [release checks 02, 05, 06, 08 and 12](plan.md#release-evidence). One returning employee used the private Teams chat, Cloudflare Free, the same pilot conversation, an existing test email and the two public SharePoint PDFs. An initial natural-language source setup request was misclassified. A rephrased request showed the personal settings. The selections still showed connected after an application revision.
+
+| Source | Progress | Correct final reply | Live verification |
+|---|---:|---:|---|
+| Named Teams chat | 3.696 s | 9.165 s | The citation referenced the original post. |
+| Outlook Inbox | 3.186 s | 7.471 s | The answer matched the existing test email. |
+| SharePoint PDF | 3.418 s | 10.864 s | First click hit a connection reset. On retry the browser opened the correct file at page 3 of 3 without scrolling. |
+
+**Zero of three final answers met five seconds.** [Receipt times](packages/teams-host/src/deliveries.ts) exclude rendering. The three requests made nine, twelve and eighteen live directory checks respectively. The new [PDF redirects](packages/company-brain/src/pdf-pages.ts) require an active installation and retain SharePoint access checks. Existing messages still have their original links.
+
+**Sending remains unverified.** The initial mail preview stopped during planning. A repeat after the app update returned a document answer in chat after 15.454 s. An explicit Outlook request opened the self-only recipient picker, then verified the source but could not validate the full objective. That preview attempt recorded 213 directory calls totalling 34.587 s. No draft, approval or send attempt was recorded. The trial used 25 service calls and five isolated provider checks, reaching the 30-request cap.
+
+**Follow-up work.** The [private interpreter](packages/company-brain/src/intake.ts) separates a request for email delivery from its research terms. The [objective verifier](packages/company-brain/src/completion.ts) requires explicit intent and complete factual support before handing the action to the approval flow. A separate Cloudflare check on public text returned the expected pending delivery status. The final interpreter and directory optimisations still need a live run. Keep the [send and readback check](packages/teams-host/test/signin.test.ts) open until the employee reviews the preview, approves exactly one send and confirms the same message in Sent Items and Inbox.
+
+**Offline verification.** The full suites passed 464 Company Brain tests and 206 Teams host tests. The final targeted runs passed 33 core checks and 14 Teams checks. In a controlled Outlook comparison, preview directory checks fell from 401 to 49 and approval checks from 238 to 35. Internal registry reads rose from 215 to 309 and 120 to 174 respectively. The test verified one simulated send despite repeated approval, a delayed Sent Items copy and subsequent retrieval. These are simulated counts and outcomes. The five-second target and a real send remain open.
+
+**Cleanup verified.** Test 2 saw the disconnect confirmation and the database had no stored connection for that employee. The mailbox and self-send route were withdrawn. All four temporary grants were revoked and the six prior grants remained. Azure confirmed the original profiles, all three services stopped, all 161 temporary firewall rules gone, the original workstation rule intact and the free-trial spending limit on.

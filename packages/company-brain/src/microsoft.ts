@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { attachment, checkFiles, uploadFiles } from "./upload.ts";
 import {
@@ -391,13 +392,24 @@ export function outlookSendConnector(
         query.set("$filter", "sentDateTime ge " + earliest.toISOString());
         query.set("$orderby", "sentDateTime asc");
         query.set("$top", "50");
-        const list = await (await call(target, sentItems + "?" + query)).json();
-        if (list?.["@odata.nextLink"] || !Array.isArray(list?.value)) return null;
-        const matches = list.value.filter((item: { internetMessageHeaders?: unknown }) =>
-          matchesHeader(item, target),
-        );
-        if (matches.length !== 1) return null;
-        row = matches[0];
+        // Graph can accept a send before the Sent Items copy is visible.
+        // Retry only an empty match on a recent operation. Each read checks
+        // the live delegate. Never retry the write or infer a match.
+        for (const wait of [0, 200, 500]) {
+          if (wait && Date.now() - attemptedAt.getTime() > 5000) break;
+          if (wait) await delay(wait);
+          const list = await (await call(target, sentItems + "?" + query)).json();
+          if (list?.["@odata.nextLink"] || !Array.isArray(list?.value)) return null;
+          const matches = list.value.filter((item: { internetMessageHeaders?: unknown }) =>
+            matchesHeader(item, target),
+          );
+          if (matches.length > 1) return null;
+          if (matches.length) {
+            row = matches[0];
+            break;
+          }
+        }
+        if (!row) return null;
       }
       const result = await readMessage(call, target, true, row.id, row.changeKey, expected);
       if (!result) return null;

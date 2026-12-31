@@ -48,7 +48,11 @@ export function access(
   // Readers can be idle. Their own delegated grants are refreshed by fileReader,
   // which checks directory membership again before every SharePoint request.
   const readOnly = !policy?.actions?.length && !policy?.background;
-  const privateResearch = (q: { purpose: string }) => readOnly || q.purpose === researchPurpose;
+  // Recognise only the actor's exact server-issued mail purpose. The route
+  // authorises metadata checks, never a source read, model call or a send.
+  const privateMetadata = (q: { actor: string; purpose: string }) =>
+    readOnly || q.purpose === researchPurpose ||
+    (role === "application" && !!destination(policy, q.actor, q.purpose)?.mail);
   const selected = enrolled && readOnly ? (actor: string) => enrolled(tenant, actor) : enabled;
   const namedGroup = (id: string) => policy?.groups?.some((g) => g.id === id) === true;
   const group = (id: string) => namedGroup(id) || (policy?.autoGroups === true && isGroupChatId(id));
@@ -90,7 +94,7 @@ export function access(
     if (!["read", "generate", "compare"].includes(action) || !q.audience.includes(q.actor)) return false;
     if (role === "worker" && !background(q.actor)) return false;
     if (!/^[0-9a-f-]{36}$/i.test(q.assignment) || !/^[1-9]\d*$/.test(q.assignmentRevision)) return false;
-    const reading = action === "read" && q.audience.length === 1 && privateResearch(q) && enrolled && internal;
+    const reading = action === "read" && q.audience.length === 1 && privateMetadata(q) && enrolled && internal;
     const owner = db.query<{ owner_id: string; destination: string; audience: string[] }>(
       `SELECT a.owner_id,g.destination,g.audience FROM assignments a LEFT JOIN assignment_groups g
        ON g.tenant=a.tenant AND g.assignment=a.id AND g.revision=a.revision AND g.status='active'
@@ -101,10 +105,12 @@ export function access(
     // A preview may have only one reader. Keep its live directory check
     // unless the database also confirms an unshared, owner-only assignment.
     const [{ rows: [assignment] }, active] = await Promise.all([owner, reading && reading(q.actor)]);
-    if (!assignment) return false;
+    // A revoked enrolment must not fall through to a live directory lookup
+    // when a contributor is previewing a shared assignment privately.
+    if (!assignment || (reading && active !== true)) return false;
     const privateRead = action === "read" && q.audience.length === 1 &&
       assignment.owner_id === q.actor && !assignment.destination;
-    if (privateRead && reading) return active === true;
+    if (privateRead && reading) return true;
     const sharedRead = action === "read" && q.audience.length > 1 && group(assignment.destination);
     const check = sharedRead ? selected : enabled;
     if (!(await Promise.all(q.audience.map(check))).every((v) => v === true)) return false;
@@ -122,11 +128,11 @@ export function access(
     const personal = q.audience.length === 1 && q.audience[0] === q.actor;
     if (scope.tenant !== tenant || !drives.includes(scope.drive) ||
         (role === "worker" && !background(q.actor))) return null;
-    const research = personal && privateResearch(q);
+    const metadata = personal && privateMetadata(q);
     const readChoices = personal && configured.length > 0;
     const [active, currentChoices] = await Promise.all([
-      (research && internal ? internal : enabled)(q.actor),
-      readChoices && research && enrolled ? choicesFor(q.actor) : undefined,
+      (metadata && internal ? internal : enabled)(q.actor),
+      readChoices && metadata && enrolled ? choicesFor(q.actor) : undefined,
     ]);
     if (!active) return null;
     let backup: string | undefined;
@@ -172,12 +178,12 @@ export function access(
     configured.some(source => source === "teams" || source === "teamsChannels" || source === "teamsMeetings" || source === "outlook")
       ? {
           request: settings.graphTiming ? timedMicrosoft(settings.graphTiming, request) : request,
-          // Explicit actions still check live membership for metadata. Every
-          // actual Graph request requires a fresh delegated credential.
+          // Metadata has no credentials. Every Graph request still requires
+          // a fresh delegated grant and live employee membership.
           ...(enrolled ? {
             permission: async (org, source, q) => tenant === org && q.audience.length === 1 &&
               q.audience[0] === q.actor && limits.tools.includes(source) &&
-              (privateResearch(q) || await enabled(q.actor))
+              (privateMetadata(q) || await enabled(q.actor))
               ? personalPermission(settings, q.actor, source) : null,
           } : {}),
           async delegated(org, source, q) {
@@ -198,7 +204,7 @@ export function access(
       request,
       ...(enrolled ? {
         permission: async (org, q) => tenant === org && q.audience.length === 1 &&
-          q.audience[0] === q.actor && (privateResearch(q) || await enabled(q.actor))
+          q.audience[0] === q.actor && (privateMetadata(q) || await enabled(q.actor))
           ? personalPermission(settings, q.actor, source) : null,
       } : {}),
       async delegated(org, q) {

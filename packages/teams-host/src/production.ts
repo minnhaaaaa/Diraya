@@ -23,6 +23,7 @@ import { entra, entraKeys } from "./entra.ts";
 import { teamsPolicy } from "./permissions.ts";
 import { withoutCredentials } from "./policy.ts";
 import { sourceConnections } from "./source-connections.ts";
+import { pdfPages } from "../../company-brain/src/pdf-pages.ts";
 import { coalesceChecks } from "../../company-brain/src/db.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -154,6 +155,9 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
     appId, tenant, drives, db, accounts, models, retentionDays,
     ...personal,
     acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants, watches,
+    pdfLink: vault && settings.administration
+      ? pdfPages(settings.administration.origin, tenant,
+          profile.libraries.find(library => library.drive === profile.primary)!, vault).link : undefined,
     keys: connectorKeys(), timing: log, graphTiming: log,
     // The bot authenticates in its home directory. Employee checks remain tenant-specific.
     send: connector(bot, timedMicrosoft(({ status, elapsedMs }) =>

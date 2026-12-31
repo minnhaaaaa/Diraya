@@ -54,7 +54,7 @@ export function workersAI(account: string, key: () => Promise<string>, request: 
     ...groundedAnswers(async (prompt, input, name, schema) => {
       const result = await run(cloudflareModel, {
         messages: [{ role: "system", content: prompt }, { role: "user", content: JSON.stringify(input) }],
-        ...(["interpret_assignment", "plan_evidence", "cited_answer", "check_evidence", "verify_objective"].includes(name)
+        ...(["interpret_assignment", "plan_evidence", "cited_answer", "check_evidence", "verify_objective", "plan_draft"].includes(name)
           ? { temperature: 0 }
           : {}),
         response_format: { type: "json_schema", json_schema: schema }, max_tokens: 2000,

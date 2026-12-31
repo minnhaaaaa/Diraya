@@ -402,7 +402,7 @@ export function interactions<Admin>(
             const finding = cmd === "/ask" ? { index: itemIndex(key) } : undefined;
             requireAccess(!finding || (finding.index >= 0 && content));
             const answer = await group.ask(ref, finding ? content : text, finding);
-            return send(answerReply(answer, locale), answer.status === "answered" ? "answer" : "other");
+            return send(answerReply(answer, locale, settings.pdfLink), answer.status === "answered" ? "answer" : "other");
           } else if (!["/work", "/run", "/edit", "/sources"].includes(cmd ?? "")) {
             return note(
               "Ask “where are we?” for progress or “update work” to change a task.",
@@ -429,7 +429,7 @@ export function interactions<Admin>(
         );
         const render = cards(view.audience);
         if (report.humanInput) return card(render.clarification(report.humanInput));
-        const reply = resultReply(render.evidence(report));
+        const reply = resultReply(render.evidence(report), settings.pdfLink);
         if (report.status === "verified" && policy?.background?.actors.includes(actor) &&
             Date.parse(policy.background.until) > Date.now())
           return send(withWatch(reply, locale, report.reference, report.planRevision, item));
@@ -440,7 +440,7 @@ export function interactions<Admin>(
       // Teams message or restore its contents after a reader loses access.
       const view = await group.summary(ref.id);
       if (cmd === "/edit" && view.status !== "cancelled") return card(cards(view.audience).edit(view));
-      if (cmd === "/sources") return send(sourcesReply(view, locale));
+      if (cmd === "/sources") return send(sourcesReply(view, locale, settings.pdfLink));
       return send(progressReply(view, locale, labels, cmd === "/handoff"), "progress");
     } catch {
       if (to.group && (cmd === "/work" || action === "refresh"))

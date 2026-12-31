@@ -7,16 +7,12 @@ export const personalSources = ["teams", "teamsChannels", "teamsMeetings", "outl
 export type PersonalSource = (typeof personalSources)[number];
 type Choices = { revision: string; enabled: PersonalSource[] };
 
-async function savedChoices(db: Database, tenant: string, actor: string): Promise<Choices | undefined> {
+export async function personalChoices(db: Database, tenant: string, actor: string): Promise<Choices> {
   const { rows } = await db.query<Choices>(
     "SELECT COALESCE(revision::text,'0') AS revision,enabled FROM teams_personal_choices WHERE tenant=$1 AND actor=$2",
     [tenant, actor],
   );
-  return rows[0];
-}
-
-export async function personalChoices(db: Database, tenant: string, actor: string): Promise<Choices> {
-  return await savedChoices(db, tenant, actor) ?? { revision: "0", enabled: [] };
+  return rows[0] ?? { revision: "0", enabled: [] };
 }
 
 export function configuredSources(settings: Settings) {
@@ -27,14 +23,21 @@ export function configuredSources(settings: Settings) {
 
 // Bind a turn to the choices and admin selections in effect when it began.
 // The snapshot holds no provider token, message text or resource identifier.
-export async function personalSnapshot(db: Database, tenant: string, actor: string) {
-  // An ignored or expired prompt grants nothing. Only an explicit request
-  // should bring it back. Avoid rebuilding the choices on every question.
-  const saved = await savedChoices(db, tenant, actor);
-  const { revision, enabled } = saved ?? { revision: "0", enabled: [] };
-  const selections = await Promise.all(enabled.map(async source =>
-    [source, (await selection(db, tenant, source)).revision] as const));
-  return { offerPersonal: !saved, personalRevision: revision, personalSelections: Object.freeze(Object.fromEntries(selections)) };
+export async function personalSnapshot(db: Pick<Database, "query">, tenant: string, actor: string) {
+  // One snapshot even if every source is connected. A saved prompt without
+  // a decision still suppresses a repeat welcome and grants nothing.
+  const { rows: [saved] } = await db.query<{
+    revision: string | null; selections: Partial<Record<PersonalSource, string>> | null;
+  }>(
+    `SELECT c.revision::text,
+       (SELECT jsonb_object_agg(s.name, COALESCE((
+          SELECT revision::text FROM brain_source_changes
+          WHERE tenant=c.tenant AND source=s.name ORDER BY sequence DESC LIMIT 1
+        ), 'initial')) FROM unnest(c.enabled) s(name)) AS selections
+     FROM teams_personal_choices c WHERE c.tenant=$1 AND c.actor=$2`, [tenant, actor],
+  );
+  return { offerPersonal: !saved, personalRevision: saved?.revision ?? "0",
+    personalSelections: Object.freeze(saved?.selections ?? {}) };
 }
 
 export async function permittedResources(settings: Settings, source: PersonalSource) {
@@ -64,10 +67,14 @@ async function resolveGrant(settings: Settings, actor: string, source: PersonalS
   eligibleNow: Settings["eligible"], expectedSelection?: string) {
   const { tenant, db, accounts, policy, personalToken } = settings;
   if (!personalToken || !policy || !accounts.employee(actor) || !configuredSources(settings).includes(source)) return null;
-  const { revision, enabled } = await personalChoices(db, tenant, actor);
-  if (!enabled.includes(source)) return null;
+  // Directory membership does not read the employee's personal content.
+  // Begin both checks together so concurrent reads can share a pre-I/O
+  // directory check. Neither result alone authorises a delegated grant.
+  const [{ revision, enabled }, active] = await Promise.all([
+    personalChoices(db, tenant, actor), eligibleNow(tenant, actor),
+  ]);
+  if (active !== true || !enabled.includes(source)) return null;
   // A directory check can take seconds. Use the selection in effect after it finishes.
-  if (!await eligibleNow(tenant, actor)) return null;
   const selected = await selection(db, tenant, source);
   if (expectedSelection !== undefined && selected.revision !== expectedSelection) return null;
   const allowed = policyResources(policy, source);

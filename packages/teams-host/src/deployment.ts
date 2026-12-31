@@ -76,6 +76,7 @@ export type Settings = {
   accounts: ReturnType<typeof entra>;
   oauth: import("./bot-oauth.ts").BotOAuth;
   send: Send;
+  pdfLink?: import("./replies.ts").PdfLink;
   models: Models;
   limits: ProductionProfile["limits"];
   // A live check that this employee may use Diraya.
@@ -124,6 +125,9 @@ export function teamsDeployment<Admin = Session>(
   const deliver = deliveries(db, tenant, settings.send, settings.timing);
   const sessions = new WeakSet<Session>();
   const questions = new WeakSet<Session>();
+  // Private operation submissions reach the core only after the interaction
+  // handler checks live membership. This marks the kind of turn, never a grant.
+  const privateOperations = new WeakSet<Session>();
   const enabled = async (actor: string) => (await eligible(tenant, actor)) === true;
   const allowText = async (text: string) => (await settings.allowText(text)) === true;
   const policy = settings.policy;
@@ -429,6 +433,24 @@ export function teamsDeployment<Admin = Session>(
     async interact(turn, service) {
       const handled = await interact(turn, service);
       if (typeof handled === "number") deliver.cancel(turn.session.to);
+      else if (enrolled && !turn.session.to.group && turn.event.type === "submit" &&
+          turn.session.personalSelections?.outlook) {
+        // A consumed mail choice resumes an assignment. A decision must still
+        // match the actor's saved operation and revision in actionReference.
+        // Keep clarification, sharing and other submissions on their own path.
+        const { data } = turn.event;
+        if (handled?.type === "resume") privateOperations.add(turn.session);
+        else if (data && typeof data === "object" && "operation" in data && typeof data.operation === "string" &&
+            /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.operation)) {
+          const { actor, conversation } = turn.session.to;
+          const { rows } = await db.query(
+            `SELECT 1 FROM assignment_drafts WHERE tenant=$1 AND actor=$2 AND conversation=$3
+             AND group_version=0 AND execution_digest IS NOT NULL AND operation=$4`,
+            [tenant, actor, conversation, data.operation],
+          );
+          if (rows.length === 1) privateOperations.add(turn.session);
+        }
+      }
       return handled;
     },
     async deliverOnce(session, { status, card, reference, planRevision, privateEvidence, personalSources }) {
@@ -444,7 +466,7 @@ export function teamsDeployment<Admin = Session>(
           Date.parse(background.until) > Date.now() &&
           background.actors.includes(to.actor) &&
           planRevision;
-        const result = resultReply(card);
+        const result = resultReply(card, settings.pdfLink);
         const reply = watch ? withWatch(result, locale, reference, watch) : result;
         // A worker or a fresh connection cannot stand in for the grants used
         // to render this answer. A changed selection invalidates the old links.
@@ -518,8 +540,9 @@ export function teamsDeployment<Admin = Session>(
             ...(timeZone ? { timeZone } : {}),
           };
           // The enrolment check and employee choices use separate databases.
-          // Start them together only for a verified private read-only turn.
-          if (enrolled && session.privateQuestion && !to.group) return {
+          // Recheck both for each internal read. Generation, source access,
+          // action authorisation and delivery each retain their live gate.
+          if (enrolled && !to.group && (session.privateQuestion || privateOperations.has(session))) return {
             ...identity,
             parallelMemoryChecks: true,
             current: async () => {
@@ -542,8 +565,8 @@ export function teamsDeployment<Admin = Session>(
         }),
         memory: {
           // Assignment memory also calls this turn's current() on every guard.
-          // Submissions, action routes and resumes finish its live directory
-          // check first. Only ordinary private questions can run both in parallel.
+          // For routed private turns these metadata checks can run in parallel.
+          // They cannot grant access to a provider or approve an action.
           authorize: async (chat, action) =>
             action !== "remove" && chat.tenant === tenant && (await internal(chat.actor)),
           allowText: async (_, text) => allowText(text),

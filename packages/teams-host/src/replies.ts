@@ -95,11 +95,12 @@ export function chatText(text: string): string {
     .replace(/(?<=[\p{L}\p{N}-])[.。．｡](?!pdf\b)(?=[\p{L}]|\d+\.\d+\.\d+)/giu, "[.]");
 }
 
+export type PdfLink = (url: URL) => string | null;
 export type ChatLine = string | { label: string; url: string };
 
 // Teams web leaves bare URLs in plain messages inert. Use only its basic
 // HTML subset for citations and escape all other text, including the label.
-export function chatLines(lines: ChatLine[]): Extract<Reply, { text: string }> {
+export function chatLines(lines: ChatLine[], pdfLink?: PdfLink): Extract<Reply, { text: string }> {
   if (lines.every(line => typeof line === "string"))
     return { text: lines.join("\n"), textFormat: "plain" };
   const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
@@ -108,12 +109,13 @@ export function chatLines(lines: ChatLine[]): Extract<Reply, { text: string }> {
     if (typeof line === "string") return escape(line);
     const url = new URL(line.url);
     if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link");
-    return '<a href="' + escape(url.href) + '">' + escape(line.label) + '</a>';
+    const href = pdfLink ? pdfLink(url) : url.href;
+    return href ? '<a href="' + escape(href) + '">' + escape(line.label) + '</a>' : escape(line.label);
   }).join("<br/>");
   return { text, textFormat: "xml" };
 }
 
-export function answerReply(answer: Answer, locale: Locale): Reply {
+export function answerReply(answer: Answer, locale: Locale, pdfLink?: PdfLink): Reply {
   if (answer.status === "insufficient_evidence") return notice("no_answer", locale);
   const ar = locale === "ar";
   const sources = new Map<string, { number: number; labels: Set<string> }>();
@@ -141,5 +143,5 @@ export function answerReply(answer: Answer, locale: Locale): Reply {
     const label = "[" + number + "] " + [...labels].join(" · ");
     lines.push("", url ? { label, url } : label);
   }
-  return chatLines(lines);
+  return chatLines(lines, pdfLink);
 }

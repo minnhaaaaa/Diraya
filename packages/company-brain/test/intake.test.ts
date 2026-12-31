@@ -199,13 +199,16 @@ test("private natural language openings on persistent assignment storage", async
       })),
     }),
   };
-  const brain = (model = models) =>
+  let generationChecks = 0;
+  const brain = (model = models, independentReads = false) =>
     companyBrain({
       library,
       db,
       models: model,
+      independentReads,
       orchestration: async () => policy,
       authorize: async (_, action, request) => {
+        if (action === "generate") generationChecks++;
         if (request) {
           assert.equal(request.actor, chat.actor);
           assert.deepEqual(request.audience, [chat.actor]);
@@ -543,6 +546,25 @@ test("private natural language openings on persistent assignment storage", async
       }
     }
     policy = defaults;
+  });
+
+  await t.test("private intake checks generation at model access and acceptance, including revocation", async () => {
+    const model = {
+      ...models,
+      interpret: async (text: string) => {
+        assert.equal(generationChecks, 1);
+        denied = "generate";
+        return one(text);
+      },
+    };
+    generationChecks = 0;
+    await assert.rejects(brain(model, true).intake(memory(), opening("revoked-after-model")), /Access denied/);
+    assert.equal(generationChecks, 2);
+    await assert.rejects(memory().fromActivity("revoked-after-model"));
+    generationChecks = 0;
+    await assert.rejects(brain(model, true).intake(memory(), opening("denied-before-model")), /Access denied/);
+    assert.equal(generationChecks, 1);
+    denied = "";
   });
 
   await t.test("failed interpretation calls spend the same durable allowance as planning", async () => {

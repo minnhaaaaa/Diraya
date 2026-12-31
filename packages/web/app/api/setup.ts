@@ -6,7 +6,7 @@ export function setup() {
   return (globalThis as typeof globalThis & { dirayaSetup?: Setup }).dirayaSetup;
 }
 
-export function handler(name: "signIn" | "settings" | "consent" | "watch" | "personalSources") {
+export function handler(name: "signIn" | "settings" | "consent" | "watch" | "personalSources" | "pdf") {
   return async (request: Request) => {
     let response: Response;
     try {

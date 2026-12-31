@@ -8,12 +8,13 @@ import { productionMicrosoft365, type Models, type ProductionProfile } from "@di
 import { routeApplications } from "../src/routing.ts";
 import { coalesceChecks } from "../../company-brain/src/db.ts";
 import { application } from "../../company-brain/src/application-server.ts";
+import { tenantPolicy } from "../../company-brain/src/runtime.ts";
 import { pdf } from "../../company-brain/test/pdf.ts";
 import { NotSent, type Send } from "../src/connector.ts";
 import { teamsDeployment, type DeploymentEvent } from "../src/deployment.ts";
 import { entra } from "../src/entra.ts";
 import { withoutCredentials } from "../src/policy.ts";
-import { personalChoices, type PersonalSource } from "../src/personal.ts";
+import { personalChoices, personalSnapshot, type PersonalSource } from "../src/personal.ts";
 import { checkTables, readSettings } from "../src/production.ts";
 
 // Everything outside this process is simulated: Entra, Graph, Teams and the model.
@@ -63,9 +64,9 @@ const room = "19:operations@thread.v2";
 const defaults: { tenant: string; fact: string; firstUse?: boolean } = {tenant, fact};
 async function world(policy?: import("../src/permissions.ts").TeamsPolicy, acknowledgeEarly = false,
   {tenant, fact, firstUse} = defaults, offline?: (role: "worker" | "application") => import("../../company-brain/src/runtime.ts").WatchAccess,
-  useEnrolment = true) {
+  useEnrolment = true, limits?: ProductionProfile["limits"]) {
   const config: ProductionProfile = policy ? {
-    ...profile, tenant, limits:{...profile.limits, tools:["search","review","teams","teamsChannels","teamsMeetings","outlook","gmail","slack"]},
+    ...profile, tenant, limits:limits ?? {...profile.limits, tools:["search","review","teams","teamsChannels","teamsMeetings","outlook","gmail","slack"]},
     workers:{librariesMs:1000,...(policy.background ? {assignmentsMs:1000} : {})},
   } : {...profile, tenant};
   const db = new PGlite({ extensions: { vector } });
@@ -316,6 +317,10 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
       report: (event) => events.push(event),
       close: async () => void closed++,
     });
+    if (useEnrolment) {
+      const { brain } = deployment.host;
+      brain.authorize = tenantPolicy(role, current, brain.authorize);
+    }
     const options = { ...deployment.host, sharePoint: { ...deployment.host.sharePoint, request: graph } };
     return { deployment, service: await productionMicrosoft365(db, config, options) };
   }
@@ -1793,6 +1798,26 @@ test("a verification racing a failed exchange resumes the original question once
   assert.match(w.text(), /14 March/);
 });
 
+test("private read fences share only a pre-I/O registry check, and recheck revocation before generation", async () => {
+  let reads = 0, allowed = true, calls = 0;
+  const current = coalesceChecks(async () => { reads++; return allowed; });
+  const policy = tenantPolicy("application", current, async () => { calls++; return current(); });
+  const scope = { tenant, drive };
+  const request = { actor: sara, audience: [sara], assignment: "a", assignmentRevision: "1", purpose: "research" };
+  assert.equal(await policy(scope, "read", request), true);
+  assert.equal(reads, 1);
+  allowed = false;
+  assert.equal(await policy(scope, "read", request), false);
+  assert.equal(reads, 2);
+  assert.equal(await policy(scope, "generate", request), false);
+  assert.equal(await policy(scope, "read", { ...request, audience: [sara, omar] }), false);
+  assert.equal(await tenantPolicy("worker", current, async () => { calls++; return true; })(scope, "read", request), false);
+  assert.equal(calls, 2);
+  assert.equal(await tenantPolicy("application", current, async () => true)(scope, "read", request), false);
+  allowed = true;
+  assert.equal(await tenantPolicy("application", current, async () => false)(scope, "read", request), false);
+});
+
 test("new private lookups combine tenant reads and stop on a later revocation", async () => {
   const w = await world({ revision: "pilot", chats: [{ id: room, label: "Ops" }] });
   await select(w, "teams", [room]);
@@ -2209,6 +2234,14 @@ test("private answers cite the selected source with all five personal connection
     teams: "employee-chats", teamsChannels: channel, outlook: "me", gmail: "me", slack: "T1:C1",
   })) await select(w, source, [id]);
   await optIn(w, { teams: "true", teamsChannels: "true", outlook: "true", gmail: "true", slack: "true" });
+  let statements = 0;
+  const snapshot = await personalSnapshot({
+    query(sql, values) { statements++; return w.db.query(sql, values); },
+  }, tenant, sara);
+  assert.equal(statements, 1);
+  assert.equal(snapshot.offerPersonal, false);
+  assert.deepEqual(Object.keys(snapshot.personalSelections).sort(), ["gmail", "outlook", "slack", "teams", "teamsChannels"]);
+  assert.ok(Object.values(snapshot.personalSelections).every(revision => revision !== "initial"));
   const channelPath = "/v1.0/teams/" + tenant + "/channels/" + encodeURIComponent(channelIdentity.channelId) + "/messages/100";
   const channelLink = "https://teams.microsoft.com/l/message/" + encodeURIComponent(channelIdentity.channelId) + "/100";
   w.state.destination = (path, init) => {
@@ -2294,7 +2327,7 @@ test("a named Teams fact uses only the selected chat and rechecks the original",
   assert.deepEqual(stages, ["interpret_assignment", "check_evidence"]);
   // One list request, one read before inference, one before disclosure.
   assert.equal(w.graphCalls.length, 3);
-  assert.ok(liveChecks <= 9 && revisionReads <= 70);
+  assert.ok(liveChecks <= 8 && revisionReads <= 70);
   let changed = false;
   w.state.destination = path => {
     if (path === root) return Response.json({ value: [row] });
@@ -2645,9 +2678,12 @@ test("approved Outlook send is reopened by a later natural-language question, wi
       { key: "boss", actors: [omar], minutes: 10, mail: { action: "outlook_send", to: ["boss@example.com"] } },
       { key: "draft", actors: [sara], minutes: 10, mail: { action: "outlook_draft", to: ["draft@example.com"] } },
     ],
+  }, false, defaults, undefined, true, {
+    ...profile.limits, tools: ["search", "teams", "outlook"], maxSteps: 3, maxModelCalls: 7,
   });
   await select(w, "outlook", ["me"]);
   await optIn(w, { outlook: "true" });
+  let checks = 0;
   const sent = "/v1.0/me/mailFolders/sentitems/messages";
   const link = "https://outlook.office.com/mail/sent/review";
   const stored: Record<string, unknown>[] = [];
@@ -2660,31 +2696,64 @@ test("approved Outlook send is reopened by a later natural-language question, wi
         ccRecipients: message.ccRecipients ?? [], bccRecipients: message.bccRecipients ?? [] });
       return new Response(null, { status: 202 });
     }
-    if (path === sent) return Response.json({ value: stored });
+    if (path === sent) return Response.json({ value: ++checks === 1 ? [] : stored });
     if (path === sent + "/confirmed") return Response.json(stored[0]);
     if (path === "/v1.0/me/messages/confirmed/attachments") return Response.json({ value: [] });
   };
-  const request = "Can u email the buyer the delivery date from our agreement pls";
+  const request = "Can u email the buyer the answer to this question from our agreement? " + question;
+  const incomplete = request + " Include the cancellation fee as well.";
   const submit = (id: string, value: object) => w.post({ ...w.envelope(sara, id), type: "message", value });
-  let interpretations = 0;
-  Object.assign(w.models, { interpret: async (text: string) => {
-    interpretations++;
-    return { intent: "action", source: "outlook", query: "", when: "recent", details: "sendMail",
-      parts: [{ role: "objective", text }] };
-  } });
+  const { groundedAnswers } = await import("../../company-brain/src/answers.ts");
+  const preparation: string[] = [];
+  Object.assign(w.models, groundedAnswers(async (_, input, stage) => {
+    preparation.push(stage);
+    assert.doesNotMatch(JSON.stringify(input), /@example\.com/);
+    if (stage === "interpret_assignment")
+      return { intent: "outlook_send", source: "auto", query: "agreement", when: "recent", details: "general", parts: [] };
+    if (stage === "plan_evidence")
+      return { steps: [{ tool: "search", topic: "agreement", question }] };
+    if (stage === "cited_answer") {
+      assert.ok(JSON.stringify(input).includes(fact));
+      return { source_id: "1", answer: fact };
+    }
+    if (stage === "check_evidence") return { verdicts: ["supported"] };
+    if (stage === "verify_objective") {
+      // The picker must preserve one complete request without a duplicate
+      // completion condition. The verifier receives the live cited passage.
+      const { request: original } = input as { request: string };
+      assert.ok(original === request || original === incomplete);
+      assert.deepEqual(input, { request: original, sources: [{ text: fact, partial: false }] });
+      return { operation: "outlook_send", coverage: original === incomplete ? "missing" : "complete" };
+    }
+    assert.equal(stage, "plan_draft");
+    return { operation: "outlook_send", subject: "Review", body: fact, citations: [{ source: 1, quote: fact }] };
+  }, { numberedSources: true }));
+  // A valid research answer alone cannot authorise composing an email if
+  // another fact requested for that email is missing from the evidence.
+  await w.ask(sara, "incomplete", incomplete);
+  await submit("missing-fact", { ...button(w, "choose-mail"), destination: "1" });
+  assert.deepEqual(preparation, ["interpret_assignment", "plan_evidence", "cited_answer", "check_evidence",
+    "verify_objective"]);
+  assert.doesNotMatch(w.text(), /approveSend|Outlook confirmed/);
+  assert.equal(stored.length, 0);
+  preparation.length = 0;
   await w.ask(sara, "prepare", request);
   const selection = button(w, "choose-mail");
   assert.deepEqual(Object.keys(selection).sort(), ["action", "ticket"]);
   assert.match(w.text(), /staff@example.com.*buyer@example.com/);
   assert.doesNotMatch(w.text(), /boss@example.com|draft@example.com|approveSend/);
-  assert.equal(w.modelInput.length, 0);
+  assert.deepEqual(preparation, ["interpret_assignment"]);
   await submit("two", { ...selection, destination: "0,1" });
   await submit("forged", { ...selection, destination: "1", to: ["bad@example.com"] });
   await submit("missing", { ...selection, destination: "2" });
-  assert.equal(w.modelInput.length, 0);
+  assert.deepEqual(preparation, ["interpret_assignment"]);
+  const beforePreview = w.state.liveChecks;
   await submit("choose-buyer", { ...selection, destination: "1" });
+  const previewDirectory = w.state.liveChecks - beforePreview;
   const approval = button(w, "approveSend");
-  assert.equal(interpretations, 1);
+  // One query embedding plus six structured calls. The draft is still private.
+  assert.deepEqual(preparation, ["interpret_assignment", "plan_evidence", "cited_answer", "check_evidence",
+    "verify_objective", "plan_draft"]);
   assert.match(w.text(), /buyer@example.com/);
   assert.doesNotMatch(w.text(), /staff@example.com|approveDraft/);
   await submit("again", { ...selection, destination: "0" });
@@ -2696,8 +2765,14 @@ test("approved Outlook send is reopened by a later natural-language question, wi
   assert.equal(stored.length, 0);
   w.state.enabled.add(sara);
   w.state.cached = true;
+  const beforeApproval = w.state.liveChecks;
   await submit("approved", approval);
+  const approvalDirectory = w.state.liveChecks - beforeApproval;
+  t.diagnostic(JSON.stringify({ previewDirectory, approvalDirectory }));
+  assert.ok(previewDirectory > 0 && previewDirectory <= 55);
+  assert.ok(approvalDirectory > 0 && approvalDirectory <= 40);
   assert.match(w.text(), /Outlook confirmed/);
+  assert.equal(checks, 2);
   assert.ok(w.graphCalls.some(c => c.path === sent + "/confirmed"));
   await submit("repeat", approval);
   assert.equal(stored.length, 1);
@@ -2705,7 +2780,9 @@ test("approved Outlook send is reopened by a later natural-language question, wi
   assert.deepEqual(record.toRecipients, [{ emailAddress: { address: "buyer@example.com" } }]);
   const body = (record.body as { content: string }).content;
   assert.ok(body.includes(fact));
-  const { groundedAnswers } = await import("../../company-brain/src/answers.ts");
+  // A text response can include trailing CRLFs even for a single sentence.
+  // Keep the original evidence intact but skip a separate generation call.
+  (record.body as { content: string }).content = body + "\r\n\r\n";
   const stages: string[] = [];
   let edited = false;
   Object.assign(w.models, groundedAnswers(async (_, input, stage) => {
@@ -2714,7 +2791,7 @@ test("approved Outlook send is reopened by a later natural-language question, wi
       when: "latest", details: "sentMail", parts: [] };
     assert.equal(stage, "check_evidence");
     const { source, answer } = input as { source: string; answer: string };
-    assert.ok(source.includes("buyer@example.com") && source.includes(body));
+    assert.ok(source.includes("buyer@example.com") && source.endsWith(body + "\r\n\r\n"));
     assert.equal(answer, body);
     if (edited) record.changeKey = "v2";
     return { language: "valid", support: "yes", coverage: "complete" };

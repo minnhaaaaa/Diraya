@@ -8,6 +8,8 @@
 
 ## Product direction
 
+**31 December 2026 · [Employee experience checkpoint](PRODUCT_CHECKPOINT.md).** The next multiplayer milestone is to invite one colleague directly, preserve the permitted conversation history and use each participant’s separately connected sources. The checkpoint distinguishes the intended experience from live results.
+
 **31 December 2026 · Employee connections.** Test 2 is the only available live account for this pass. The [connection and mailbox checks](TEAM.md#connection-continuity-and-mail) cover encrypted renewal across application restarts, consent changes, mailbox retrieval and approved Outlook delivery with simulated services. Before rollout, apply the [Teams upgrade](packages/teams-host/README.md#employee-connection-setup). Verify the same connection after replacing the application. Time answers through the receiving Teams client.
 
 **Production goal.** Deliver a hosted service connected to real organisations through authorised Microsoft 365, Google Workspace and Slack connections. For the first production release, prove that an employee can start an assignment in an existing app, bring in a colleague with different permissions, and resume the same work after an interruption. Finish by checking the result in its destination. This tests the central promise of the product while the team can still change how it stores context and verifies access.

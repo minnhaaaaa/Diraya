@@ -260,6 +260,53 @@ test("Workers AI only binds complete objective results to exact numbered sources
   }
 });
 
+test("a numbered Outlook send requires an explicit request and complete factual coverage", async () => {
+  const request = "أرسل لي بالإيميل جواب هذا السؤال: متى سيتم تسليم الطلب؟";
+  const objective = { kind: "objective" as const, text: request };
+  const sources = [{ text: "The order will be delivered on Monday.", partial: false }];
+  let response: unknown;
+  let detailed = false;
+  const model = workersAI("b".repeat(32), async () => "offline", async (_, init) => {
+    const { messages, response_format } = JSON.parse(String(init?.body));
+    const schema = response_format.json_schema;
+    if (detailed) assert.deepEqual(schema.required, ["checks"]);
+    else {
+      assert.deepEqual(JSON.parse(messages[1].content), { request, sources });
+      assert.deepEqual(schema.required, ["operation", "coverage"]);
+      assert.deepEqual(schema.properties.operation.enum, ["outlook_send", "unavailable"]);
+      assert.deepEqual(schema.properties.coverage.enum, ["complete", "missing"]);
+      assert.equal(schema.additionalProperties, false);
+    }
+    return Response.json({ success: true, result: { response } });
+  });
+  const verify = () => model.verifyObjective!([objective], sources, "outlook_send");
+  const expected = (verdict: string) => ({
+    checks: [{ requirement: 1, verdict, gap: request, evidence: [] }],
+  });
+  const complete = { operation: "outlook_send", coverage: "complete" };
+  response = complete;
+  assert.deepEqual(await verify(), expected("destination_required"));
+  assert.deepEqual(await model.verifyObjective!([objective], [], "outlook_send"), expected("missing"));
+  for (response of [
+    { ...complete, coverage: "missing" },
+    { ...complete, operation: "unavailable" },
+    { operation: "unavailable", coverage: "missing" },
+  ]) assert.deepEqual(await verify(), expected("missing"));
+  for (response of [
+    {}, { ...complete, coverage: ["complete"] }, { ...complete, operation: "outlook_draft" },
+    { ...complete, gap: "invented" }, { ...complete, sent: true }, { ...complete, coverage: "partial" },
+    { operation: "outlook_send" }, { coverage: "complete" },
+  ]) assert.equal(await verify(), null);
+
+  // Additional conditions and document deliverables need the detailed audit.
+  detailed = true;
+  response = expected("missing");
+  await model.verifyObjective!([objective, { kind: "constraint", text: "Only if confirmed" }], sources, "outlook_send");
+  await model.verifyObjective!([objective, { kind: "completion_check", text: "Verify it" }], sources, "outlook_send");
+  await model.verifyObjective!([objective], sources, "outlook_send", 1);
+  await model.verifyObjective!([objective], sources, "outlook_draft");
+});
+
 test("one-question audit needs independent positive verdicts and the original verifier", async () => {
   let response: Record<string,unknown> = {};
   const model = workersAI("c".repeat(32), async () => "test", async (_, init) => {
@@ -295,23 +342,41 @@ test("mail evidence planning separates recipients and actions from document and 
   for (const action of ["outlook_send", "outlook_draft"] as const) {
     const send = action === "outlook_send";
     const objective = send ? "Email me the delivery policy." : "احفظ مسودة بموعد الشحن من محادثتنا.";
+    let forged: object | undefined;
     const model = workersAI("c".repeat(32), async () => "offline", async (_, init) => {
       const { messages, response_format } = JSON.parse(String(init?.body));
       const prompt = messages[0].content;
       assert.match(prompt, /separately reviewed actions/);
       assert.match(prompt, send ? /private review.*Outlook send/ : /Outlook draft.*Sending is unsupported/);
       assert.doesNotMatch(prompt, /including external actions/);
-      assert.equal(JSON.parse(messages[1].content).objective, objective);
+      const input = JSON.parse(messages[1].content);
+      assert.equal(input.objective, objective);
+      assert.equal(input.maxSteps, undefined);
+      assert.equal(input.tools, undefined);
+      assert.equal(input.interpretation, undefined);
+      assert.equal(input.completionCheck, undefined);
       const steps = response_format.json_schema.properties.steps;
       assert.equal(steps.minItems, 1);
       assert.equal(steps.maxItems, 2);
       assert.deepEqual(steps.items.properties.tool.enum, [...tools, "unavailable"]);
-      assert.match(steps.items.properties.query.description, /teams, outlook.*other tool set query to ""/);
-      const step = send ? { ...document, query: "" } : chat;
-      return Response.json({ success: true, result: { response: { steps: [step] } } });
+      assert.deepEqual(steps.items.required, ["tool", "question", "topic"]);
+      assert.deepEqual(Object.keys(steps.items.properties).sort(), ["question", "tool", "topic"]);
+      const { tool, question } = send ? document : chat;
+      const step = { tool, question, topic: send ? "delivery policy" : chat.query };
+      return Response.json({ success: true, result: { response: { steps: [forged ?? step] } } });
     });
-    const result = await model.plan!({ objective, constraints: [] }, tools, 2, undefined, false, action);
-    assert.deepEqual(validatedPlan(result, 2), [send ? document : chat]);
+    const plan = () => model.plan!({ objective, constraints: [], completionCheck: objective,
+      interpretation: { intent: "action", mailChoice: action, constraintRoles: [], explicitCompletion: false },
+    }, tools, 2, undefined, false, action);
+    assert.deepEqual(validatedPlan(await plan(), 2), [send ? document : chat]);
+    for (forged of [
+      { tool: "outlook", question: chat.question, topic: "unrelated" },
+      { tool: "search", question: document.question, topic: "delivery", to: "new@example.org" },
+      { tool: "outlook_send", question: document.question, topic: "delivery" },
+    ]) {
+      const invalid = await plan();
+      assert.throws(() => validatedPlan(invalid, 2), /Invalid orchestration plan/);
+    }
   }
   for (const invalid of [
     [], [document, chat, { ...chat, question: "Who confirmed?" }],

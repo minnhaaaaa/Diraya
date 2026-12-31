@@ -1,5 +1,6 @@
 import { application } from "./application-server.ts";
 import { coalesceChecks } from "./db.ts";
+import { pdfPages, pdfRedirect } from "./pdf-pages.ts";
 import { compare } from "./playground.ts";
 import type { DirectorySession } from "./runtime.ts";
 import type { Setup, PlaygroundQuery } from "./setup-contract.ts";
@@ -12,6 +13,7 @@ import type { Settings } from "./tenants.ts";
 
 type Open = Awaited<ReturnType<typeof openTenant>>;
 type Running = {
+  pdf?: (ticket: string) => Promise<string | undefined>;
   compare?: (session: DirectorySession, query?: PlaygroundQuery) => ReturnType<typeof compare>;
   version: number; healthy(): Promise<boolean>; stop(): Promise<void> };
 
@@ -124,6 +126,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
     const busy = new Set<string>();
     setup = {
       ...routes, watch: consent.handle, personalSources,
+      pdf: request => pdfRedirect(request, async (tenant, ticket) => running.get(tenant)?.pdf?.(ticket)),
       async playground(headers, version, query) {
         if (!directory || (query && headers.get("origin") !== credentials.origin)) return null;
         const session = await directory.resolve(headers);
@@ -199,8 +202,15 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
         const web = application(instance.db, instance.service, instance.deployment, instance.close);
         apps.set(tenant, web.api);
         const pending = new Set<Promise<unknown>>();
+        const pages = pdfPages(env.DIRAYA_ADMIN_ORIGIN!, tenant, c, sourceVault!);
         return {
           version, healthy: web.api.ready,
+          async pdf(ticket) {
+            const target = pages.resolve(ticket, c.retentionDays === "none" ? null : Number(c.retentionDays));
+            if (!target || !await current()) return;
+            const selected = await selection(instance.db, tenant, "sharepoint");
+            if (selected.resources.includes(c.drive) && apps.get(tenant) === web.api) return target;
+          },
           async compare(session, query) {
             const host = instance.deployment.host;
             const admin = host.admin;

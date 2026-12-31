@@ -19,11 +19,12 @@ export function execution(settings: Settings): ExecutionOptions | undefined {
   async function resolve(
     chat: Chat,
     ref: { id: string; revision: string },
+    eligible = settings.eligible,
   ): Promise<AssignmentActions | null> {
     if (
       chat.tenant !== tenant ||
       !accounts.employee(chat.actor) ||
-      !(await settings.eligible(tenant, chat.actor))
+      !(await eligible(tenant, chat.actor))
     )
       return null;
     const {
@@ -100,7 +101,9 @@ export function execution(settings: Settings): ExecutionOptions | undefined {
   type Authority = NonNullable<ExecutionOptions["draft"]>["authorize"];
   function authorize(action: "outlook_send" | "outlook_draft"): Authority {
     return async (chat, phase, source, content, expiresAt) => {
-      const mail = (await resolve(chat, source))?.mail;
+      // Resolve local route metadata first. own() below must then obtain a
+      // live delegated grant before checking the mailbox with Microsoft.
+      const mail = (await resolve(chat, source, settings.enrolled))?.mail;
       if (
         mail?.action !== action ||
         expiresAt.getTime() !== mail.request.expiresAt.getTime() ||
@@ -117,7 +120,7 @@ export function execution(settings: Settings): ExecutionOptions | undefined {
   }
   const send = authorize("outlook_send");
   return {
-    resolve,
+    resolve: (chat, ref) => resolve(chat, ref),
     documents: {
       connector: {
         write: (target, ...args) => documents(target.drive).write(target, ...args),

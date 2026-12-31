@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { coalesceChecks } from "../../company-brain/src/db.ts";
 import { personalMessages } from "../../company-brain/src/messages.ts";
 import { employeeChats } from "../../company-brain/src/source-contract.ts";
 import { access, timedMicrosoft } from "../src/access.ts";
+import { execution } from "../src/actions.ts";
+import { purpose, type Destination } from "../src/permissions.ts";
 import type { Settings } from "../src/deployment.ts";
 
 test("read-only Microsoft source metadata never authorises a Graph call", async () => {
@@ -59,6 +62,88 @@ test("read-only Microsoft source metadata never authorises a Graph call", async 
   assert.equal(await reader.available("teamsMeetings", q, check), undefined);
   assert.equal(directory, 2);
   assert.equal(access("application", settings).microsoftMessages?.permission, undefined);
+});
+
+test("parallel personal reads can share a pending directory check but never a stale grant", async () => {
+  const tenant = "org", actor = "reader";
+  const q = { actor, audience: [actor], assignment: "a", assignmentRevision: "1", purpose: "question" };
+  let checks = 0, tokens = 0;
+  const member = coalesceChecks(async (id: string) => ++checks === 1 && id === actor);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const settings = {
+    tenant, limits: { tools: ["outlook", "teamsMeetings"] },
+    policy: { revision: "1", teamsMeetings: true, outlook: true },
+    accounts: { employee: (id: string) => id === actor }, available: () => true,
+    eligible: (_: string, id: string) => member(id),
+    personalToken: async () => { tokens++; return { token: "delegated", subject: actor }; },
+    db: { query: async (sql: string) => {
+      await pending;
+      return { rows: [sql.includes("brain_source_changes") ? { revision: "1", resources: ["me"] } :
+        { revision: "2", enabled: ["outlook"] }] };
+    } },
+  } as unknown as Settings;
+  const bindings = access("application", settings).microsoftMessages!;
+  const mail = bindings.delegated(tenant, "outlook", q);
+  const disabled = bindings.delegated(tenant, "teamsMeetings", q);
+  await Promise.resolve();
+  assert.equal(checks, 1);
+  assert.equal(tokens, 0);
+  release();
+  assert.ok(await mail);
+  assert.equal(await disabled, null);
+  assert.equal(await bindings.delegated(tenant, "outlook", q), null);
+  assert.equal(checks, 2);
+  assert.equal(tokens, 1);
+});
+
+test("mail bookkeeping never carries directory authority into a model, file, provider or shared read", async () => {
+  const actor = "employee", scope = { tenant: "org", drive: "docs" };
+  const route: Destination = { key: "notify", actors: [actor], minutes: 5,
+    mail: { action: "outlook_send", to: ["recipient@example.com"] } };
+  const policy = { revision: "current", outlook: true, actions: [route] };
+  const request = { actor, audience: [actor], assignment: crypto.randomUUID(),
+    assignmentRevision: "2", purpose: purpose(policy, route) };
+  const created = new Date();
+  let directory = 0, internal = 0, tokens = 0;
+  let active = true, shared = false;
+  const settings = {
+    tenant: scope.tenant, drives: [scope.drive], policy, limits: { tools: ["outlook"] },
+    available: () => true, accounts: { employee: () => "employee-session" },
+    eligible: async () => { directory++; return false; },
+    enrolled: async () => { internal++; return active; },
+    personalToken: async () => { tokens++; return { token: "private", subject: actor }; },
+    db: { query: async (sql: string) => ({ rows: [sql.includes("teams_personal_choices")
+      ? { enabled: ["outlook"], revision: "2" }
+      : { owner_id: actor, destination: shared ? "room" : null,
+          purpose: request.purpose, created_at: created, start_activity: "original" }] }) },
+  } as unknown as Settings;
+  const host = access("application", settings, id => settings.enrolled!(scope.tenant, id), settings.enrolled);
+  assert.ok(await host.authorize(scope, "read", request));
+  assert.ok(await host.orchestration!(scope, request));
+  assert.equal(internal, 2);
+  assert.equal(directory, 0);
+  assert.equal(await host.authorize(scope, "generate", request), false);
+  assert.equal(await host.reader(actor), null);
+  assert.equal(await host.microsoftMessages!.delegated(scope.tenant, "outlook", request), null);
+  assert.equal(tokens, 0);
+  assert.equal(await host.authorize(scope, "read", { ...request, purpose: "unrecognised" }), false);
+  shared = true;
+  assert.equal(await host.authorize(scope, "read", request), false);
+  assert.equal(directory, 5);
+  const verify = () => execution(settings)!.send!.authorizeSend(
+    { tenant: scope.tenant, actor, conversation: "private" }, "verify",
+    { id: request.assignment, revision: request.assignmentRevision, planRevision: 1 },
+    null, new Date(created.getTime() + route.minutes * 60_000),
+  );
+  assert.equal(await verify(), null);
+  assert.equal(directory, 6);
+  assert.equal(tokens, 0);
+  active = false;
+  assert.equal(await host.authorize(scope, "read", request), false);
+  assert.equal(await host.orchestration!(scope, request), null);
+  assert.equal(await verify(), null);
+  assert.equal(directory, 6);
 });
 
 test("Microsoft timing distinguishes directory, list, post and mail without recording personal data", async () => {

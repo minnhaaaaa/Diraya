@@ -942,12 +942,20 @@ export function companyBrain({
     return memory.intake(source, opening, {
       interpret: models.interpret,
       allow: (text) => permittedText(text, "question"),
-      approve: async (request) => {
-        const [limits] = await Promise.all([
-          orchestration(source, request), independentReads && guard("read", request),
-        ]);
-        const approved = executionLimits(limits, request, true);
-        if (!independentReads) await guard("read", request);
+      approve: async (request, phase) => {
+        // Reserving the intake allowance sends nothing to a model. An independent
+        // host checks generation immediately before interpretation and again
+        // before accepting the output, alongside its read-only policy checks.
+        if (independentReads) {
+          const [limits] = await Promise.all([
+            orchestration(source, request),
+            guard("read", request),
+            phase === "use" && guard("generate", request),
+          ]);
+          return executionLimits(limits, request, true);
+        }
+        const approved = executionLimits(await orchestration(source, request), request, true);
+        await guard("read", request);
         await guard("generate", request);
         return approved;
       },

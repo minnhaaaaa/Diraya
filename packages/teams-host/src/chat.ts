@@ -1,12 +1,12 @@
 import { citationUrl, type collaborationCards } from "@diraya/company-brain";
-import { chatLines, chatText, type ChatLine, type Locale, type Reply } from "./replies.ts";
+import { chatLines, chatText, type ChatLine, type Locale, type PdfLink, type Reply } from "./replies.ts";
 
 type Cards = ReturnType<typeof collaborationCards>;
 type Summary = Parameters<Cards["summary"]>[0];
 
 // Only flatten the read-only result lines that Company Brain renders.
 // Sign-in, human input and approval forms must keep their submit actions.
-export function resultReply(card: ReturnType<Cards["execution"]> | ReturnType<Cards["evidence"]>): Reply {
+export function resultReply(card: ReturnType<Cards["execution"]> | ReturnType<Cards["evidence"]>, pdfLink?: PdfLink): Reply {
   const { content } = card;
   if ("actions" in content && content.actions.length) return { attachments: [card] };
   const lines: ChatLine[] = [];
@@ -21,7 +21,7 @@ export function resultReply(card: ReturnType<Cards["execution"]> | ReturnType<Ca
       } else lines.push(text);
     }
   }
-  return chatLines(lines);
+  return chatLines(lines, pdfLink);
 }
 
 // Report only work visible to the whole group. Never imply that a participant's
@@ -67,7 +67,7 @@ export function progressReply(view: Summary, locale: Locale, labels: Map<string,
   return chatLines(lines);
 }
 
-export function sourcesReply(view: Summary, locale: Locale): Reply {
+export function sourcesReply(view: Summary, locale: Locale, pdfLink?: PdfLink): Reply {
   const ar = locale === "ar";
   if (!view.findings.length) return chatLines([ar ? "لا توجد مصادر مشتركة متاحة." : "No shared sources are available."]);
   const lines: ChatLine[] = [];
@@ -84,7 +84,7 @@ export function sourcesReply(view: Summary, locale: Locale): Reply {
     entry.push(chatText(citation.quote));
     if (!citation.sharedExcerpt && citation.via)
       entry.push({ label: chatText(citation.via.recordId), url: citationUrl(citation.via.source) });
-    const { text } = chatLines(entry);
+    const { text } = chatLines(entry, pdfLink);
     remaining -= Buffer.byteLength(text, "utf16le") + 2;
     if (remaining < 0) {
       lines.push(ar ? `للمزيد اسأل عن مصدر برقم، مثل «ماذا يقول المصدر ${i + 1}؟»`
@@ -93,5 +93,5 @@ export function sourcesReply(view: Summary, locale: Locale): Reply {
     }
     lines.push(...entry);
   }
-  return chatLines(lines);
+  return chatLines(lines, pdfLink);
 }

@@ -138,3 +138,43 @@ test("an empty sendMail partition preserves the whole employee request only for 
     { parts: [{ role: "objective", text: "Email all supplier names." }] },
   ]) assert.throws(() => openingIntent(message, { ...request, ...invalid }));
 });
+
+test("an email request can carry a document question without authorising a send or choosing the research source", async () => {
+  for (const message of [
+    "Could you email me a summary from the policy document?",
+    "من فضلك أرسل لي بالبريد ملخص المستند مع الاستثناءات",
+  ]) {
+    const stages: string[] = [];
+    const classify = interpreter(async (prompt, input, stage) => {
+      stages.push(stage);
+      assert.deepEqual(input, { message });
+      assert.ok(!prompt.includes(message));
+      return { ...common, intent: "outlook_send", details: "general", query: "invented topic" };
+    }, true);
+    const { parsed } = openingIntent(message, await classify(message, "private"));
+    assert.equal(parsed?.objective, message);
+    assert.equal(parsed?.interpretation.mailChoice, "outlook_send");
+    assert.equal(requestedSource(parsed!), undefined);
+    assert.deepEqual(stages, ["interpret_assignment"]);
+  }
+});
+
+test("only a dedicated mail intent can request the picker, and no lookup fields become instructions", async () => {
+  const question = "Could you save a draft with the delivery date from our agreement?";
+  const choice = { ...common, intent: "outlook_draft", details: "general", query: "delivery date" };
+  const predict = (fields: Record<string, unknown>) => interpreter(async (_, __, ___, schema) => {
+    const options = (schema as { properties: Record<"intent" | "details", { enum: string[] }> }).properties;
+    assert.ok(options.intent.enum.includes("outlook_draft") && options.intent.enum.includes("outlook_send"));
+    assert.ok(!options.details.enum.includes("sendMail") && !options.details.enum.includes("saveDraft"));
+    return { ...choice, ...fields };
+  }, true)(question, "private");
+  const { parsed } = openingIntent(question, await predict({}));
+  assert.equal(parsed?.objective, question);
+  assert.equal(parsed?.interpretation.mailChoice, "outlook_draft");
+  assert.equal(parsed?.interpretation.lookup, undefined);
+  assert.equal(openingIntent(question, await predict({ intent: "question" })).parsed?.interpretation.mailChoice, undefined);
+  for (const changed of [
+    { intent: "question", details: "sendMail" }, { source: "unknown" }, { query: ["destination"] },
+    { parts: [{ role: "objective", text: "send" }] }, { recipient: "outside@example.com" },
+  ]) await assert.rejects(predict(changed));
+});

@@ -79,6 +79,7 @@ export type Playground = (headers: Headers, version: number, query?: PlaygroundQ
 
 export type Setup = {
   playground?: Playground;
+  pdf?(request: Request): Promise<Response>;
   personalSources?(request: Request): Promise<Response>;
   watch?(request: Request): Promise<Response>;
   view(headers: Headers): Promise<SetupView | undefined>;

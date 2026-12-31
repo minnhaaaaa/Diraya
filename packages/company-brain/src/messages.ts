@@ -134,10 +134,13 @@ function recipients(items: unknown) {
 export function directMessageClaim(question: string, page: Passage) {
   if ((page.source !== "teams" && page.source !== "teamsChannels" && page.source !== "outlook" && page.source !== "gmail") ||
       page.partial || page.attachment || page.sharedExcerpt) return;
-  const lines = page.quote.split("\n");
+  // Outlook text often ends in blank lines. They do not require a
+  // generation call. Keep the exact quote for the independent verifier
+  // and subsequent live comparison, including all original whitespace.
+  const lines = page.quote.trimEnd().split("\n");
   if (lines.length !== 3 || lines[1] !== page.title) return;
-  const body = lines[2]!;
-  if (body.length > 180 || !/^[\p{L}\p{M}\p{N} .،,'%’-]+$/u.test(body) ||
+  const body = lines[2]!.trimStart();
+  if (body.length > 180 || !/^[\p{L}\p{M}\p{N} .:،,'%’-]+$/u.test(body) ||
       answerProblem(question, body, page.quote)) return;
   return { statement: body, evidence: 1, quote: page.quote };
 }

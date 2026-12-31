@@ -80,6 +80,13 @@ test("Outlook reopens only the ranked Sent Items, preserves the folder and withh
   assert.match(page.quote, /Sent to Noor/);
   assert.doesNotMatch(page.quote, /Never evidence|secret/);
   assert.equal(directMessageClaim(question, page)?.statement, sent);
+  const quote = page.quote.replace(sent, "  Shipping starts on Friday at 10:30.\r\n\r\n");
+  assert.deepEqual(directMessageClaim(question, { ...page, quote }), {
+    statement: "Shipping starts on Friday at 10:30.", evidence: 1, quote,
+  });
+  // No first-line shortcut when more content follows.
+  assert.equal(directMessageClaim(question, { ...page, quote: quote + "Subject to confirmation." }), undefined);
+  assert.equal(directMessageClaim(question, { ...page, quote, partial: true }), undefined);
   assert.equal(directMessageClaim(question, { ...page, partial: true }), undefined);
   assert.equal(directMessageClaim(question, { ...page, attachment: true }), undefined);
   const refresh = () => reader.reopen(request, [key], check, ["outlook"]);

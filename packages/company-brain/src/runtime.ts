@@ -1,6 +1,7 @@
 import { tenantSettings, type Settings } from "./tenants.ts";
 import type { TokenExchangeReply } from "./application.ts";
 import type { Database } from "./db.ts";
+import type { Policy } from "./types.ts";
 import type { PrivateEvent, PrivateReply } from "./microsoft365.ts";
 import { checkPdfTools } from "./pdf.ts";
 import { openProductionDatabase } from "./production-db.ts";
@@ -76,6 +77,21 @@ async function loadHost(role: ProcessRole, db: Database, env: Settings, current?
   return createHost(role, db, env, current, directory, watches, sourceVault);
 }
 
+// For a private read the Teams host checks local ownership and enrolment.
+// Start its enrolment and the runtime fence together so the fleet can perform
+// one registry lookup. Directory calls have their own fence before Graph.
+// Keep workers, groups, generation and every mutation strictly ordered.
+export function tenantPolicy(role: ProcessRole, current: () => Promise<boolean>, authorize: Policy): Policy {
+  return async (scope, action, request) => {
+    if (role === "application" && action === "read" &&
+        request?.audience.length === 1 && request.audience[0] === request.actor) {
+      const [active, allowed] = await Promise.all([current(), authorize(scope, action, request)]);
+      return active === true && allowed === true;
+    }
+    return await current() && authorize(scope, action, request);
+  };
+}
+
 export async function openTenant(role: ProcessRole, env: Settings, shared: boolean, current?: () => Promise<boolean>, directory?: DirectorySessions, watches?: WatchAccess, sourceVault?: SourceVault) {
   let stage = "organisation profile";
   let storage: Awaited<ReturnType<typeof openProductionDatabase>> | undefined;
@@ -106,8 +122,7 @@ export async function openTenant(role: ProcessRole, env: Settings, shared: boole
     } else if (typeof deployment.report !== "function") throw new Error("Missing worker reporting");
     if (deployment.host.tenant !== profile.tenant) throw new Error("Tenant mismatch");
     if (current) {
-      const authorize = deployment.host.brain.authorize;
-      deployment.host.brain.authorize = async (...args) => (await current()) && authorize(...args);
+      deployment.host.brain.authorize = tenantPolicy(role, current, deployment.host.brain.authorize);
     }
     stage = "service permissions and models";
     const service = await productionMicrosoft365(storage.db, input, deployment.host);
