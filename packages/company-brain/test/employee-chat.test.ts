@@ -48,3 +48,76 @@ test("employee chat search requires a current personal grant and tenant-owned th
   assert.equal(await messages.available("teams",q,check),undefined);
   assert.equal(posts,1);
 });
+
+test("named Teams chat looks up only approved pages in English and Arabic and reopens original records", async () => {
+  const actor = "reader", tenant = "org", chat = "19:allowed@thread.v2";
+  const q = { actor, audience: [actor], assignment: "a", assignmentRevision: "1", purpose: "question" };
+  const root = "/v1.0/chats/" + encodeURIComponent(chat) + "/messages";
+  const db = { async query() { return { rows: [{revision:"1", resources:[chat]}] }; } } as unknown as Database;
+  const calls: string[] = [];
+  let allowed = true, withdraw = false, move = false, more = false;
+  const endpoint = "https://graph.microsoft.com" + root;
+  let continuation = endpoint + "?$top=50&$skiptoken=old";
+  const messages = personalMessages(db, tenant, {
+    async delegated() {
+      return allowed ? { token:"employee", actor, tenant, resources:[chat], revision:"1" } : null;
+    },
+    async request(input, init) {
+      const url = new URL(String(input));
+      calls.push(url.href);
+      assert.equal(url.origin, "https://graph.microsoft.com");
+      assert.equal(init?.method,"GET");
+      assert.equal(new Headers(init?.headers).get("authorization"),"Bearer employee");
+      assert.equal(init?.redirect, "error");
+      const hit = { id:"2",chatId:chat,messageType:"message",
+        body:{contentType:"html",content:"<p>ALPHA-60. تقريرُ الإدارة ٦٠. Stale list text.</p>"} };
+      if (url.pathname === root + "/2") {
+        return Response.json({ ...hit, chatId:move ? "other" : chat, etag:"1", createdDateTime:"2026-12-30",
+          body:{contentType:"text",content:"Alpha-60. تقرير الإدارة 60. Approved original."} });
+      }
+      assert.equal(url.pathname, root);
+      assert.equal(url.searchParams.get("$top"),"50");
+      if (more) return Response.json({value:[], "@odata.nextLink": endpoint + "?$top=50&$skiptoken=" + calls.length});
+      if (url.searchParams.get("$skiptoken") === "old") return Response.json({value:[hit,hit]});
+      if (withdraw) allowed = false;
+      return Response.json({value:[
+        {...hit,id:"wrong",chatId:"other"},
+        {...hit,id:"deleted",deletedDateTime:"2026-12-30"},
+        {...hit,id:"system",messageType:"systemEventMessage"},
+        {...hit,id:"unrelated",body:{contentType:"text",content:"Unrelated"}},
+      ],"@odata.nextLink":continuation});
+    },
+  }, async () => true);
+  const check = async () => {};
+  const stamp = await messages.available("teams",q,check);
+  assert.ok(stamp);
+  const find = (query: string) => messages.search("teams",q,check,query,stamp);
+  for (const query of ["Alpha-60","تقرير الادارة 60"]) {
+    calls.length = 0;
+    const pages = await find(query);
+    assert.deepEqual(calls,[endpoint + "?$top=50",continuation,endpoint + "/2"]);
+    assert.equal(pages.size,1);
+    const page = [...pages.values()][0]!;
+    assert.match(page.quote,/Approved original/);
+    assert.doesNotMatch(page.quote,/Stale list text/);
+  }
+  more = true;
+  calls.length = 0;
+  assert.equal((await find("Alpha-60")).size,0);
+  assert.equal(calls.length,3);
+  more = false;
+  move = true;
+  assert.equal((await find("Alpha-60")).size,0);
+  move = false;
+  for (const invalid of [endpoint.replace("allowed","other"),endpoint.replace("graph.microsoft.com","example.org")]) {
+    calls.length = 0;
+    continuation = invalid + "?$skiptoken=old";
+    await assert.rejects(find("Alpha-60"));
+    assert.equal(calls.length,1);
+  }
+  continuation = endpoint + "?$top=50&$skiptoken=old";
+  calls.length = 0;
+  withdraw = true;
+  await assert.rejects(find("Alpha-60"));
+  assert.equal(calls.length,1);
+});

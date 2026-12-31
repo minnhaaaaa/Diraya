@@ -23,18 +23,23 @@ export function teamsGroup(
       if (!response.ok) throw new Error(unavailable);
       return response.json();
     }
-    const chat = await get(root);
+    // Graph can return the chat and its current members in one response.
+    // Use the paged endpoint when expansion is absent, capped or incomplete.
+    const chat = await get(root + "?$expand=members");
     if (chat?.id !== destination || chat.chatType !== "group" || chat.tenantId !== tenant)
       throw new Error(unavailable);
     const members: string[] = [];
     const names = new Map<string, string>();
     const seen = new Set<string>();
     const endpoint = root + "/members";
+    const expanded = Array.isArray(chat.members) && chat.members.length > 0 && chat.members.length < 20 &&
+      chat["members@odata.nextLink"] === undefined && chat["@odata.nextLink"] === undefined &&
+      (chat["members@odata.count"] === undefined || chat["members@odata.count"] === chat.members.length);
     let url = endpoint;
     while (true) {
       if (seen.has(url)) throw new Error(unavailable);
       seen.add(url);
-      const page = await get(url);
+      const page = expanded ? { value: chat.members } : await get(url);
       if (!Array.isArray(page?.value)) throw new Error(unavailable);
       for (const row of page.value) {
         if (

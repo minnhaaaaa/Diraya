@@ -76,6 +76,7 @@ export type EvidenceKeys = {
   preferred: string[];
 };
 export type AnswerReceipt = EvidenceKeys & {
+  audit?: import("./types.ts").QuestionAudit;
   check: () => Promise<void>;
   checkAudience?: () => Promise<void>;
   reserveModel?: () => Promise<void>;

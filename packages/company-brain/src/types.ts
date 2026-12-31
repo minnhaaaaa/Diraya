@@ -28,6 +28,12 @@ export interface Library extends Scope {
 
 export type Evidence = { id: number; text: string };
 export type Claim = { statement: string; evidence: number; quote: string };
+// A combined audit is valid only for the exact question, source and
+// objective verifier that were used for this one model request.
+export type QuestionAudit = {
+  verifier: import("./completion.ts").ObjectiveVerifier;
+  supported?: { question: string; quote: string };
+};
 export interface Models {
   baseline?(question: string): Promise<string>;
   interpret?: import("./intake.ts").Interpreter;
@@ -46,5 +52,5 @@ export interface Models {
   embed(texts: string[], kind: "query" | "passage"): Promise<number[][]>;
   // Report an explicit evidence gap separately from refusals or invalid output.
   generate(question: string, evidence: Evidence[], onMissingEvidence?: () => void): Promise<Claim[]>;
-  verify(question: string, claims: Pick<Claim, "statement" | "quote">[]): Promise<boolean[]>;
+  verify(question: string, claims: Pick<Claim, "statement" | "quote">[], audit?: QuestionAudit): Promise<boolean[]>;
 }

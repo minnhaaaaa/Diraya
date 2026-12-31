@@ -597,6 +597,7 @@ export function companyBrain({
         models.verify(
           question,
           cited.map(({ statement, quote }) => ({ statement, quote })),
+          ...(saved?.audit ? [saved.audit] : []),
         ),
       retryVerification === true ? VerificationUnavailable : undefined,
     );
@@ -792,6 +793,7 @@ export function companyBrain({
     const checks = await models.verify(
       question,
       claims.map(({ statement, quote }) => ({ statement, quote })),
+      ...(saved.audit ? [saved.audit] : []),
     );
     if (!Array.isArray(checks) || checks.length !== claims.length || !checks.every((x) => x === true))
       return insufficient;

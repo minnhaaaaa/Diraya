@@ -7,10 +7,20 @@ const exhausted = new Map<string, number>();
 
 // A dedicated Workers Free account supplies both models. Never retry with
 // another customer's key or route exhausted accounts to a paid service.
-export function workersAI(account: string, key: () => Promise<string>, request: typeof fetch = fetch): Models {
+export function workersAI(account: string, key: () => Promise<string>, request: typeof fetch = fetch,
+  timing?: (stage: string, elapsedMs: number) => void): Models {
   if (!/^[a-f0-9]{32}$/.test(account)) throw new Error("Invalid Workers AI account");
   const base = "https://api.cloudflare.com/client/v4/accounts/" + account + "/ai/run/";
-  async function run(model: string, body: object) {
+  async function run(model: string, body: object, stage: string) {
+    const started = performance.now();
+    try {
+      return await invoke(model, body);
+    } finally {
+      // Stage names are fixed internally. Never record inputs, account or responses.
+      try { timing?.(stage, Math.round(performance.now() - started)); } catch { /* optional metric */ }
+    }
+  }
+  async function invoke(model: string, body: object) {
     if ((exhausted.get(account) ?? 0) > Date.now()) throw new Error("Daily AI allowance exhausted");
     const token = await key();
     if (!/^[\x21-\x7e]+$/.test(token)) throw new Error("Model connection unavailable");
@@ -35,7 +45,7 @@ export function workersAI(account: string, key: () => Promise<string>, request: 
     pausedUntil: () => exhausted.get(account),
     async embed(text) {
       if (!text.length) return [];
-      const { data } = await run(embedding, { text });
+      const { data } = await run(embedding, { text }, "embedding");
       if (!Array.isArray(data) || data.length !== text.length ||
           data.some(v => !Array.isArray(v) || v.length !== 1024 || !v.every(Number.isFinite)))
         throw new Error("Invalid embeddings");
@@ -48,7 +58,7 @@ export function workersAI(account: string, key: () => Promise<string>, request: 
           ? { temperature: 0 }
           : {}),
         response_format: { type: "json_schema", json_schema: schema }, max_tokens: 2000,
-      });
+      }, name);
       const output = result.response;
       if (typeof output === "string") {
         try { return JSON.parse(output); } catch { return null; }

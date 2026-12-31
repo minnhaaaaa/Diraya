@@ -19,6 +19,7 @@ import {
   type Opening,
   type PrivateChat,
 } from "../src/index.ts";
+import { groundedAnswers } from "../src/answers.ts";
 import { interpretedBrief } from "../src/intake.ts";
 import { pdf } from "./pdf.ts";
 
@@ -506,6 +507,37 @@ test("private natural language openings on persistent assignment storage", async
       assert.equal(intents.length, before + 2);
     },
   );
+
+  await t.test("one complete private source can pass both audits in one model call", async () => {
+    policy = { ...defaults, objectiveVerification: "research" };
+    interpret = async text => one(text);
+    for (const coverage of ["complete", "missing", "destination_required", undefined]) {
+      const stages: string[] = [];
+      const provider = groundedAnswers(async (_, _input, name, schema) => {
+        stages.push(name);
+        if (name === "check_evidence") {
+          assert.match(JSON.stringify(schema), /coverage/);
+          return { verdicts: ["supported"], coverage };
+        }
+        assert.equal(name, "verify_objective");
+        return { checks: ["missing"] };
+      }, { numberedSources: true });
+      const task = await ready(opening("combined-" + coverage));
+      const service = brain({ ...models, plan: provider.plan, verify: provider.verify,
+        verifyObjective: provider.verifyObjective });
+      const report = await service.orchestrate(memory(), task);
+      const full = coverage === "complete";
+      assert.deepEqual(stages, full ? ["check_evidence"] : ["check_evidence", "verify_objective"]);
+      assert.equal(report.calls, full ? 4 : 5);
+      assert.equal(report.completion?.status, full ? "verified" : "incomplete");
+      if (full) {
+        const replay = await service.orchestrate(memory(), task);
+        assert.deepEqual(replay.completion, report.completion);
+        assert.deepEqual(stages, ["check_evidence"]);
+      }
+    }
+    policy = defaults;
+  });
 
   await t.test("failed interpretation calls spend the same durable allowance as planning", async () => {
     policy = { ...defaults, maxModelCalls: 2 };

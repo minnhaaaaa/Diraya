@@ -10,6 +10,7 @@ test("the free model uses one account for multilingual retrieval, grounded answe
     { id: 357, text: "المشاركة تتطلب ملفًا." },
     { id: 813, text: "\u200f" + text },
   ];
+  const timings: string[] = [];
   const model = workersAI(account, async () => "dedicated-token", async (url, init) => {
     assert.equal(init?.redirect,"error");
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer dedicated-token");
@@ -35,12 +36,16 @@ test("the free model uses one account for multilingual retrieval, grounded answe
     assert.equal(schema.properties.source_id.type, "string");
     assert.deepEqual(schema.properties.source_id.enum, ["0", "1", "2"]);
     return Response.json({ success: true, result: { response: JSON.stringify({ source_id: "2", answer: text }) } });
+  }, (stage, ms) => {
+    timings.push(stage + ":" + ms);
+    throw new Error("Metric offline");
   });
   assert.equal((await model.embed([text],"query"))[0]?.length,model.dimensions);
   const claims = await model.generate("من يجب أن يوافق؟", passages);
   assert.deepEqual(claims, [{ evidence: 813, quote: passages[1]!.text, statement: text }]);
   assert.deepEqual(await model.verify("من يجب أن يوافق؟",claims),[true]);
   assert.ok(model.interpret && model.plan && model.verifyObjective);
+  assert.match(timings.join(","), /^embedding:\d+,cited_answer:\d+,check_evidence:\d+$/);
 });
 
 test("mixed-language terminology comes from the question and evidence, never the system prompt", async () => {

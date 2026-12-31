@@ -189,6 +189,8 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     if (pathname === "/v1.0/me/messages") return Response.json({value:[{id:"mail"}]});
     if (pathname === "/v1.0/me/messages/mail") return Response.json({id:"mail",subject:"Review",body,
       changeKey:"v1", isDraft:false, receivedDateTime:date,webLink:"https://outlook.office.com/mail/mail",hasAttachments:false});
+    if (pathname === root + "/messages")
+      return Response.json({value:[{id:"chat", chatId:room, messageType:"message", body}]});
     if (pathname === "/v1.0/search/query") return Response.json({value:[{hitsContainers:[{hits:[
       {resource:{id:"chat",chatId:room}},{resource:{id:"skip",chatId:"outside"}}
     ]}]}]});
@@ -815,6 +817,26 @@ test("autoGroups discovers a Teams chat from /work and shares an assignment and 
     assert.equal(embed.mock.callCount(), 1);
   });
 
+  await t.test("a slow Arabic group question gets a plain status, then its own cited reply", async () => {
+    const before = w.sent.length;
+    let release!: () => void;
+    w.state.hold = new Promise<void>(resolve => { release = resolve; });
+    w.state.statement = "تحدد اتفاقية المورد تاريخ التسليم في 14 مارس.";
+    const answer = mentionBot(omar, "slow-group", "حسب المصدر الأول، متى الموعد؟");
+    try {
+      await w.settle(before + 1);
+      assert.deepEqual(w.sent.at(-1)?.reply, {
+        textFormat: "plain", text: "أتحقق مما يمكنك الوصول إليه. سأرسل الإجابة هنا.",
+      });
+      assert.equal(w.sent.at(-1)?.activity, "slow-group");
+    } finally { release(); }
+    await answer;
+    assert.equal(w.sent.length, before + 2);
+    assert.match(w.text(), /14 مارس/);
+    assert.match(w.text(), /#page=1/);
+    w.state.statement = fact;
+  });
+
   const roster = w.graphCalls.filter(c => c.path.endsWith("/members"));
   assert.deepEqual(new Set(roster.map(c => c.bearer)), new Set(["graph-" + sara, "graph-" + omar]));
   assert.ok(!w.graphCalls.some(c => c.path.includes("/messages")));
@@ -1320,6 +1342,7 @@ test("integration with independently selected Outlook and Teams resources and li
   await w.ask(sara, "chat", "Check Delivery in my Teams messages.");
   assert.match(w.text(), /teams.microsoft.com/);
   assert.ok(w.graphCalls.some((c) => c.path.endsWith("/messages/mail")));
+  assert.ok(!w.graphCalls.some(c => c.path.endsWith("/search/query")));
   assert.ok(w.graphCalls.some((c) => c.path.endsWith("/messages/chat")));
   assert.ok(w.graphCalls.every((c) => c.bearer === (c.path.includes("/drives/") ? "graph-" : "personal-") + sara &&
     !c.path.includes("outside")));
@@ -1516,6 +1539,28 @@ test("production policy rejects unregistered actors, ambiguous routes and missin
     () => teamsPolicy(undefined, { ...profile, workers: { assignmentsMs: 1000 } }, employees),
     /background/,
   );
+});
+
+test("a slow private answer posts one safe status after sign-in, then the cited answer", async () => {
+  const w = await world(undefined, true);
+  let release!: () => void;
+  w.state.hold = new Promise<void>(resolve => { release = resolve; });
+  await w.ask(sara, "slow");
+  const token = w.card().id;
+  assert.equal(w.sent.length, 1);
+  try {
+    assert.equal(await w.answerCard(sara, token), 200);
+    await w.settle(2);
+    assert.deepEqual(w.sent[1]?.reply, {
+      textFormat: "plain", text: "I’m checking what you can access. I’ll post the answer here.",
+    });
+    assert.equal(w.sent[1]?.activity, "slow");
+    await w.ask(sara, "slow");
+  } finally { release(); }
+  await w.app().stop();
+  assert.equal(w.sent.length, 3);
+  assert.match(w.text(), /14 March/);
+  assert.match(w.text(), /#page=1/);
 });
 
 test("integration with early connector acknowledgement drains the active assignment on shutdown", async () => {

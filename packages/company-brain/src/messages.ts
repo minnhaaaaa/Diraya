@@ -12,7 +12,7 @@ import { graphFile, maxMailBytes } from "./mail.ts";
 import type { Passage } from "./collaboration.ts";
 import type { Database, SQL } from "./db.ts";
 import { graphCall, segment, safeUrl } from "./microsoft.ts";
-import { readableText } from "./ranking.ts";
+import { readableText, terms } from "./ranking.ts";
 import { selection } from "./sources.ts";
 import { employeeChats, teamsChannel } from "./source-contract.ts";
 import type { Request } from "./types.ts";
@@ -109,6 +109,46 @@ function messageText(body: { content: string; contentType: string }) {
     .replace(/&(lt|gt|amp|quot|nbsp|apos);/gu, (_, name) => entities[name]!)
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+// A named chat is a retrieval boundary. Directory-wide Microsoft Search can
+// return snippets from unrelated conversations even when requesting IDs only.
+// Check recent pages locally for the planner's literal phrase. Only IDs are
+// candidates; read() still reopens and screens each original under a fresh grant.
+async function namedChat(
+  http: typeof fetch, chat: string, phrase: string, token: (page: number) => Promise<string>,
+) {
+  const path = "/chats/" + segment(chat) + "/messages";
+  let query = "?$top=50";
+  const seen = new Set<string>();
+  const ids = new Set<string>();
+  // Limit each chat to three pages, stopping at the first page with matches.
+  for (let page = 0; page < 3; page++) {
+    if (seen.has(query)) throw new Error(denied);
+    seen.add(query);
+    const data = await (await graphCall(http, await token(page), path + query)).json();
+    if (!Array.isArray(data?.value) || data.value.length > 50) throw new Error(denied);
+    for (const row of data.value) {
+      if (row?.chatId !== chat || !valid(row.id) || row.deletedDateTime || row.messageType !== "message" ||
+          typeof row.body?.content !== "string" || !/^(text|html)$/i.test(row.body.contentType)) continue;
+      const text = terms(messageText(row.body)).join(" ");
+      if ((" " + text + " ").includes(" " + phrase + " ")) ids.add(row.id);
+      if (ids.size === 6) break;
+    }
+    const next = data["@odata.nextLink"];
+    if (ids.size || next === undefined || page === 2) break;
+    if (!valid(next)) throw new Error(denied);
+    const url = new URL(next);
+    const params = [...url.searchParams];
+    // Keep the fixed endpoint and copy only the same chat's paging parameters.
+    if (url.origin !== "https://graph.microsoft.com" || url.username || url.password || url.hash ||
+        decodeURIComponent(url.pathname) !== "/v1.0/chats/" + chat + "/messages" ||
+        !params.some(([k, v]) => k.toLowerCase() === "$skiptoken" && v) ||
+        !params.every(([k, v]) => k.toLowerCase() === "$skiptoken" || (k === "$top" && v === "50")))
+      throw new Error(denied);
+    query = url.search;
+  }
+  return [...ids].map(id => ({chat, id}));
 }
 
 export function personalMessages(
@@ -306,6 +346,18 @@ export function personalMessages(
       const data = await (await graphCall(http, current.token, "/me/messages?" + params)).json();
       if (!Array.isArray(data?.value)) throw new Error(denied);
       for (const row of data.value) if (valid(row?.id)) refs.push({ chat: "", id: row.id });
+    } else if (source === "teams" && !(current.resources.length === 1 && current.resources[0] === employeeChats)) {
+      if (current.resources.includes(employeeChats)) throw new Error(denied);
+      const phrase = terms(query).join(" ");
+      if (!phrase) return new Map<string, Passage>();
+      const matches = await readMessages(current.resources, chat => namedChat(http, chat, phrase, async page => {
+        // With one chat the first request immediately follows access() above.
+        if (page === 0 && current.resources.length === 1) return current.token;
+        const grant = await access("teams", request, check);
+        if (grant.stamp !== stamp || !grant.resources.includes(chat)) throw new Error(denied);
+        return grant.token;
+      }));
+      refs.push(...matches.flat());
     } else {
       const data = await (
         await graphCall(http, current.token, "/search/query", {

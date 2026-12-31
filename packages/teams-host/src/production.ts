@@ -78,7 +78,8 @@ export function readSettings(env: Env) {
 
 function modelsFor({ provider, model, modelKey, embeddings, account }: ReturnType<typeof readSettings>) {
   const key = async () => modelKey;
-  if (account) return workersAI(account, key);
+  if (account) return workersAI(account, key, fetch, (stage, elapsedMs) =>
+    console.log(JSON.stringify({ source: "teams", event: "model_timing", stage, elapsedMs })));
   if (provider === "gemini") return gemini(key, model);
   if (provider === "openai") return openAI(key, model);
   if (!embeddings) throw new Error("Missing embedding credentials");

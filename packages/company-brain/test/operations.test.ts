@@ -266,23 +266,14 @@ test("private Microsoft 365 operations and approved draft through Graph with con
         webLink: untrusted ? "https://lookalike.example.org" : "https://outlook.office.com/mail/message",
       });
     }
-    if (path === "/search/query") {
-      assert.deepEqual(body.requests[0].entityTypes, ["chatMessage"]);
-      assert.equal(body.requests[0].query.queryString, '"RRF-60"');
-      return Response.json({
-        value: [
-          {
-            hitsContainers: [
-              {
-                hits: [
-                  { resource: { id: "foreign", chatId: "blocked", body: { content: "hidden" } } },
-                  { resource: { id: "allowed", chatId: room, body: { content: "stale search snippet" } } },
-                ],
-              },
-            ],
-          },
-        ],
-      });
+    if (path === "/chats/" + encodeURIComponent(room) + "/messages") {
+      assert.equal(init?.method, "GET");
+      assert.equal(url.searchParams.get("$top"), "50");
+      const hit = {messageType:"message",body:{contentType:"text",content:"RRF-60 stale list text"}};
+      return Response.json({value:[
+        {...hit,id:"foreign",chatId:"blocked"},
+        {...hit,id:"allowed",chatId:room},
+      ]});
     }
     if (path === "/chats/" + encodeURIComponent(room) + "/messages/allowed") {
       return Response.json({

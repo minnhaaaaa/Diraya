@@ -75,7 +75,7 @@ test("Teams roster reads delegated membership across pages and fails closed on u
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-only");
       const root = "https://graph.microsoft.com/v1.0/chats/" + encodeURIComponent(destination);
       assert.ok(url.startsWith(root));
-      if (url === root)
+      if (url === root + "?$expand=members")
         return Response.json({
           id: destination,
           tenantId: tenant,
@@ -103,6 +103,31 @@ test("Teams roster reads delegated membership across pages and fails closed on u
   assert.equal(calls.length, 3);
   for (failure of ["private", "revoked", "foreign", "unknown", "duplicate", "redirect", "cycle"])
     await assert.rejects(members(scope), /membership unavailable/, failure);
+});
+
+test("a small Teams roster needs one live read, with paged fallback and no cached membership", async () => {
+  let calls = 0;
+  const rows = people.map(userId => ({ "@odata.type": "#microsoft.graph.aadUserConversationMember",
+    tenantId: tenant, userId }));
+  const chat = { id: destination, tenantId: tenant, chatType: "group", members: rows,
+    "members@odata.nextLink": undefined as string | undefined };
+  const roster = teamsRoster(async () => "delegated", async input => {
+    calls++;
+    return Response.json(String(input).endsWith("/members") ? { value: rows } : chat);
+  });
+  const scope = { tenant, actor: owner, destination };
+  assert.deepEqual(await roster(scope), people);
+  assert.equal(calls, 1);
+  chat.members = rows.slice(0, 1);
+  chat["members@odata.nextLink"] = "https://example.org/untrusted";
+  assert.deepEqual(await roster(scope), people);
+  assert.equal(calls, 3);
+  chat["members@odata.nextLink"] = undefined;
+  chat.members = [{...rows[0]!, tenantId: "other"}];
+  await assert.rejects(roster(scope), /membership unavailable/);
+  chat.members = Array(25).fill(rows[0]);
+  assert.deepEqual(await roster(scope), people);
+  assert.equal(calls, 6);
 });
 
 test("multiplayer collaboration in one durable assignment", async (t) => {

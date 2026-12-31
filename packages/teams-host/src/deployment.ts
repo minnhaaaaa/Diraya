@@ -19,6 +19,7 @@ import { access } from "./access.ts";
 import { execution } from "./actions.ts";
 import { purpose, type TeamsPolicy } from "./permissions.ts";
 import { configuredSources, personalChoices, personalGrant, personalSnapshot, type PersonalSource } from "./personal.ts";
+import { personalSettingsRequest } from "./personal-settings.ts";
 import { conversationIntent } from "./conversation.ts";
 import { interactions, withWatch } from "./interactions.ts";
 import { notice, signInCard, type Locale, type Notice, type Reply } from "./replies.ts";
@@ -91,6 +92,17 @@ export type Settings = {
 
 const maxQuestion = 2000;
 const greeting = /^(?:hi|hello|hey|مرحبا|مرحبًا|مرحباً|أهلا|أهلًا|أهلاً|السلام عليكم)\s*[.!?؟،,…]*$/iu;
+// A slow question can receive a plain status message. Do not imply that
+// commands, approval cards, sign-in, or a settings request start research.
+function question(session: Session, event: PrivateEvent) {
+  if (event.type !== "message" || session.purpose || session.greeting || session.offerPersonal) return false;
+  const text = session.intent ?? event.text;
+  if (session.to.group && /^\/ask\s+[1-9١-٩۱-۹][0-9٠-٩۰-۹]*\s+\S/iu.test(text)) return true;
+  if (session.intent || text.startsWith("/") || personalSettingsRequest(text) || greeting.test(text)) return false;
+  return /[?؟]$/u.test(text) ||
+    /^(?:who|what|when|where|why|which|how|ما|متى|أين|من|لماذا|كيف|هل|شو|وين)\s+\S/iu.test(text);
+}
+
 // Ask for a new sign-in early, so that access does not run out during an answer.
 const answerTime = 10 * 60_000;
 
@@ -108,6 +120,7 @@ export function teamsDeployment<Admin = Session>(
   const waiting = signIns(db, tenant, connectionName);
   const deliver = deliveries(db, tenant, settings.send, settings.timing);
   const sessions = new WeakSet<Session>();
+  const questions = new WeakSet<Session>();
   const enabled = async (actor: string) => (await eligible(tenant, actor)) === true;
   const allowText = async (text: string) => (await settings.allowText(text)) === true;
   const policy = settings.policy;
@@ -157,7 +170,7 @@ export function teamsDeployment<Admin = Session>(
     }
   }
 
-  async function open({ to, event, locale, timeZone }: Extract<Activity, { kind: "event" }>) {
+  async function open({ to, event, locale, timeZone }: Extract<Activity, { kind: "event" }>, received = Date.now()) {
     const command = !to.group && event.type === "message" && /^\/do\s+(\S+)\s+([\s\S]+)$/i.exec(event.text);
     const route =
       command && policy?.actions?.find((a) => a.key === command[1] && a.actors.includes(to.actor));
@@ -176,6 +189,11 @@ export function teamsDeployment<Admin = Session>(
       ...(policy && route ? { purpose: purpose(policy, route) } : {}),
     });
     sessions.add(session);
+    if (question(session, event)) {
+      questions.add(session);
+      const actor = to.actor;
+      deliver.whenSlow(to, locale, received, async () => await enabled(actor) && !!accounts.employee(actor));
+    }
     return { session, event };
   }
 
@@ -184,7 +202,7 @@ export function teamsDeployment<Admin = Session>(
     return !event.text ? "no_text" : event.text.length > maxQuestion ? "too_long" : null;
   }
 
-  async function begin(activity: Extract<Activity, { kind: "event" }>) {
+  async function begin(activity: Extract<Activity, { kind: "event" }>, received: number) {
     const { to, event, locale } = activity;
     const done = { status: 200 } as const;
     const refusal =
@@ -213,7 +231,7 @@ export function teamsDeployment<Admin = Session>(
       }
     }
     if (accounts.employee(to.actor, answerTime)) {
-      const verified = await open(activity);
+      const verified = await open(activity, received);
       return settings.acknowledgeEarly ? ({ status: 200, resume: verified } as const) : verified;
     }
     const resource = await oauth.resource(to, locale).catch((error: unknown) => {
@@ -360,6 +378,7 @@ export function teamsDeployment<Admin = Session>(
   }
 
   async function receive(request: Request) {
+    const received = Date.now();
     let activity: Activity | null;
     try {
       const caller = await verifyCaller(request.headers.get("authorization"), appId, keys);
@@ -382,23 +401,29 @@ export function teamsDeployment<Admin = Session>(
       if (activity.kind === "event") await tell(to, "not_enabled", activity.locale);
       return { status: 200 } as const;
     }
-    if (activity.kind === "event") return begin(activity);
+    if (activity.kind === "event") return begin(activity, received);
     return authenticate(activity);
   }
 
   const choicesCurrent = async ({ to, personalRevision }: Session) =>
     personalRevision === undefined || (await personalChoices(db, tenant, to.actor)).revision === personalRevision;
 
+  const interact = interactions(settings, sessions, deliver);
   const application: Pick<
     Deployment<Session, Admin>,
     "receive" | "deliverOnce" | "undelivered" | "interact"
   > = {
     receive,
-    interact: interactions(settings, sessions, deliver),
+    async interact(turn, service) {
+      const handled = await interact(turn, service);
+      if (typeof handled === "number") deliver.cancel(turn.session.to);
+      return handled;
+    },
     async deliverOnce(session, { status, card, reference, planRevision, privateEvidence, personalSources }) {
       try {
         const { to, locale, purpose } = session;
         if (!sessions.has(session) || to.group || to.tenant !== tenant) return null;
+        deliver.cancel(to);
         const background = settings.policy?.background;
         const watch =
           !purpose &&
@@ -428,8 +453,14 @@ export function teamsDeployment<Admin = Session>(
         return null;
       }
     },
-    undelivered: ({ to, locale }, status) =>
-      tell(to, status === "ignored" ? "no_assignment" : "interrupted", locale),
+    async undelivered(session, status) {
+      const { to, locale } = session;
+      const reason = status === "ignored" ? "no_assignment" : "interrupted";
+      // A slow question may already have used its notice slot. Its terminal
+      // failure must still reach the employee, once, in place of the answer.
+      if (!questions.has(session)) return tell(to, reason, locale);
+      await deliver(to, "reply", notice(reason, locale)).catch(error => report("delivery_failed", error));
+    },
   };
 
   return {

@@ -1039,21 +1039,8 @@ test("Microsoft 365 server integration with isolated Graph and model transports"
                 webLink: "https://outlook.office.com/mail/mail",
                 hasAttachments: false,
               });
-            if (path === "/search/query")
-              return Response.json({
-                value: [
-                  {
-                    hitsContainers: [
-                      {
-                        hits: [
-                          { resource: { id: "chat", chatId: "room" } },
-                          { resource: { id: "other", chatId: "outside" } },
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              });
+            if (path === "/chats/room/messages")
+              return Response.json({value:[{id:"chat", chatId:"room", messageType:"message", body}]});
             if (path === "/chats/room/messages/chat")
               return Response.json({
                 chatId: "room",

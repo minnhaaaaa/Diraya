@@ -313,12 +313,21 @@ export function orchestrator(
       if (history.length >= maxReplans) return "replans" as const;
     }
     const answers = new Map<Checkpoint, Claims>();
+    let audited: { step: Checkpoint; question: string; quote: string } | undefined;
     const deferred = new Set<Checkpoint>();
     const check = run.check;
     async function prepareModel() {
       await guard();
       await turn.background?.beforeModel();
-      await available.checkSource();
+      // For a private question over one library, recheck the source revision
+      // under read access. The live generation grant below covers that same
+      // library. Linked libraries must each retain their own generation check.
+      const privateSearch = !compare && !turn.group && !turn.background && turn.groupVersion === "0" &&
+        request.audience.length === 1 && request.audience[0] === request.actor &&
+        approved.objectiveVerification === "research" && !approved.documentIntents?.length &&
+        brief.interpretation?.intent === "question" && tools.includes("search") &&
+        tools.every(tool => tool === "search" || tool === "review");
+      await available.checkSource(privateSearch ? "read" : "generate");
       await authorize("generate", request);
       await check();
     }
@@ -442,7 +451,18 @@ export function orchestrator(
           const { result, receipt } = await research(
             step,
             focus,
-            (objective, receipt) => reader.answer(request, objective, receipt),
+            (objective, receipt) => {
+              // Only the unchanged, sole employee question can be audited at
+              // the same time as its claim. No plans, actions or replay data.
+              if (verifyObjective && approved.objectiveVerification === "research" &&
+                  !turn.group && !turn.background && !approved.documentIntents?.length &&
+                  !history.length && steps.length === 1 && !step.specialist &&
+                  (step.tool === "search" || isMessage(step.tool)) &&
+                  brief.interpretation?.intent === "question" && !brief.interpretation.explicitCompletion &&
+                  !brief.constraints.length && !brief.completionCheck && objective === brief.objective)
+                receipt.audit = { verifier: verifyObjective };
+              return reader.answer(request, objective, receipt);
+            },
             check,
             async () => {
               if (step.dependencies.length) await inputs(step);
@@ -475,6 +495,7 @@ export function orchestrator(
             if (result.status === "answered") {
               step.status = "verified";
               answers.set(step, result.claims);
+              if (receipt.audit?.supported) audited = { step, ...receipt.audit.supported };
             } else step.status = "conflict";
           } else {
             step.status = receipt.evidenceChanged ? "evidence_changed" : result.status;
@@ -766,6 +787,16 @@ export function orchestrator(
           ? { fingerprint: cached.fingerprint, checks: cached.checks }
           : undefined;
       const reused = !!receipt;
+      // collectResults has already reopened the evidence under current permissions.
+      // Require the identical complete source and still-current claim. Otherwise
+      // keep the independent objective check, including its budget and recheck.
+      if (!receipt && !cachedOnly && audited && steps.length === 1 && steps[0] === audited.step &&
+          results[0]?.claims?.length === 1 && input.requirements.length === 1 &&
+          input.requirements[0]!.text === audited.question && input.sources.length === 1 &&
+          !input.sources[0]!.partial && input.sources[0]!.text === audited.quote)
+        receipt = await validatedReceipt(db, { checks: [{
+          requirement: 1, verdict: "supported", gap: "", evidence: [{ source: 1, quote: audited.quote }],
+        }] }, input);
       if (!receipt) {
         if (!verifyObjective || cachedOnly) return { results, completion: unavailable };
         if (run.saved.calls >= approved.maxModelCalls)

@@ -105,8 +105,8 @@ export function capabilityDiscovery(
         [source, await messages.available(source, request, turn.check)] as const));
       for (const [source, stamp] of grants) if (stamp) stamps.set(source, stamp);
     }
-    async function checkSource() {
-      if (view && !(await view.connected("generate"))) throw new Error(stopped);
+    async function checkSource(action: "read" | "generate" = "generate") {
+      if (view && !(await view.connected(action))) throw new Error(stopped);
       if (!view && !stamps.size) throw new Error(stopped);
     }
     async function searchMessages(source: MessageSource, query: string) {
