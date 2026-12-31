@@ -130,14 +130,20 @@ function script(text: string) {
   if (latin) return "English";
 }
 
-const arabicOpeners = new Set(terms("ما ماذا كيف لماذا متى أين كم هل اشرح"));
+// Titles and quoted source passages can be much longer than the surrounding
+// sentence. Preserve the original text for retrieval, generation and auditing.
+function prose(text: string) {
+  const visible = readableText(text);
+  const outside = visible.replace(/"[^"]*"|“[^”]*”|«[^»]*»/gu, " ");
+  return /\p{L}/u.test(outside) ? outside : visible;
+}
 
-// A short question can contain a longer product name or a quoted phrase in the other script.
 function questionLanguage(question: string) {
-  const first = terms(question)[0] ?? "";
-  if (arabicOpeners.has(first)) return "Arabic";
-  if (/^(?:what|how|why|when|where|who|which|explain)$/u.test(first)) return "English";
-  return script(question);
+  // The Arabic question mark can disambiguate an unquoted title at
+  // the start. Otherwise prefer the opening script over a longer title.
+  const text = prose(question).replace(/^\s*(?:@[\p{L}\p{M}\p{N}_.-]+[,،:]?|[\p{L}\p{M}]+[,،:])\s+/u, "");
+  if (/\p{Script=Arabic}/u.test(text) && /؟\s*$/u.test(text)) return "Arabic";
+  return script(text.match(/\p{L}+/u)?.[0] ?? "");
 }
 
 export function answerLanguage(question: string) {
@@ -150,13 +156,25 @@ function universal(text: string) {
   );
 }
 
-export function needsTranslation(question: string, statement: string) {
+export function needsTranslation(question: string, statement: string, quote?: string) {
   const expected = questionLanguage(question);
-  return !!expected && script(statement) !== expected && /\p{L}/u.test(statement);
+  if (!expected || !/\p{L}/u.test(statement)) return false;
+  const text = prose(statement);
+  if (script(text) === expected) return false;
+  if (!quote) return true;
+
+  // A copied list of names can outweigh a short translated sentence. Ignore
+  // only intact spans present in the evidence when checking the prose language.
+  const names = expected === "Arabic"
+    ? /\p{Lu}[\p{Script=Latin}\p{M}'’-]*(?: +\p{Lu}[\p{Script=Latin}\p{M}'’-]*)*/gu
+    : /\p{Script=Arabic}[\p{Script=Arabic}\p{M}]*(?: +[\p{Script=Arabic}\p{M}]+)*/gu;
+  const originals = new Set(readableText(quote).match(names));
+  const remaining = text.replace(names, name => originals.has(name) ? " " : name);
+  return script(remaining) !== expected;
 }
 
 export function answerProblem(question: string, statement: string, quote: string) {
-  if (needsTranslation(question, statement)) return "wrong_language";
+  if (needsTranslation(question, statement, quote)) return "wrong_language";
   // Catch corrupted translations while allowing standalone product names, acronyms and identifiers.
   if (questionLanguage(question) === "Arabic") {
     for (const token of statement.match(/[\p{L}\p{M}]+/gu) ?? []) {

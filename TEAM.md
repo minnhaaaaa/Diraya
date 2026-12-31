@@ -727,6 +727,26 @@ Two returning employees in one Microsoft 365 trial connected their own accounts 
 
 **Offline follow-up.** A [single calendar event](packages/company-brain/src/meetings.ts) can supply the proposed time without another drafting call. The verifier still checks the original question, language, coverage and source. The [Teams test](packages/teams-host/test/signin.test.ts) covers ambiguous schedules, opt-out during verification and private failure replies. In a matched simulation the single-event path used two model calls and four calendar reads, down from three and five. Replaying three sets of measured model and calendar delays gave a median of 2.746 s against 4.564 s on the earlier code. Remote database, directory and Teams transit were simulated. These are offline measurements. Frozen installs, TypeScript checks and all 429 Company Brain and 188 Teams host tests passed. The follow-up needs a new authorised live trial.
 
+### Private retrieval and latency · 31 December 2026
+
+**Controlled comparison.** The same single-calendar-event question used 71 tenant registry reads, 86 employee preference reads and 220 top-level tenant database calls, compared with 145, 129 and 263 on [c33269c](https://github.com/minnhaaaaa/Diraya/commit/c33269c). The preference reads are included in the tenant total. Ten directory checks and four calendar reads remained in both cases. Parallel checks share a pending read only before I/O begins. The [Teams integration tests](packages/teams-host/test/signin.test.ts) withhold answers after a tenant revision change, employee withdrawal, message edit or attendance correction.
+
+Three paired replays used recorded calendar and model delays and injected 5 ms per registry and top-level database query. Median to the simulated final reply fell from 4.199 s to 3.863 s. The three pairs were 4.517 / 4.147, 4.199 / 3.863 and 3.819 / 3.485 s. These measurements exclude real directory and Teams transit.
+
+**Cloudflare Free with simulated Microsoft services.** The pilot used 20 requests across 11 private turns. Seven questions had evidence. Six returned correct cited answers, five within five seconds. Four other turns checked access denial and are excluded from the answer count. The timer covers the private message handler through the captured reply. No Azure services, real Graph reads or Teams delivery were involved.
+
+| Task | English | Arabic |
+|---|---:|---:|
+| Schedule, first pass | 2.452 s | 2.237 s |
+| Meeting chat, first pass | 2.927 s | Wrong source, answer withheld |
+| Meeting chat, after clarifying the source descriptions | — | 5.088 s |
+| Meeting chat, after the final read changes | 2.356 s | 3.804 s |
+
+The [interpreter](packages/company-brain/src/intake.ts) initially sent a date discussed in chat to the calendar. The verifier rejected it. After the correction both chat retests found the cited handover date. The first Arabic attendance denial appeared in English. Both retests after sharing the language detector returned Arabic. Frozen installs and TypeScript checks passed in both packages. All 440 Company Brain tests and 190 Teams host tests passed. An offline replay of the eleven captured provider turns also passed, including safe handling of the earlier wrong-source response. Only controlled [attendance reports](packages/company-brain/test/meetings.test.ts) established participant names. No live roster was obtained.
+
+- [ ] **Minha** — In an authorised tenant, verify both employees receive cited chat answers in English and Arabic within five seconds. Check a named chat, a one-to-one chat, an unnamed topic search, an organiser report and an invitee without report access. Open every citation. Record all failed or late attempts. Confirm that disabling either meeting or chat access stops meeting chat retrieval.
+- [ ] **Minha** — Recheck [scoped conversation selection](packages/company-brain/test/scoped-chat.test.ts) against Graph, including title filtering, duplicate names, changes to a post and denial of general Microsoft Search. Do not count sign-in, progress or denied access as an answer.
+
 ### Private chat and meetings · 31 December 2026
 
 **Live trial.** Two employees independently connected one named Teams group in private chats. Both retrieved the expected reference with a link to the original post. Test 2 opened the post. Before the routing fixes there were access prompts, pauses and failed attempts, including a question without a question mark. A PDF control took 11.382 seconds. Test 2 turned personal sources off and the repeat returned no private fact or link. Test 1’s preference remained saved after shutdown. The trial grant was removed.
@@ -744,3 +764,26 @@ The [private intake checks](packages/company-brain/test/semantic-intake.test.ts)
 
 - [ ] **Minha** — Retest the new first-use flow and actual final answer times for two employees with different access, informal unpunctuated questions and mixed English and Arabic. Check no first question gets lost. Compare a personal chat, meeting chat, channel, email and PDF to the source that opens. Withdraw a grant during verification.
 - [ ] **Teammate** — With tenant approval, apply the [migration and connection setup](packages/teams-host/README.md#employee-connection-setup). Verify an invited employee and an organiser separately. Compare actual times and names with the official report and test an invitee who never joined. Confirm that disabling either meetings or private chats blocks meeting messages. Keep participation details private.
+
+### Connection continuity and mail
+
+**31 December 2026 · Offline verification.** The checks below used local PostgreSQL-compatible storage and simulated provider and Teams responses. They did not sign in to live sources or send an email. Azure remained off.
+
+| Check | Evidence |
+|---|---|
+| [Private introductions and confirmations](packages/teams-host/test/signin.test.ts) | An English or Arabic introduction keeps the original question. An account confirmation goes only to the original private chat. Opt-out stops a late confirmation. |
+| [Encrypted renewal](packages/teams-host/test/source-connections.test.ts) | Twenty-five simulated accounts made 200 simultaneous lookups on a fresh host. The 22 authorised accounts received 176 correct grants after 22 renewals. The 24 lookups from three excluded accounts all failed closed. A separate test changed the employee’s choices during renewal. |
+| [Organisation updates](packages/company-brain/test/enrolment.test.ts) | A retention edit preserved the connection. Changing the audience and changing it back left the original connection invalid. A different directory could not use the same saved credential. |
+| [Teams chats and channels](packages/company-brain/test/teams-volume.test.ts) | A search selected one peer from 250 chat records and a post on the third page. A duplicate name, a changed continuation and lost access blocked disclosure. Approved channels from different teams shared the shortlist. |
+| [Meeting evidence](packages/company-brain/test/meetings.test.ts) | One requested meeting appeared behind 999 unrelated calendar events. A long report for 300 participants kept verified counts and times without claiming to have a complete roster. |
+| [Mail search](packages/company-brain/test/mail-search.test.ts) | Outlook and Gmail each had 30 candidates. Both selected the last message by participant and opened only that body. The [private Teams workflow](packages/teams-host/test/signin.test.ts) proposed approved recipients, required a separate approval, checked Sent Items and answered a follow-up from the original. It rejected recipient changes, expired decisions, withdrawn access and repeat attempts. |
+| [SharePoint](packages/company-brain/test/sharepoint-volume.test.ts) | The reader filtered 1,002 pages for 101 readers. One excluded reader blocked generation. A changed file invalidated the old citation. Reindexing restored the correct page. |
+
+**Timing scope.** In a controlled comparison of the same sent-mail question, three fallback runs made 321 membership checks each. Three self-service runs made 11 membership checks and 73 registry reads each. Both required five Outlook requests and two model stages. These are simulated call counts. A five-second answer in the employee’s Teams client remains an open release check.
+
+**Corrections.** An early Slack test caught an unnecessary field on a returned grant. Two provider tests rejected the new startup query because their database doubles knew only the old table checks. The grant shape and test doubles were corrected. The upgrade check applies the Teams schema twice and confirms old choices gain no credentials.
+
+**Final checks.** Frozen installs and TypeScript checks passed with Node 24.15.0, pnpm 10.31.0 and Poppler 26.01.0. All 456 Company Brain and 199 Teams host tests passed with no skips. Eleven separate replays of the earlier pilot responses matched their expected outcomes. No new AI requests were made.
+
+- [ ] With approval for a Test 2 session, apply the [tenant migration](packages/teams-host/README.md#employee-connection-setup), connect once and repeat a cited lookup after an app restart. Confirm the first question, account notification, disconnect and revoked access in Teams.
+- [ ] Compare private chat, channel, meeting, Outlook and SharePoint results to originals. Measure the final answer from the employee’s message through Teams delivery. Only use an approved test destination for a live send. Verify a separate approved Workspace mailbox before testing Gmail.

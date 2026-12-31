@@ -45,13 +45,15 @@ export async function permittedResources(settings: Settings, source: PersonalSou
 
 // Only for an internal grant comparison. The caller cannot use the
 // metadata to read a message. External reads always require personalGrant.
-export async function microsoftPermission(settings: Settings, actor: string,
-  source: Exclude<PersonalSource, "gmail" | "slack">, expectedSelection?: string) {
+export async function personalPermission(settings: Settings, actor: string,
+  source: PersonalSource, expectedSelection?: string) {
   if (!settings.enrolled) return null;
   const grant = await resolveGrant(settings, actor, source, settings.enrolled, expectedSelection);
   if (!grant) return null;
-  const { tenant, resources, revision } = grant;
-  return { tenant, actor, resources, revision };
+  const { tenant, resources, revision, subject, workspace, privateChannels } = grant;
+  // The provider identity binds external metadata comparisons to the same
+  // account as the next delegated request. Never expose a token or write scope.
+  return { tenant, actor, resources, revision, subject, workspace, privateChannels };
 }
 
 export function personalGrant(settings: Settings, actor: string, source: PersonalSource, expectedSelection?: string) {

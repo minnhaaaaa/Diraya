@@ -124,7 +124,8 @@ export function capabilityDiscovery(
       if (!messages || !stamp) throw new Error(stopped);
       const hint = brief.interpretation?.lookup;
       const meeting = hint?.source === source ? hint : undefined;
-      const pages = await messages.search(source, request, turn.check, query, stamp, true, meeting, policy.tools.includes("teamsMeetings"));
+      const pages = await messages.search(source, request, turn.check, query, stamp, true, meeting,
+        policy.tools.includes("teamsMeetings"), brief.objective);
       for (const page of pages.values())
         for (const value of [page.title, page.url, page.quote])
           if ((await turn.allowed(value)) !== true) throw new Error(stopped);

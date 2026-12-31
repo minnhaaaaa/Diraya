@@ -32,7 +32,7 @@ test("private card shows only the caller's saved choices and connection state", 
   const to = { tenant: "org", actor: "owner", conversation: "private" } as Parameters<typeof personalPrompt>[1];
   const text = JSON.stringify(await personalPrompt(settings, to, "en"));
   assert.match(text, /Teams chats \(connected\)/);
-  assert.match(text, /Outlook email \(reconnect\)/);
+  assert.match(text, /Outlook email \(check connection\)/);
   assert.match(text, /Gmail \(off\)/);
   assert.doesNotMatch(text, /private-token|room-private|wrong-user|org\.example/);
   assert.deepEqual(checked.sort(), ["owner-outlook", "owner-teams"]);

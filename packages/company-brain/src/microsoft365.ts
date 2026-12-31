@@ -58,7 +58,7 @@ export type Microsoft365Options<Session, AdminSession = Session> = {
     opening: (
       identity: TeamsIdentity,
       session: Session,
-    ) => Promise<{ purpose: string; expiresAt: Date | null } | null>;
+    ) => Promise<{ purpose: string; expiresAt: Date | null; offerMail?: boolean } | null>;
     execution?: ExecutionOptions;
     authorizeBackground?: BackgroundOptions["authorize"];
     collaboration?: Omit<CollaborationOptions, "chat" | "members"> & {
@@ -76,7 +76,7 @@ export type Microsoft365Options<Session, AdminSession = Session> = {
 
 type Target = Readonly<Pick<TeamsIdentity, "tenant" | "actor" | "conversation" | "activity">>;
 export type PrivateReply =
-  | { status: "unavailable" | "ignored" | "sources" | "share_preview" | "in_progress" }
+  | { status: "unavailable" | "ignored" | "sources" | "share_preview" | "mail_choice" | "in_progress" }
   | {
       status: ExecutionResult["status"];
       target: Target;
@@ -242,6 +242,7 @@ export function microsoft365<Session, AdminSession = Session>(
     guard: Check,
     others: string[] = [],
     shutdown?: AbortSignal,
+    independentReads = false,
   ) {
     const check = coalesceChecks(async () => {
       await guard();
@@ -255,12 +256,19 @@ export function microsoft365<Session, AdminSession = Session>(
     const source = library(drive, selected, check, shutdown);
     const brain = companyBrain({
       ...settings,
+      independentReads,
       library: source,
       linkedLibraries: others
         .filter((id) => selected.resources.includes(id))
         .map((id) => library(id, selected, check)),
       authorize: async (scope, action, request) => {
         if (scope.tenant !== tenant) return false;
+        // On an authenticated read-only turn these start together so the
+        // session and assignment see one tenant check. No decision is cached.
+        if (independentReads && action === "read" && request?.audience.length === 1) {
+          const [allowed] = await Promise.all([settings.authorize(scope, action, request), guard()]);
+          return allowed === true;
+        }
         const allowed = await settings.authorize(scope, action, request);
         // Ordinary reads also check the source generation. Recheck the full
         // selection before model use, Graph grants, mutations and disclosure.
@@ -298,6 +306,8 @@ export function microsoft365<Session, AdminSession = Session>(
         selected,
         employee,
         configured.filter((id) => id !== drive),
+        undefined,
+        parallelMemoryChecks && identity.kind === "personal",
       ),
     };
   }
@@ -399,6 +409,10 @@ export function microsoft365<Session, AdminSession = Session>(
           expiresAt: metadata.expiresAt,
         });
         if (intake.status !== "ready") return intake;
+        // The host can only offer its own destinations for this saved intake.
+        // No execution or discovery occurs until the employee makes a choice.
+        if (metadata.offerMail && intake.assignment.interpretation?.mailChoice)
+          return { status: "mail_choice" };
         ref = intake.assignment;
         // Do not reload a private assignment just to rule out the PDF accelerator.
         lookup = !intake.replayed;

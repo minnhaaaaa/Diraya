@@ -284,14 +284,20 @@ export async function claim(
  AND (($4::bigint=0 AND a.owner_id=$7) OR EXISTS (
  SELECT 1 FROM assignment_groups g WHERE g.tenant=a.tenant AND g.assignment=a.id
  AND g.revision=a.revision AND g.version=$4 AND g.status='active' AND $7=ANY(g.audience))))`;
-  async function check() {
+  async function check(also?: () => Promise<void>) {
     // A private run already verifies owner, revision, expiry and lease.
     // Check the conversation and withdrawal in that same database snapshot.
     // Watches and groups have their own additional live audience checks.
     const chat =
       !turn.background && !turn.group && turn.groupVersion === "0" ? turn.privateAccess : undefined;
-    if (chat) await chat.authorize();
-    else await turn.check();
+    // Start independent read-only checks together. The lease query must
+    // still follow all of them, including any slower policy lookup.
+    if (chat?.parallelMemoryChecks && also) await Promise.all([chat.authorize(), also()]);
+    else {
+      if (chat) await chat.authorize();
+      else await turn.check();
+      await also?.();
+    }
     const personal = chat
       ? ` AND EXISTS (
       SELECT 1 FROM assignments a JOIN assignment_revisions r

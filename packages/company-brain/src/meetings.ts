@@ -9,6 +9,7 @@ export type MeetingSearch = {
 };
 
 const calendar = "/me/calendar";
+const calendarPageSize = 1000;
 const meetings = "/me/onlineMeetings";
 const fields = "id,changeKey,subject,start,end,isCancelled,isOnlineMeeting,onlineMeetingProvider,onlineMeeting";
 const windowMs = 30 * 86_400_000;
@@ -51,18 +52,58 @@ function overlaps(event: Occurrence, report: Report) {
   return start < event.end && end > event.start;
 }
 
+type Session = { meeting: string; report: string | string[] };
+const maxSessions = 3;
+
+function reportIds(report: unknown): report is Session["report"] {
+  return identifier(report) || (Array.isArray(report) && report.length > 1 && report.length <= maxSessions &&
+    report.every(identifier) && new Set(report).size === report.length);
+}
+
+function distinct(reports: Report[]) {
+  return reports.every((row, i) => !i || utc(row.meetingStartDateTime) >= utc(reports[i - 1]!.meetingEndDateTime));
+}
+
+function timeRange(start: number, end: number, ar: boolean) {
+  return new Intl.DateTimeFormat(ar ? "ar-AE-u-nu-latn" : "en-GB", {
+    timeZone: "UTC", day: "numeric", month: "short", year: "numeric", hourCycle: "h23",
+    hour: "2-digit", minute: "2-digit",
+    ...(start % 60_000 || end % 60_000 ? { second: "2-digit" } : {}),
+    ...(start % 1000 || end % 1000 ? { fractionalSecondDigits: 3 } : {}),
+  }).formatRange(start, end);
+}
+
+// Keep the parsed roster bound to this exact live read. It must not travel
+// in citation metadata when only the link and title are shared.
+type Roster = { start: number; end: number; names: string[] };
+const rosters = new WeakMap<ExternalHit["page"], Roster[]>();
+
+// Never add counts across sessions. The same person may rejoin the meeting.
+export function attendanceClaim(question: string, page: ExternalHit["page"]) {
+  const attendance = rosters.get(page);
+  if (!attendance || page.source !== "teamsMeetings" || page.partial || page.sharedExcerpt) return;
+  const ar = answerLanguage(question) === "Arabic";
+  const list = new Intl.ListFormat("en");
+  const sessions = attendance.map(({ start, end, names }) => {
+    const range = timeRange(start, end, ar);
+    return ar
+      ? range + " UTC — «" + names.join("، ") + "» (العدد " + names.length + ")"
+      : range + " UTC — " + list.format(names) + " (" + names.length + (names.length === 1 ? " participant)" : " participants)");
+  });
+  const statement = ar
+    ? "سُجّل الحضور في اجتماع «" + page.title + "» يوم " + sessions.join("، ") + "."
+    : "Teams recorded attendance for “" + page.title + "” on " + sessions.join(". ") + ".";
+  if (answerProblem(question, statement, page.quote)) return;
+  return { statement, evidence: 1, quote: page.quote };
+}
+
 // Use only a calendar record freshly reopened by the connector. The verifier
 // still has to establish that the schedule answers the entire question.
 export function scheduleClaim(question: string, page: ExternalHit["page"]) {
   if (page.source !== "teamsMeetings" || !page.schedule || page.partial || page.sharedExcerpt) return;
   const { start, end } = page.schedule;
   const ar = answerLanguage(question) === "Arabic";
-  const range = new Intl.DateTimeFormat(ar ? "ar-AE-u-nu-latn" : "en-GB", {
-    timeZone: "UTC", day: "numeric", month: "short", year: "numeric", hourCycle: "h23",
-    hour: "2-digit", minute: "2-digit",
-    ...(start % 60_000 || end % 60_000 ? { second: "2-digit" } : {}),
-    ...(start % 1000 || end % 1000 ? { fractionalSecondDigits: 3 } : {}),
-  }).formatRange(start, end);
+  const range = timeRange(start, end, ar);
   const statement = ar
     ? "الموعد المقرر لاجتماع «" + page.title + "» هو " + range + " بالتوقيت العالمي (UTC)."
     : "The calendar lists “" + page.title + "” for " + range + " UTC.";
@@ -83,15 +124,16 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
     const at = now(), future = when === "next";
     const params = new URLSearchParams({
       startDateTime: iso(future ? at : at - windowMs), endDateTime: iso(future ? at + windowMs : at),
-      $select: attendance ? fields + ",isOrganizer" : fields, $top: "100",
+      $select: attendance ? fields + ",isOrganizer" : fields, $top: String(calendarPageSize),
     });
     const path = calendar + "/calendarView";
     const phrase = terms(subject).join(" ");
     need(!subject.trim() || phrase);
     const matches = new Map<string, Occurrence>();
+    const cursors = new Set<string>();
     for (let page = 0; page < 3; page++) {
       const data = await get(path + "?" + params);
-      need(Array.isArray(data?.value) && data.value.length <= 100);
+      need(Array.isArray(data?.value) && data.value.length <= calendarPageSize);
       for (const row of data.value) {
         const event = occurrence(row);
         if (!event || (future ? event.start <= at || event.start > at + windowMs :
@@ -105,7 +147,8 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
       need(page < 2 && next.origin === "https://graph.microsoft.com" && !next.username &&
         !next.password && !next.hash && next.pathname === "/v1.0" + path);
       const cursor = [...next.searchParams].filter(([key]) => /^\$skip(token)?$/i.test(key));
-      need(cursor.length === 1 && cursor[0]?.[1]);
+      need(cursor.length === 1 && cursor[0]?.[1] && !cursors.has(cursor[0][1]));
+      cursors.add(cursor[0][1]);
       for (const key of [...params.keys()]) if (/^\$skip(token)?$/i.test(key)) params.delete(key);
       params.set(...cursor[0]);
     }
@@ -114,8 +157,8 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
     return selected.slice(0, when === "recent" ? 3 : 1);
   }
 
-  // A recurring Teams link can have many reports. Only a unique session
-  // overlapping this exact calendar occurrence can establish attendance.
+  // Graph creates one report each time a call ends. Only consider separate
+  // sessions on this calendar occurrence, even when the join URL recurs.
   async function actual(event: Occurrence) {
     if (!event.join) return;
     need(typeof event.join === "string" && event.join.length <= 8192);
@@ -130,47 +173,72 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
     if (/@thread\.(?:tacv2|skype)$/i.test(meeting.chatInfo?.threadId ?? "")) return;
     const reports = await get(meetings + "/" + segment(meeting.id) + "/attendanceReports");
     need(Array.isArray(reports?.value) && reports.value.length <= 50 && !reports["@odata.nextLink"]);
-    const sessions = reports.value.filter((report: Report) => overlaps(event, report));
-    if (sessions.length !== 1) return;
-    return { meeting: meeting.id as string, report: sessions[0].id as string };
+    const sessions: Report[] = reports.value.filter((report: Report) => overlaps(event, report))
+      .sort((a: Report, b: Report) => utc(a.meetingStartDateTime) - utc(b.meetingStartDateTime));
+    const report = sessions.length === 1 ? sessions[0]!.id : sessions.map(s => s.id);
+    if (!reportIds(report) || !distinct(sessions)) return;
+    return { meeting: meeting.id as string, report };
   }
 
-  async function hit(event: Occurrence, session?: { meeting: string; report: string }): Promise<ExternalHit> {
+  async function hit(event: Occurrence, session?: Session): Promise<ExternalHit | undefined> {
     const { id, title, start, end, version } = event;
     const lines = [title, "Scheduled (UTC) " + iso(start) + " to " + iso(end) + "."];
     let partial = false;
+    const attendance: Roster[] = [];
+    const summaries: string[] = [];
     if (session) {
-      const detail = await get(meetings + "/" + segment(session.meeting) + "/attendanceReports/" +
-        segment(session.report) + "?$expand=attendanceRecords");
-      need(detail?.id === session.report && overlaps(event, detail));
-      const count = detail.totalParticipantCount;
-      need(Number.isSafeInteger(count) && count >= 0 && Array.isArray(detail.attendanceRecords));
-      lines.push("Teams attendance report. Actual start (UTC) " + iso(utc(detail.meetingStartDateTime)) +
-        ". Actual end (UTC) " + iso(utc(detail.meetingEndDateTime)) + ". Participant count " + count + ".");
-      const names: string[] = [];
-      for (const entry of detail.attendanceRecords) {
-        const name = entry?.identity?.displayName;
-        if (typeof name === "string" && name.trim() && name.length <= 160)
-          names.push(readableText(name).trim().replace(/\s+/gu, " "));
+      const ids = [session.report].flat();
+      const records = await Promise.all(ids.map(report => get(
+        meetings + "/" + segment(session.meeting) + "/attendanceReports/" +
+        segment(report) + "?$expand=attendanceRecords",
+      )));
+      need(distinct(records));
+      for (const [i, detail] of records.entries()) {
+        need(detail?.id === ids[i] && overlaps(event, detail));
+        const count = detail.totalParticipantCount;
+        need(Number.isSafeInteger(count) && count >= 0 && Array.isArray(detail.attendanceRecords));
+        const start = utc(detail.meetingStartDateTime), end = utc(detail.meetingEndDateTime);
+        const summary = "Teams attendance report. Actual start (UTC) " + iso(start) +
+          ". Actual end (UTC) " + iso(end) + ". Participant count " + count + ".";
+        summaries.push(summary);
+        lines.push(summary);
+        const names: string[] = [];
+        for (const entry of detail.attendanceRecords) {
+          const name = entry?.identity?.displayName;
+          if (typeof name !== "string" || name.length > 160 || /[@<>]/u.test(name)) continue;
+          const clean = readableText(name).trim().replace(/\s+/gu, " ");
+          if (clean) names.push(clean);
+        }
+        const incomplete = names.length !== count || !!detail["attendanceRecords@odata.nextLink"];
+        if (incomplete) {
+          partial = true;
+          lines.push("The attendee names are incomplete.");
+        } else if (names.length) {
+          lines.push("Recorded attendees " + names.sort().join(", ") + ".");
+          attendance.push({ start, end, names });
+        }
       }
-      partial = names.length !== count || !!detail["attendanceRecords@odata.nextLink"];
-      const list = "Recorded attendees " + names.sort().join(", ") + ".";
-      if (lines.join("\n").length + list.length > 2300) partial = true;
-      else if (names.length) lines.push(list);
-      if (partial) lines.push("The attendee names are incomplete.");
     } else {
       lines.push("Calendar schedule only. Actual times and attendance are unknown.");
     }
     const text = lines.join("\n");
+    // Keep per-session counts and timestamps when a full roster won't fit.
+    // Never send a prefix of a roster as evidence. Hash the entire record
+    // so even an omitted name changing invalidates the previous reference.
+    const quote = text.length <= 2400 ? text :
+      [...lines.slice(0, 2), ...summaries, "The full attendee list is too long to include."].join("\n");
     // No join links, names, subject or credentials in the stored reference.
     const binding = hash([version, session?.meeting, session?.report]);
     const key = Buffer.from(JSON.stringify([id, binding, session?.meeting, session?.report])).toString("base64url");
-    return { ref: { chat: "", id: key }, page: {
+    need(key.length <= 10000);
+    const page: ExternalHit["page"] = {
       source: "teamsMeetings", title, version: hash([key, text]), page: 1,
       ...(!session ? { schedule: { start, end } } : {}),
       url: safeUrl("https://outlook.office365.com/calendar/item/" + segment(id), "outlook"),
-      quote: text.slice(0, 2400), partial: partial || text.length > 2400,
-    } };
+      quote, partial: partial || text.length > 2400,
+    };
+    if (session && !page.partial && attendance.length === [session.report].flat().length) rosters.set(page, attendance);
+    return { ref: { chat: "", id: key }, page };
   }
 
   async function search(query: string, options: MeetingSearch = {}): Promise<ExternalHit[]> {
@@ -201,7 +269,7 @@ export function meetingReader(http: typeof fetch, grant: () => Promise<string>, 
     need(Array.isArray(data) && data.length === 4);
     const [id, version, meeting, report] = data;
     need(identifier(id) && typeof version === "string" && /^[a-f0-9]{64}$/.test(version) &&
-      ((meeting === null && report === null) || (identifier(meeting) && identifier(report))));
+      ((meeting === null && report === null) || (identifier(meeting) && reportIds(report))));
     const event = occurrence(await get(calendar + "/events/" + segment(id) + "?$select=" + fields + (meeting ? ",isOrganizer" : "")));
     if (!event || event.id !== id || hash([event.version, meeting, report]) !== version) return;
     if (meeting && event.isOrganizer === false) throw new GraphForbidden("Attendance report restricted");

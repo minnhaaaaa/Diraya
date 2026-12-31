@@ -208,8 +208,12 @@ export function assignmentMemory({ db, chat, current, authorize, allowText, para
     resume,
     screen: screenText,
     guard: async (id) => {
-      await guard("start");
-      if (id) await guard(["read", "orchestrate", "answer"], id);
+      if (id && parallelMemoryChecks) {
+        await Promise.all([guard("start"), guard(["read", "orchestrate", "answer"], id)]);
+      } else {
+        await guard("start");
+        if (id) await guard(["read", "orchestrate", "answer"], id);
+      }
     },
     save: async (tx, ref, activity, brief, interpretation) => {
       await insert(tx, tenant, ref, activity, { ...instruction(brief), interpretation });

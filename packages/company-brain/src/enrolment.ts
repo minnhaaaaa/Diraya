@@ -24,7 +24,18 @@ export type Configuration = {
   retentionDays: string;
   indexRequested: boolean;
 };
-type Installation = Configuration & { password: string; database?: string; rollout?: Rollout };
+type Installation = Configuration & { password: string; database?: string; rollout?: Rollout; sourceVersion?: number };
+
+// Updating a model, retention period or label must not invalidate personal
+// sign-in. Changing who can use the service or the scope of private sources
+// starts a new consent boundary, even if the change is later reversed.
+function privateAccess(c: Configuration) {
+  const p = c.work?.policy;
+  const ids = (rows?: { id: string }[]) => rows?.map(row => row.id).sort() ?? [];
+  return JSON.stringify([c.audience, ids(c.employees), p?.personalChats, ids(p?.chats), ids(p?.channels),
+    p?.teamsMeetings, p?.outlook, p?.gmail, p?.gmailDomain, ids(p?.slack),
+    p?.actions?.filter(a => a.mail) ?? []]);
+}
 type Phase = Extract<SetupView, { state: "admin" }>["phase"];
 type Row = {
   tenant: string; version: number; phase: Phase; organisation: string;
@@ -121,6 +132,20 @@ export function enrolments(db: Database, secret: string, capacity: number) {
   return {
     get,
     watches,
+    // Only hand the foreground host an operation bound to its installation.
+    // A deployment restart keeps this binding. A replacement tenant does not.
+    sourceVault(r: Revision) {
+      const aad = (binding: string) =>
+        Buffer.from(JSON.stringify(["diraya/personal/v1", r.tenant, r.version, binding]));
+      return {
+        seal(binding: string, json: string) { return encrypt(aad(binding), json); },
+        open(binding: string, envelope: string): string {
+          const value = decrypt(aad(binding), envelope);
+          if (typeof value !== "string") throw new Error("Invalid connection");
+          return value;
+        },
+      };
+    },
     async register(tenant: string, organisation: string) {
       await db.query(`INSERT INTO diraya_enrolments (tenant,organisation)
         VALUES ($1,$2) ON CONFLICT (tenant) DO NOTHING`, [tenant, organisation]);
@@ -140,6 +165,8 @@ export function enrolments(db: Database, secret: string, capacity: number) {
             old.drive !== config.drive || old.host !== config.host)) return "invalid";
         const data: Installation = {
           ...config, password: old?.password ?? randomBytes(32).toString("base64url"), database: old?.database,
+          sourceVersion: old && privateAccess(old) === privateAccess(config)
+            ? old.sourceVersion ?? version : version + 1,
           rollout: begin(config, old),
         };
         // PostgreSQL delivers the empty hint only after commit. No tenant data

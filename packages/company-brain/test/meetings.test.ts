@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GraphForbidden } from "../src/microsoft.ts";
-import { meetingReader, scheduleClaim } from "../src/meetings.ts";
+import { attendanceClaim, meetingReader, scheduleClaim } from "../src/meetings.ts";
 
 const calendar = "/v1.0/me/calendar/calendarView";
 const lookup = "/v1.0/me/onlineMeetings";
@@ -22,6 +22,8 @@ function fixture() {
   const paths: string[] = [];
   const state = {
     event: structuredClone(event), events: [event], sessions: [session],
+    second: undefined as undefined | (typeof session & { totalParticipantCount: number;
+      attendanceRecords: { identity: { displayName: string } }[] }),
     thread: "19:meeting_ex@thread.v2", link: joinUrl, deny: false, grants: 0, current: true,
     revokeAfterList: false, next: "", detail: { ...session, totalParticipantCount: 2, attendanceRecords: [
       { identity: { displayName: "Employee A" }, emailAddress: "hidden@example.test" },
@@ -48,6 +50,7 @@ function fixture() {
       return Response.json({ value: [{ id: "meeting-1", joinWebUrl: state.link, chatInfo: { threadId: state.thread } }] });
     }
     if (path === reports) return Response.json({ value: state.sessions });
+    if (path === reports + "/report-2" && state.second) return Response.json(state.second);
     assert.equal(path, reports + "/report-1");
     assert.equal(url.searchParams.get("$expand"), "attendanceRecords");
     return state.deny ? new Response(null, { status: 403 }) : Response.json(state.detail);
@@ -99,6 +102,46 @@ test("one report is bound to the right occurrence and each reopen uses fresh del
   const before = paths.length;
   await assert.rejects(reader.reopen(hit.ref), /Revoked/);
   assert.equal(paths.length, before);
+});
+
+test("separate resumed sessions retain their own timestamps, counts and names on every read", async () => {
+  const { reader, paths, state } = fixture();
+  const resumed = { id: "report-2", meetingStartDateTime: "2026-12-10T10:58:00Z",
+    meetingEndDateTime: "2026-12-10T11:03:00Z" };
+  state.sessions.unshift(resumed);
+  state.second = { ...resumed, totalParticipantCount: 1, attendanceRecords: [
+    { identity: { displayName: "Employee A" } },
+  ] };
+  const [hit] = await reader.search("monthly", { when: "latest", details: "attendance" });
+  assert.ok(hit);
+  assert.equal(hit.page.partial, false);
+  assert.match(hit.page.quote, /Participant count 2.*\nRecorded attendees Employee A, Employee B.*\n.*10:58:00.*Participant count 1/);
+  assert.doesNotMatch(hit.page.quote, /Participant count 3|Invited only|hidden@/);
+  const claim = attendanceClaim("Who attended?", hit.page);
+  assert.match(claim!.statement, /Employee A and Employee B .*2 participants.*Employee A .*1 participant/);
+  const { quote, ...metadata } = hit.page;
+  assert.doesNotMatch(JSON.stringify(metadata), /Employee A|Employee B/);
+  assert.equal(attendanceClaim("Who attended?", { ...metadata, quote }), undefined);
+  assert.equal(attendanceClaim("Who attended?", { ...hit.page, sharedExcerpt: true }), undefined);
+  assert.deepEqual(paths, [calendar, lookup, reports, reports + "/report-1", reports + "/report-2"]);
+  assert.deepEqual(await reader.reopen(hit.ref), hit);
+  assert.doesNotMatch(Buffer.from(hit.ref.id, "base64url").toString(), /private|Employee|Monthly/);
+  state.second.meetingStartDateTime = "2026-12-10T10:50:00Z";
+  await assert.rejects(reader.reopen(hit.ref));
+  state.sessions = [session, state.second];
+  const before = paths.length;
+  assert.deepEqual(await reader.search("monthly", { details: "attendance" }), []);
+  assert.deepEqual(paths.slice(before), [calendar, lookup, reports]);
+});
+
+test("partial attendance never supplies a complete candidate and withdrawals leave no names", async () => {
+  const { reader, state } = fixture();
+  state.detail.attendanceRecords.pop();
+  const [partial] = await reader.search("monthly", { details: "attendance" });
+  assert.ok(partial?.page.partial);
+  assert.equal(attendanceClaim("Who attended?", partial.page), undefined);
+  state.current = false;
+  await assert.rejects(reader.reopen(partial.ref), /Revoked/);
 });
 
 test("scheduled info never implies attendance and needs no online meeting or report calls", async () => {
@@ -180,4 +223,32 @@ test("a withdrawn grant between calendar discovery and meeting lookup stops here
   state.revokeAfterList = true;
   await assert.rejects(reader.search("", { when: "latest", details: "attendance" }), /Revoked/);
   assert.deepEqual(paths, [calendar]);
+});
+
+test("a busy calendar can select a single match after 999 unrelated meetings in one page", async () => {
+  const { reader, paths, state } = fixture();
+  state.events = Array.from({ length: 999 }, (_, i) => ({ ...event, id: "event-" + i, subject: "Other " + i }));
+  state.events.push(event);
+  const [result] = await reader.search("مراجعة شهرية", { when: "latest" });
+  assert.equal(result?.page.title, event.subject);
+  assert.deepEqual(paths, [calendar]);
+  state.events.push({ ...event, id: "over" });
+  await assert.rejects(reader.search("monthly"));
+});
+
+test("a large attendance report retains its counts and times without exposing a truncated list of names", async () => {
+  const { reader, state } = fixture();
+  state.detail.totalParticipantCount = 300;
+  state.detail.attendanceRecords = Array.from({ length: 300 }, (_, i) => ({
+    identity: { displayName: "Participant " + i }, emailAddress: "hidden@example.test",
+  }));
+  const [hit] = await reader.search("monthly", { details: "attendance" });
+  assert.ok(hit);
+  assert.match(hit.page.quote, /Actual start .*10:02:00.*10:57:00.*Participant count 300/);
+  assert.doesNotMatch(hit.page.quote, /Participant \d|hidden@/);
+  assert.equal(hit.page.partial, true);
+  assert.equal(attendanceClaim("Who attended?", hit.page), undefined);
+  assert.deepEqual(await reader.reopen(hit.ref), hit);
+  state.detail.attendanceRecords[17]!.identity.displayName = "Renamed person";
+  assert.notEqual((await reader.reopen(hit.ref))?.page.version, hit.page.version);
 });

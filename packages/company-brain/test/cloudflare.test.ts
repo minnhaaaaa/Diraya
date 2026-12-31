@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cloudflareModel, workersAI } from "../src/cloudflare.ts";
+import { scheduleClaim } from "../src/meetings.ts";
 
 test("the free model uses one account for multilingual retrieval, grounded answers and verification", async () => {
   const account = "e".repeat(32);
@@ -60,6 +61,34 @@ test("mixed-language terminology comes from the question and evidence, never the
   const text = "The data sync service runs every day.";
   const claims = await model.generate("متى تعمل خدمة Data Sync مقارنةً بخدمة Unknown Product؟", [{ id: 10, text }]);
   assert.equal(claims[0]?.quote, text);
+});
+
+test("a mixed-language calendar reply reaches one independent Arabic audit with its source time intact", async () => {
+  const title = "Quarterly Programme Coordination Meeting";
+  const question = "شو كان موعد " + title;
+  const start = "2026-10-04T09:01:00.000Z", end = "2026-10-04T09:38:00.000Z";
+  const quote = title + "\nScheduled (UTC) " + start + " to " + end + ".";
+  const claim = scheduleClaim(question, {
+    source: "teamsMeetings", title, quote, url: "https://outlook.office365.com/calendar/item/1",
+    page: 1, version: "v1", partial: false, schedule: { start: Date.parse(start), end: Date.parse(end) },
+  });
+  assert.ok(claim);
+  assert.ok(claim.statement.includes(title));
+  assert.match(claim.statement, /09:01.*09:38.*UTC/u);
+  const stages: string[] = [];
+  const model = workersAI("a".repeat(32), async () => "test-only", async (_, init) => {
+    const { messages } = JSON.parse(String(init?.body));
+    assert.ok(!messages[0].content.includes(title));
+    assert.deepEqual(JSON.parse(messages[1].content), {
+      question, answer_language: "Arabic", answer: claim.statement, source: quote,
+    });
+    const response = { language: "valid", support: "yes", coverage: "complete" };
+    return Response.json({ success: true, result: { response } });
+  }, stage => stages.push(stage));
+  const audit = { verifier: model.verifyObjective! };
+  assert.deepEqual(await model.verify(question, [claim], audit), [true]);
+  assert.deepEqual(audit, { verifier: model.verifyObjective, supported: { question, quote } });
+  assert.deepEqual(stages, ["check_evidence"]);
 });
 
 test("only an explicit numbered abstention signals missing evidence", async () => {

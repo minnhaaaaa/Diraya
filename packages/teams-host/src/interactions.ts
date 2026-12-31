@@ -1,5 +1,6 @@
 import { progressReply, resultReply, sourcesReply } from "./chat.ts";
 import { groupDiscovery } from "./group-discovery.ts";
+import { mailChoice } from "./mail-choice.ts";
 import { collaborationCards, type Deployment, type SharedRef } from "@diraya/company-brain";
 import type { Session, Settings } from "./deployment.ts";
 import type { deliveries } from "./deliveries.ts";
@@ -71,9 +72,10 @@ export function interactions<Admin>(
     const content = text.replace(/^\S+\s+\S+\s*/, "").trim();
     const send = async (reply: Reply, outcome: "answer" | "progress" | "other" = "other") => {
       requireAccess(await current());
-      if (!to.group && cmd === "/mail" && "attachments" in reply) {
+      if (!to.group && (cmd === "/mail" || action === "open-mail") && "attachments" in reply) {
         const expected = session.personalSelections?.outlook;
-        requireAccess(expected && await personalGrant(settings, actor, "outlook", expected) &&
+        const grant = expected && await personalGrant(settings, actor, "outlook", expected);
+        requireAccess(grant && (action !== "open-mail" || grant.mailActions) &&
           (await personalChoices(db, tenant, actor)).revision === session.personalRevision);
       }
       return (await deliver(to, "reply", reply, outcome)) ? (200 as const) : (503 as const);
@@ -126,6 +128,11 @@ export function interactions<Admin>(
         "افتح محادثتك الخاصة مع دراية لإدارة مصادرك.",
       );
       if (saving) return send(await savePersonal(settings, to, data, locale));
+      if (action === "open-mail" || action === "choose-mail") {
+        requireAccess(!to.group);
+        const next = await mailChoice(settings, session, data);
+        return "opening" in next ? next : send(next);
+      }
       if (!to.group && event.type === "message" && session.offerPersonal) {
         const intro = await welcome(settings, to, locale);
         // Keep the ordinary answer slot free for the original question.

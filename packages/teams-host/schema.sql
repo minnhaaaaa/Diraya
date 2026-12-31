@@ -78,8 +78,8 @@ CREATE TABLE IF NOT EXISTS teams_deliveries (
 CREATE INDEX IF NOT EXISTS teams_deliveries_age ON teams_deliveries (created_at);
 
 -- A missing decision grants nothing. A signed-in employee can submit only
--- the most recent private settings card. Neither tokens nor personal content
--- belong here. A new revision invalidates previously authorised evidence.
+-- the most recent private settings card. No plaintext credentials or personal
+-- content belong here. A new revision invalidates previously authorised evidence.
 CREATE TABLE IF NOT EXISTS teams_personal_choices (
   tenant text NOT NULL,
   actor text NOT NULL,
@@ -106,6 +106,12 @@ ALTER TABLE teams_personal_choices
     CHECK (enabled <@ ARRAY['teams','teamsChannels','teamsMeetings','outlook','gmail','slack']),
   ADD CONSTRAINT teams_personal_choices_offered_check
     CHECK (offered <@ ARRAY['teams','teamsChannels','teamsMeetings','outlook','gmail','slack']);
+
+-- One encrypted renewal credential per connected provider. Access tokens
+-- issued for a short-lived Microsoft or Google session stay in memory.
+ALTER TABLE teams_personal_choices
+  ADD COLUMN IF NOT EXISTS connections jsonb NOT NULL DEFAULT '{}'::jsonb
+    CHECK (jsonb_typeof(connections) = 'object');
 
 -- Only a Bot Connector response may supply the message to update. No card
 -- contents, tokens or mailbox text survive in this delivery record.

@@ -15,10 +15,10 @@ import { resultReply } from "./chat.ts";
 import { deliveries } from "./deliveries.ts";
 import { SignInRefused, VerificationUnavailable, type entra } from "./entra.ts";
 import type { Eligible } from "./policy.ts";
-import { access } from "./access.ts";
+import { access, researchPurpose } from "./access.ts";
 import { execution } from "./actions.ts";
 import { purpose, type TeamsPolicy } from "./permissions.ts";
-import { microsoftPermission, configuredSources, personalChoices, personalGrant, personalSnapshot, type PersonalSource } from "./personal.ts";
+import { personalPermission, configuredSources, personalGrant, personalSnapshot, type PersonalSource } from "./personal.ts";
 import { personalSettingsRequest, welcome } from "./personal-settings.ts";
 import { conversationIntent } from "./conversation.ts";
 import { interactions, withWatch } from "./interactions.ts";
@@ -56,7 +56,9 @@ export type Session = Readonly<{
 export type Settings = {
   policy?: TeamsPolicy;
   available?: (source: PersonalSource) => boolean;
-  connectPersonal?: (actor: string, enabled: PersonalSource[], locale: Locale) => Promise<Reply | undefined>;
+  retainPersonal?: ReturnType<typeof import("./source-connections.ts").sourceConnections>["retainPersonal"];
+  connectPersonal?: (actor: string, enabled: PersonalSource[], locale: Locale,
+    notify?: (provider: string) => Promise<void>) => Promise<Reply | undefined>;
   personalToken?: (actor: string, source: PersonalSource, revision: string) => Promise<{
     token: string; subject: string; workspace?: string; privateChannels?: boolean; mailActions?: boolean;
   } | null>;
@@ -129,7 +131,7 @@ export function teamsDeployment<Admin = Session>(
   // Personal searches recheck the employee at every delegated grant. Their
   // availability alone must not send every internal read to the directory.
   const readOnly = !policy?.actions?.length && !policy?.background;
-  const enrolled = role === "application" && readOnly ? settings.enrolled : undefined;
+  const enrolled = role === "application" ? settings.enrolled : undefined;
   const internal = enrolled
     ? async (actor: string) => !!accounts.employee(actor) && await enrolled(tenant, actor) === true
     : enabled;
@@ -185,7 +187,7 @@ export function teamsDeployment<Admin = Session>(
       greeting: !route && !to.group && event.type === "message" && greeting.test(event.text),
       ...(!to.group && (offersPersonal || event.type === "message") ? await personalSnapshot(db, tenant, to.actor) : {}),
       // A contribution starts in a private chat but still requires live group checks.
-      privateQuestion: !intent && !to.group && event.type === "message" && !event.text.startsWith("/"),
+      privateQuestion: !route && !intent && !to.group && event.type === "message" && !event.text.startsWith("/"),
       ...(timeZone ? { timeZone } : {}),
       ...(policy && route ? { purpose: purpose(policy, route) } : {}),
     });
@@ -416,7 +418,7 @@ export function teamsDeployment<Admin = Session>(
   }
 
   const choicesCurrent = async ({ to, personalRevision }: Session) =>
-    personalRevision === undefined || (await personalChoices(db, tenant, to.actor)).revision === personalRevision;
+    personalRevision === undefined || (await permissions.choicesFor(to.actor)).revision === personalRevision;
 
   const interact = interactions(settings, sessions, deliver);
   const application: Pick<
@@ -452,8 +454,8 @@ export function teamsDeployment<Admin = Session>(
             const expected = session.personalSelections?.[source];
             if (!expected) return false;
             // enabled() above already checked live membership for this delivery.
-            return !!await (enrolled && source !== "gmail" && source !== "slack"
-              ? microsoftPermission(settings, to.actor, source, expected)
+            return !!await (enrolled && (readOnly || session.privateQuestion)
+              ? personalPermission(settings, to.actor, source, expected)
               : personalGrant(settings, to.actor, source, expected));
           }));
           return current.every(Boolean) && !!accounts.employee(to.actor) && await choicesCurrent(session);
@@ -530,14 +532,18 @@ export function teamsDeployment<Admin = Session>(
             ...identity,
             current: async () => !!accounts.employee(to.actor) &&
               await choicesCurrent(session) &&
-              (await (to.group || session.privateQuestion ? internal : enabled)(to.actor)),
+              (await (to.group && readOnly ? internal : enabled)(to.actor)),
           };
         },
         opening: async (_, session) => ({
-          purpose: session.purpose ?? "Answer an employee question from approved company sources",
+          purpose: session.purpose ?? researchPurpose,
+          offerMail: !!session.privateQuestion && !session.purpose && role === "application",
           expiresAt: retentionDays === null ? null : new Date(Date.now() + retentionDays * 86_400_000),
         }),
         memory: {
+          // Assignment memory also calls this turn's current() on every guard.
+          // Submissions, action routes and resumes finish its live directory
+          // check first. Only ordinary private questions can run both in parallel.
           authorize: async (chat, action) =>
             action !== "remove" && chat.tenant === tenant && (await internal(chat.actor)),
           allowText: async (_, text) => allowText(text),

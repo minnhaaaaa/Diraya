@@ -133,27 +133,30 @@ export function sourceReader(
       // Share the existing five-request limit across files and readers. No
       // permission or metadata result survives this visibility check.
       const readers = [...context.readers];
-      // For new candidates check the requester first, before involving peers.
-      const perFile = alreadyVisible ? Math.min(5, readers.length) : 1;
-      const batch = Math.floor(5 / perFile);
-      for (let start = 0; start < unique.length; start += batch) {
+      const size = alreadyVisible ? Math.floor(5 / Math.min(5, readers.length)) : 5;
+      for (let start = 0; start < unique.length; start += size) {
         await check("read");
-        await Promise.all(
-          unique.slice(start, start + batch).map(async (file) => {
+        let batch = unique.slice(start, start + size);
+        for (let at = 0; batch.length && at < readers.length;) {
+          // Check the requester first. When a file drops out, give its slots
+          // to the remaining readers without exceeding five Graph requests.
+          const width = at === 0 && !alreadyVisible ? 1 : Math.floor(5 / batch.length);
+          const group = readers.slice(at, at + width);
+          await Promise.all(batch.map(async file => {
             const { library } = get(file);
-            let link: Link | null = null;
-            for (let at = 0; at < readers.length; at += perFile) {
-              const results = await Promise.all(readers.slice(at, at + perFile).map(reader =>
-                library.inspect({ item: file.item, etag: file.etag }, reader),
-              ));
-              for (const current of results) {
-                if (!current || (link && (link.title !== current.title || link.url !== current.url))) return;
-                link = { title: current.title, url: current.url };
-              }
+            const results = await Promise.all(group.map(reader =>
+              library.inspect({ item: file.item, etag: file.etag }, reader),
+            ));
+            const link = permitted.get(file.revision) ?? results[0];
+            if (!link || results.some(current => !current || current.title !== link.title || current.url !== link.url)) {
+              permitted.delete(file.revision);
+              return;
             }
-            if (link) permitted.set(file.revision, link);
-          }),
-        );
+            permitted.set(file.revision, { title: link.title, url: link.url });
+          }));
+          batch = batch.filter(file => permitted.has(file.revision));
+          at += width;
+        }
       }
       return permitted;
     }

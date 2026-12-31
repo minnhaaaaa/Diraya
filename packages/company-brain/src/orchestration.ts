@@ -45,7 +45,7 @@ export type RunReport = {
   status: "verified" | "partial" | "blocked";
   completion?: ObjectiveReport;
   humanInput?: HumanInput;
-  lookupFailure?: { source: "attendance" | "calendar" | "chat"; reason: "denied" | "empty" | "unavailable" };
+  lookupFailure?: { source: "attendance" | "calendar" | "chat" | "mail"; reason: "denied" | "empty" | "unavailable" | "unverified" };
   calls: number;
   reference: { id: string; revision: string; version?: string };
   planRevision: number;
@@ -253,15 +253,18 @@ export function orchestrator(
     const privateResearch = !turn.background && !turn.group && turn.groupVersion === "0" &&
       request.audience.length === 1 && request.audience[0] === request.actor &&
       approved.objectiveVerification === "research" && !approved.documentIntents?.length;
-    async function guard(checkRun?: () => Promise<void>) {
+    async function checkReadPolicy() {
+      const [, live] = await Promise.all([authorize("read", request), currentPolicy()]);
+      if (JSON.stringify(live) !== JSON.stringify(approved)) throw new Error(stopped);
+    }
+    async function guard(checkRun?: (also?: () => Promise<void>) => Promise<void>) {
       // The read-only host checks policy and access independently. The current
       // private run verifies the same audience, revision and withdrawal plus
       // the live lease, so use that stronger check once at the end.
       if (privateResearch && turn.privateAccess?.parallelMemoryChecks) {
-        const [, live] = await Promise.all([authorize("read", request), currentPolicy()]);
-        if (JSON.stringify(live) !== JSON.stringify(approved)) throw new Error(stopped);
-        await (checkRun ?? turn.checkAudience)();
-        return;
+        if (checkRun) return checkRun(checkReadPolicy);
+        await checkReadPolicy();
+        return turn.checkAudience();
       }
       await turn.checkAudience();
       await authorize("read", request);
@@ -443,6 +446,7 @@ export function orchestrator(
             !brief.constraints.length && !brief.completionCheck && !history.length &&
             steps.length === 1 && !step.specialist && step.question === brief.objective;
           const lookupSource = !direct ? undefined : step.tool === "teams" ? "chat" :
+            step.tool === "outlook" || step.tool === "gmail" ? "mail" :
             step.tool !== "teamsMeetings" ? undefined :
             brief.interpretation?.lookup?.details === "attendance" ? "attendance" : "calendar";
           const focus = isMessage(step.tool)
@@ -492,7 +496,8 @@ export function orchestrator(
                 receipt.audit = { verifier: verifyObjective };
               if (receipt.audit && plan?.directQuestion && lookup?.semantic && lookup.query &&
                   step.tool === lookup.source && step.query === lookup.query && !step.dependencies.length &&
-                  (step.tool === "teams" || (step.tool === "teamsMeetings" && brief.interpretation?.lookup?.details === "schedule")))
+                  (step.tool === "teams" || step.tool === "teamsChannels" || step.tool === "outlook" || step.tool === "gmail" ||
+                    (step.tool === "teamsMeetings" && brief.interpretation?.lookup?.details)))
                 receipt.directSource = step.tool;
               return reader.answer(request, objective, receipt);
             },
@@ -531,8 +536,10 @@ export function orchestrator(
             } else step.status = "conflict";
           } else {
             step.status = receipt.evidenceChanged ? "evidence_changed" : result.status;
-            if (approved.humanInput && step.status === "insufficient_evidence" && receipt.needsEvidence)
-              step.needsEvidence = true;
+            if (step.status === "insufficient_evidence") {
+              if (lookupSource) lookupFailure = { source: lookupSource, reason: "unverified" };
+              else if (approved.humanInput && receipt.needsEvidence) step.needsEvidence = true;
+            }
             if (
               step.status === "insufficient_evidence" &&
               receipt.needsEvidence &&

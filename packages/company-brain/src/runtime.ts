@@ -13,6 +13,7 @@ import {
 } from "./production.ts";
 
 export type ProcessRole = "application" | "worker";
+export type SourceVault = ReturnType<import("./enrolment.ts").Registry["sourceVault"]>;
 type WatchStore = ReturnType<import("./enrolment.ts").Registry["watches"]>;
 export type WatchAccess =
   | { role: "application"; connected(actor: string): Promise<boolean>;
@@ -70,12 +71,12 @@ export type CreateHost<Session, Admin = Session> = (
 
 // Both images bundle the same read-only server module alongside package.json.
 // No request, profile field, working directory or URL selects executable code.
-async function loadHost(role: ProcessRole, db: Database, env: Settings, current?: () => Promise<boolean>, directory?: DirectorySessions, watches?: WatchAccess): Promise<Deployment<unknown>> {
+async function loadHost(role: ProcessRole, db: Database, env: Settings, current?: () => Promise<boolean>, directory?: DirectorySessions, watches?: WatchAccess, sourceVault?: SourceVault): Promise<Deployment<unknown>> {
   const { createHost } = await import(new URL("../host.mjs", import.meta.url).href);
-  return createHost(role, db, env, current, directory, watches);
+  return createHost(role, db, env, current, directory, watches, sourceVault);
 }
 
-export async function openTenant(role: ProcessRole, env: Settings, shared: boolean, current?: () => Promise<boolean>, directory?: DirectorySessions, watches?: WatchAccess) {
+export async function openTenant(role: ProcessRole, env: Settings, shared: boolean, current?: () => Promise<boolean>, directory?: DirectorySessions, watches?: WatchAccess, sourceVault?: SourceVault) {
   let stage = "organisation profile";
   let storage: Awaited<ReturnType<typeof openProductionDatabase>> | undefined;
   let deployment: Deployment<unknown> | undefined;
@@ -98,7 +99,7 @@ export async function openTenant(role: ProcessRole, env: Settings, shared: boole
     stage = "runtime database";
     storage = await openProductionDatabase(env, profile.tenant, shared);
     stage = "trusted host";
-    deployment = await loadHost(role, storage.db, env, current, directory, watches);
+    deployment = await loadHost(role, storage.db, env, current, directory, watches, sourceVault);
     if (role === "application") {
       if (typeof deployment.receive !== "function" || typeof deployment.deliverOnce !== "function")
         throw new Error("Missing delivery bindings");

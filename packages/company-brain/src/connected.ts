@@ -3,6 +3,7 @@ import type { Passage } from "./collaboration.ts";
 import type { Request } from "./types.ts";
 import { MAX_BYTES, extractPages } from "./pdf.ts";
 import { readableText } from "./ranking.ts";
+import { mailCandidates, mailWindow, type Envelope, type MailFolder } from "./mail-search.ts";
 
 export type ExternalSource = "gmail" | "slack";
 export type EmployeeGrant = {
@@ -20,6 +21,8 @@ export type ConnectedGrant = EmployeeGrant & {
   privateChannels?: boolean;
 };
 export type ConnectedMessages = {
+  // Compare a saved grant without credentials. Fetches still require delegated().
+  permission?: (tenant: string, request: Request) => Promise<Omit<ConnectedGrant, "token"> | null>;
   delegated: (tenant: string, request: Request) => Promise<ConnectedGrant | null>;
   request?: typeof fetch;
   // The host separately verifies the employee, file grant and permitted use.
@@ -153,7 +156,7 @@ export function connectedMessages(ctx: Context) {
       (await config.authorizeFile(
         tenant,
         request,
-        Object.freeze({ source, resource: ref.chat || account.subject, message: ref.id, file: ref.file }),
+        Object.freeze({ source, resource: source === "gmail" ? account.subject : ref.chat, message: ref.id, file: ref.file }),
       )) === true
     );
   }
@@ -209,8 +212,54 @@ export function connectedMessages(ctx: Context) {
         passage({ ...ref, page: p.page }, title, url, version + "." + digest, p.text, pages.length > 1),
       );
   }
+  function inScope(record: { labelIds: string[] }, folder: string) {
+    need(Array.isArray(record?.labelIds) && (!folder || folder === "sent" || folder === "inbox"));
+    return !record.labelIds.some(label => ["DRAFT", "TRASH", "SPAM"].includes(label)) &&
+      (!folder || record.labelIds.includes(folder.toUpperCase()));
+  }
+
+  // Gmail lists IDs only. One bounded metadata batch avoids opening dozens
+  // of entire bodies or treating the first few IDs as the best matches.
+  async function googleCandidates(ids: string[], folder: string, question: string, query: string) {
+    if (ids.length <= 6) return ids;
+    const boundary = "diraya_" + crypto.randomUUID();
+    const participant = folder === "sent" ? "To" : "From";
+    const fields = "format=metadata&metadataHeaders=Subject&metadataHeaders=" + participant;
+    const body = ids.map(id => [
+      "--" + boundary,
+      "Content-Type: application/http",
+      "",
+      "GET /gmail/v1/users/me/messages/" + id + "?" + fields + " HTTP/1.1",
+      "", "",
+    ].join("\r\n")).join("") + "--" + boundary + "--\r\n";
+    const user = await access();
+    const res = await (config.request ?? fetch)("https://gmail.googleapis.com/batch/gmail/v1", {
+      method: "POST", redirect: "error", cache: "no-store", credentials: "omit",
+      signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: "Bearer " + user.token, "Content-Type": "multipart/mixed; boundary=" + boundary },
+      body,
+    });
+    const type = res.headers.get("content-type") ?? "";
+    const marker = /^multipart\/mixed\s*;\s*boundary="?([\w.-]{1,128})"?(?:;|$)/i.exec(type)?.[1];
+    need(marker);
+    const parts = (await bounded(res, maxJson)).toString("utf8").split("--" + marker);
+    need(parts.length === ids.length + 2 && parts.at(-1)!.trim() === "--");
+    const rows: Envelope[] = [];
+    for (const [index, id] of ids.entries()) {
+      const message = parts[index + 1]!.split(/\r?\n\r?\n/);
+      need(/^HTTP\/1\.[01] 200(?:\s|$)/u.test(message[1] ?? ""));
+      const row = JSON.parse(message.slice(2).join("\n\n"));
+      // A partial, denied or reordered batch cannot yield a successful result.
+      need(row?.id === id);
+      if (!inScope(row, folder)) continue;
+      rows.push({ id, subject: header(row.payload, "subject"), participants: header(row.payload, participant.toLowerCase()),
+        preview: row.snippet });
+    }
+    return mailCandidates(rows, question, query);
+  }
+
   async function google(ref: Reference, query?: string) {
-    need(/^[\w-]+$/.test(ref.id) && !ref.chat);
+    need(/^[\w-]+$/.test(ref.id));
     const path = gmail + "/" + ref.id;
     const record = await json(path + "?format=full");
     need(
@@ -219,24 +268,28 @@ export function connectedMessages(ctx: Context) {
         record.historyId &&
         Array.isArray(record.labelIds),
     );
-    if (record.labelIds.some((label: string) => ["DRAFT", "TRASH", "SPAM"].includes(label))) return [];
+    if (!inScope(record, ref.chat)) return [];
     const root: Part = record.payload;
     const leaves = parts(root);
     const url = "https://mail.google.com/mail/#all/" + ref.id;
     const title = header(root, "subject") || "Gmail";
     const text = mailText(leaves);
+    const date = header(root, "date");
+    const envelope = !ref.chat ? date : ref.chat === "sent"
+      ? [date, "Sent to", header(root, "to")].join(" ")
+      : [date, "Inbox from", header(root, "from")].join(" ");
     const result: ExternalHit[] =
       !ref.file && text
         ? passage(
-            { id: ref.id, chat: "" },
+            { id: ref.id, chat: ref.chat },
             title,
             url,
             record.historyId,
-            [header(root, "date"), title, text].join("\n"),
+            [envelope, title, text].join("\n"),
             leaves.length > 1 || root.mimeType !== "text/plain",
           )
         : [];
-    if (config.authorizeFile && (ref.file || query)) {
+    if (config.authorizeFile && (ref.file || query !== undefined)) {
       for (const part of leaves) {
         if (
           part.mimeType !== "application/pdf" ||
@@ -388,24 +441,34 @@ export function connectedMessages(ctx: Context) {
       }
     return hits;
   }
-  async function search(query: string, includeAttachments = true) {
+  async function search(query: string, includeAttachments = true, folder?: MailFolder, question = "") {
     const hits: ExternalHit[] = [];
     if (source === "gmail") {
-      const list = await json(
-        gmail +
-          "?" +
-          new URLSearchParams({ q: '"' + query + '"', maxResults: "6", includeSpamTrash: "false" }),
-      );
-      const messages: { id: string }[] = (list.messages ?? []).slice(0, 6);
+      need(query || folder);
+      const params = new URLSearchParams({ maxResults: String(mailWindow), includeSpamTrash: "false" });
+      if (query) params.set("q", '"' + query + '"');
+      if (folder) {
+        need(folder === "sent" || folder === "inbox");
+        params.set("labelIds", folder.toUpperCase());
+      }
+      const list = await json(gmail + "?" + params);
+      const matches = list?.messages ?? [];
+      need(Array.isArray(matches) && matches.length <= mailWindow);
+      const ids = new Set<string>();
+      for (const row of matches) {
+        need(typeof row?.id === "string" && /^[\w-]+$/u.test(row.id));
+        ids.add(row.id);
+      }
+      const messages = await googleCandidates([...ids], folder ?? "", question, query);
       // Attachment processing can already fill the evidence budget with one
       // message. Keep that path serial and stop as soon as the budget is met.
       if (config.authorizeFile && includeAttachments) {
-        for (const message of messages) {
-          hits.push(...(await google({ chat: "", id: message.id }, query)));
+        for (const id of messages) {
+          hits.push(...(await google({ chat: folder ?? "", id }, query)));
           if (hits.length >= 6) break;
         }
       } else {
-        const pages = await readMessages(messages, message => google({ chat: "", id: message.id }));
+        const pages = await readMessages(messages, id => google({ chat: folder ?? "", id }));
         hits.push(...pages.flat());
       }
     } else

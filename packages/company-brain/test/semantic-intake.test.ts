@@ -65,3 +65,26 @@ test("models cannot enable connections or select unregistered tools, and researc
   const invalid = interpreter(async () => ({intent: "question", parts: []}), true);
   await assert.rejects(invalid(text, "private"));
 });
+
+test("a conversation scope requires the employee's own title or name and preserves the original question", () => {
+  for (const [details, thread, query, question] of [
+    ["groupThread", "group", "التشغيل اليومي", "ماذا كتبوا في مجموعة التشغيل\u00a0اليومي؟"],
+    ["meetingThread", "meeting", "قسم التخطيط", "شو انكتب في شات اجتماع قسم  التخطيط؟"],
+    ["peerThread", "oneOnOne", "Lila Khan", "the delivery date in my Teams DM with Lila Khan pls"],
+  ] as const) {
+    const fields = { ...common, details, source: "teams", query };
+    const { parsed } = openingIntent(question, fields);
+    assert.equal(parsed?.objective, question);
+    assert.deepEqual(parsed?.interpretation.lookup, { source: "teams", query, thread,
+      ...(thread === "meeting" ? { meetingChat: true } : {}) });
+    for (const invalid of [{ source: "teamsChannels" }, { query: "" }, { query: "Invented" }])
+      assert.throws(() => openingIntent(question, { ...fields, ...invalid }));
+  }
+  assert.throws(() => openingIntent("show the Northeast chat", {
+    ...common, source: "teams", details: "groupThread", query: "East",
+  }));
+  const meeting = openingIntent("من حضر اجتماع قسم\u00a0التخطيط؟", {
+    ...common, source: "teamsMeetings", details: "attendance", query: "قسم التخطيط",
+  });
+  assert.equal(requestedSource(meeting.parsed!)?.query, "قسم التخطيط");
+});

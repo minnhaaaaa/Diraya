@@ -22,6 +22,7 @@ import { entra, entraKeys } from "./entra.ts";
 import { teamsPolicy } from "./permissions.ts";
 import { withoutCredentials } from "./policy.ts";
 import { sourceConnections } from "./source-connections.ts";
+import { coalesceChecks } from "../../company-brain/src/db.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 const guid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -100,12 +101,14 @@ export async function checkTables(db: Database) {
   );
   if (rows.length) throw new Error("Missing Teams table permissions");
   await db.query("SELECT oauth_connection,exchange_id FROM teams_sign_ins LIMIT 0", []);
+  await db.query("SELECT connections FROM teams_personal_choices LIMIT 0", []);
 }
 
 // Teams and Company Brain share the restricted pool opened and closed by the runtime.
 export async function createHost(role: ProcessRole, db: Database, env: Env = process.env,
     current?: () => Promise<boolean>, directory?: import("../../company-brain/src/runtime.ts").DirectorySessions,
-    watches?: import("../../company-brain/src/runtime.ts").WatchAccess) {
+    watches?: import("../../company-brain/src/runtime.ts").WatchAccess,
+    vault?: import("../../company-brain/src/runtime.ts").SourceVault) {
   const settings = readSettings(env);
   const { tenant, appId, employees, retentionDays } = settings;
   const profile = readProductionProfile(env.DIRAYA_ORGANISATION) as ProductionProfile;
@@ -131,16 +134,18 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
   const bearer = botBearer(bot);
   const accounts = entra({ appId, tenant, secret, keys: entraKeys(tenant), policy });
   const selected = (actor: string) => env.DIRAYA_MEMBER_ACCESS === "all" || employees.has(actor);
-  const checkMember = async (actor: string) => {
+  // Multiple sources may check the same employee at the same instant.
+  // Once I/O starts, every subsequent request must check afresh.
+  const checkMember = coalesceChecks(async (actor: string) => {
     try {
       return !!current && await current() && (await member(await accounts.service(), actor)).id === actor;
     } catch { return false; }
-  };
+  });
   // Status names and numbers only. Error details can contain links or identities.
   const log = (entry: Record<string, unknown>) => console.log(JSON.stringify({ source: "teams", ...entry }));
   await checkTables(db);
   const personal = role === "application" && current && policy ? sourceConnections({
-    db, tenant, policy, env, appId, secret: settings.secret,
+    db, tenant, policy, env, appId, secret: settings.secret, vault,
     active: async (actor: string) => selected(actor) && await checkMember(actor),
   }) : undefined;
   const deployment = teamsDeployment<AdminSession>(role, {

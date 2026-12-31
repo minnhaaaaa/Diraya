@@ -189,7 +189,9 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
         },
       };
     }
-    const instance = await openTenant(role, settings, true, current, directory, watches);
+    const sourceVault = role === "application"
+      ? registry.sourceVault({ tenant, version: c.sourceVersion ?? version }) : undefined;
+    const instance = await openTenant(role, settings, true, current, directory, watches, sourceVault);
     try {
       if (role === "worker") await firstLibrary(instance, c, current);
       if (!await current()) throw new Error();

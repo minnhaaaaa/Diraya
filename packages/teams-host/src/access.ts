@@ -3,8 +3,11 @@ import { coalesceChecks } from "../../company-brain/src/db.ts";
 import type { ProcessRole, ProductionHost } from "@diraya/company-brain";
 import type { Session, Settings } from "./deployment.ts";
 import { destination } from "./permissions.ts";
-import { microsoftPermission, configuredSources, personalChoices, personalGrant } from "./personal.ts";
+import { personalPermission, configuredSources, personalChoices, personalGrant } from "./personal.ts";
 
+// Set only by the host. An approved action has its own opaque purpose, even
+// when the employee asks the same question that launched the action.
+export const researchPurpose = "Answer an employee question from approved company sources";
 type Host = ProductionHost<Session>;
 export function access(
   role: ProcessRole,
@@ -17,7 +20,9 @@ export function access(
   const enabled = coalesceChecks((actor: string) => settings.eligible(tenant, actor));
   // Readers can be idle. Their own delegated grants are refreshed by fileReader,
   // which checks directory membership again before every SharePoint request.
-  const selected = enrolled ? (actor: string) => enrolled(tenant, actor) : enabled;
+  const readOnly = !policy?.actions?.length && !policy?.background;
+  const privateResearch = (q: { purpose: string }) => readOnly || q.purpose === researchPurpose;
+  const selected = enrolled && readOnly ? (actor: string) => enrolled(tenant, actor) : enabled;
   const namedGroup = (id: string) => policy?.groups?.some((g) => g.id === id) === true;
   const group = (id: string) => namedGroup(id) || (policy?.autoGroups === true && isGroupChatId(id));
   const background = (actor: string) =>
@@ -58,21 +63,23 @@ export function access(
     if (!["read", "generate", "compare"].includes(action) || !q.audience.includes(q.actor)) return false;
     if (role === "worker" && !background(q.actor)) return false;
     if (!/^[0-9a-f-]{36}$/i.test(q.assignment) || !/^[1-9]\d*$/.test(q.assignmentRevision)) return false;
-    const {
-      rows: [assignment],
-    } = await db.query<{ owner_id: string; destination: string; audience: string[] }>(
+    const reading = action === "read" && q.audience.length === 1 && privateResearch(q) && enrolled && internal;
+    const owner = db.query<{ owner_id: string; destination: string; audience: string[] }>(
       `SELECT a.owner_id,g.destination,g.audience FROM assignments a LEFT JOIN assignment_groups g
        ON g.tenant=a.tenant AND g.assignment=a.id AND g.revision=a.revision AND g.status='active'
        WHERE a.tenant=$1 AND a.id=$2 AND a.revision=$3
        AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())`,
       [tenant, q.assignment, q.assignmentRevision],
     );
+    // A preview may have only one reader. Keep its live directory check
+    // unless the database also confirms an unshared, owner-only assignment.
+    const [{ rows: [assignment] }, active] = await Promise.all([owner, reading && reading(q.actor)]);
     if (!assignment) return false;
-    // Private contribution previews also have an audience of one.
     const privateRead = action === "read" && q.audience.length === 1 &&
       assignment.owner_id === q.actor && !assignment.destination;
+    if (privateRead && reading) return active === true;
     const sharedRead = action === "read" && q.audience.length > 1 && group(assignment.destination);
-    const check = privateRead && internal ? internal : sharedRead ? selected : enabled;
+    const check = sharedRead ? selected : enabled;
     if (!(await Promise.all(q.audience.map(check))).every((v) => v === true)) return false;
     if (q.audience.length === 1 && assignment.owner_id === q.actor) return true;
     if (!group(assignment.destination) || !assignment.audience.includes(q.actor)) return false;
@@ -83,15 +90,18 @@ export function access(
       JSON.stringify([...q.audience].sort()) === JSON.stringify([...assignment.audience].sort())
     );
   };
+  const choicesFor = coalesceChecks((actor: string) => personalChoices(db, tenant, actor));
   const orchestration: Host["brain"]["orchestration"] = async (scope, q) => {
     const personal = q.audience.length === 1 && q.audience[0] === q.actor;
-    if (
-      scope.tenant !== tenant ||
-      !drives.includes(scope.drive) ||
-      !(await (personal && internal ? internal : enabled)(q.actor)) ||
-      (role === "worker" && !background(q.actor))
-    )
-      return null;
+    if (scope.tenant !== tenant || !drives.includes(scope.drive) ||
+        (role === "worker" && !background(q.actor))) return null;
+    const research = personal && privateResearch(q);
+    const readChoices = personal && configured.length > 0;
+    const [active, currentChoices] = await Promise.all([
+      (research && internal ? internal : enabled)(q.actor),
+      readChoices && research && enrolled ? choicesFor(q.actor) : undefined,
+    ]);
+    if (!active) return null;
     let backup: string | undefined;
     if (!personal && policy?.groups?.some((g) => g.backup)) {
       const {
@@ -106,7 +116,7 @@ export function access(
     const route = personal ? destination(policy, q.actor, q.purpose) : undefined;
     if (personal && q.purpose.startsWith("Approved assignment ") && (!route || role !== "application"))
       return null;
-    const choices = personal && configured.length ? await personalChoices(db, tenant, q.actor) : undefined;
+    const choices = currentChoices ?? (readChoices ? await choicesFor(q.actor) : undefined);
     const enabledSources = configured.filter(source => choices?.enabled.includes(source));
     if (route?.mail && !enabledSources.includes("outlook")) return null;
     return {
@@ -153,12 +163,13 @@ export function access(
               } catch { /* telemetry cannot change the outcome of a read */ }
             }
           },
-          // Use local consent metadata only in a read-only deployment.
-          // The actual delegated credential still requires live membership.
+          // Explicit actions still check live membership for metadata. Every
+          // actual Graph request requires a fresh delegated credential.
           ...(enrolled ? {
             permission: async (org, source, q) => tenant === org && q.audience.length === 1 &&
-              q.audience[0] === q.actor && limits.tools.includes(source)
-              ? microsoftPermission(settings, q.actor, source) : null,
+              q.audience[0] === q.actor && limits.tools.includes(source) &&
+              (privateResearch(q) || await enabled(q.actor))
+              ? personalPermission(settings, q.actor, source) : null,
           } : {}),
           async delegated(org, source, q) {
             if (
@@ -176,6 +187,11 @@ export function access(
     if (!configured.includes(source)) return;
     return {
       request,
+      ...(enrolled ? {
+        permission: async (org, q) => tenant === org && q.audience.length === 1 &&
+          q.audience[0] === q.actor && (privateResearch(q) || await enabled(q.actor))
+          ? personalPermission(settings, q.actor, source) : null,
+      } : {}),
       async delegated(org, q) {
         if (org !== tenant || q.audience.length !== 1 || q.audience[0] !== q.actor) return null;
         return personalGrant(settings, q.actor, source);
@@ -245,6 +261,6 @@ export function access(
         return rows.length === 1 && !!(await reader(target.actor));
       }
     : undefined;
-  return { authorize, orchestration, microsoftMessages, gmail: connected("gmail"), slack: connected("slack"),
+  return { authorize, orchestration, choicesFor, microsoftMessages, gmail: connected("gmail"), slack: connected("slack"),
     collaboration, authorizeBackground, reader, group };
 }

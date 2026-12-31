@@ -1,11 +1,12 @@
+import type { SavedConnections } from "./source-connections.ts";
 import type { Address } from "./activity.ts";
 import type { Settings } from "./deployment.ts";
 import { configuredSources, permittedResources, personalChoices, personalGrant, personalSources, type PersonalSource } from "./personal.ts";
-import type { Locale, Reply } from "./replies.ts";
+import { connectionSuccess, type Locale, type Reply } from "./replies.ts";
 
 const labels = {
   teams: ["Teams chats", "محادثات Teams"],
-  teamsMeetings: ["Teams meetings and attendance", "اجتماعات Teams والحضور"],
+  teamsMeetings: ["Teams meetings and available attendance reports", "اجتماعات Teams وتقارير الحضور المتاحة"],
   teamsChannels: ["Teams channels", "قنوات Teams"],
   outlook: ["Outlook email", "بريد Outlook"],
   gmail: ["Gmail", "بريد Gmail"],
@@ -31,13 +32,10 @@ export async function welcome(settings: Settings, to: Address, locale: Locale): 
   return { attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: {
     type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar,
     body: [
-      { type: "TextBlock", weight: "Bolder", wrap: true, text: ar ? "أهلًا، أنا دراية." : "Hi, I’m Diraya." },
+      { type: "TextBlock", weight: "Bolder", wrap: true, text: ar ? "أهلًا، أنا دراية." : "Hi, this is Deraya." },
       { type: "TextBlock", wrap: true, text: ar
-        ? "اسألني بطريقتك. أقدر أساعدك في البحث عن المعلومات، وأعرض لك مصادرها، وأتابع العمل مع فريقك."
-        : "Ask me in your own words. I can find answers, show you where they came from and help your team keep track of work." },
-      { type: "TextBlock", wrap: true, text: ar
-        ? "يمكنك سؤالي عن مستندات الشركة المتاحة لك الآن. اختر المصادر الإضافية التي تريد ربطها، أو تابع من دون ربطها."
-        : "You can ask about company documents you have access to right away. Choose any extra sources you’d like to connect, or keep chatting without them." },
+        ? "اسألني عن ملفات الشركة المتاحة لك. ربط مصادرك الشخصية اختياري."
+        : "Ask about company files you can access. Connecting personal sources is optional." },
     ],
     // This button only opens a fresh settings card for the signed-in employee.
     actions: [{ type: "Action.Submit", title: ar ? "ربط المصادر" : "Connect sources", data: { action: "open-personal" } }],
@@ -78,7 +76,7 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
     const connected = enabled && row.revision &&
       await personalGrant(settings, to.actor, source).then(Boolean).catch(() => false);
     const status = !enabled ? local("off", "متوقف") : connected
-      ? local("connected", "متصل") : local("reconnect", "أعد الاتصال");
+      ? local("connected", "متصل") : local("check connection", "تحقّق من الاتصال");
     return {
       type: "Input.Toggle", id: source,
       title: labels[source][locale === "ar" ? 1 : 0] + " (" + status + ")",
@@ -90,23 +88,19 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
     body: [
       { type: "TextBlock", weight: "Bolder", wrap: true, text: local("Your personal sources", "مصادرك الشخصية") },
       { type: "TextBlock", wrap: true, text: local(
-        "Choose what I can search for your private requests. I can use relevant excerpts with your organisation’s AI. Sharing with others needs your approval. You can still ask about company documents with all options off.",
-        "اختر المصادر التي يمكنني البحث فيها لطلباتك الخاصة. قد أستخدم مقتطفات ذات صلة مع خدمة الذكاء الاصطناعي لمؤسستك. مشاركة المعلومات مع الآخرين تتطلب موافقتك. يمكنك السؤال عن مستندات الشركة حتى مع إيقاف جميع الخيارات.") },
-      { type: "TextBlock", wrap: true, text: local(
-        "I can search connected sources when you ask. These are your saved settings. I didn’t read any messages to check them.",
-        "يمكنني البحث في المصادر المتصلة عندما تطلب ذلك. هذه إعداداتك المحفوظة. لم أقرأ أي رسائل للتحقق منها.") },
-      ...(options.includes("teamsMeetings") ? [{ type: "TextBlock", wrap: true, text: local(
-        "This includes scheduled times and available attendance reports for meetings you organise. To search meeting messages, also connect Teams chats if your organisation allows personal chat search.",
-        "تشمل الاجتماعات المواعيد وتقارير الحضور المتاحة للاجتماعات التي تنظّمها. للبحث في رسائل الاجتماعات، اربط محادثات Teams أيضًا إذا سمحت مؤسستك بالبحث في محادثاتك.") }] : []),
+        "Your organisation’s AI may use relevant excerpts. Sharing with others needs your approval. Disconnect anytime.",
+        "قد يستخدم ذكاء مؤسستك الاصطناعي مقتطفات ذات صلة. لن أشاركها مع الآخرين دون موافقتك. يمكنك فصل المصادر متى شئت.") },
+      ...(settings.policy?.personalChats && options.includes("teams") && options.includes("teamsMeetings")
+        ? [{ type: "TextBlock", wrap: true, text: local(
+          "For meeting messages, connect both Teams chats and meetings.",
+          "للبحث في رسائل الاجتماعات، اربط محادثات Teams والاجتماعات معًا.") }] : []),
       ...toggles,
       ...(mailActions ? [{ type: "TextBlock", wrap: true, text: local(
-        "Outlook may request permission to draft or send mail. I’ll ask you to approve each action first.",
-        "قد يطلب Outlook إذنًا لإنشاء مسودات أو إرسال البريد. سأطلب موافقتك قبل كل إجراء.") }] : []),
+        "I’ll ask before drafting or sending email in Outlook.",
+        "سأطلب موافقتك قبل إنشاء مسوّدة أو إرسال بريد في Outlook.") }] : []),
       ...(hidden.length ? [{ type: "TextBlock", wrap: true, text: local(
         "Saving also turns off unavailable sources — ", "يُوقف الحفظ أيضًا المصادر غير المتاحة — ") +
         hidden.map(source => labels[source][locale === "ar" ? 1 : 0]).join(", ") }] : []),
-      { type: "TextBlock", wrap: true, text: local("You can change your choices here at any time. To reconnect, save again.",
-        "يمكنك تغيير اختياراتك هنا في أي وقت. احفظ مجددًا لإعادة الاتصال.") },
     ],
     actions: [
       ...(options.length ? [submit(local("Save choices", "حفظ اختياراتي"), "save-personal")] : []),
@@ -127,20 +121,51 @@ export async function savePersonal(settings: Settings, to: Address, data: Record
   const enabled = data.action === "save-personal" ? personalSources.filter(source => data[source] === "true") : [];
   for (const source of enabled) if (!(await permittedResources(settings, source)).length) return stale;
   if (!settings.accounts.employee(to.actor) || !await settings.eligible(tenant, to.actor)) return stale;
-  const result = await db.query(
-    `UPDATE teams_personal_choices SET enabled=$5,revision=gen_random_uuid(),decided_at=clock_timestamp(),
-      prompt=NULL,conversation=NULL,offered='{}',prompt_until=NULL
-      WHERE tenant=$1 AND actor=$2 AND conversation=$3 AND prompt::text=$4 AND prompt_until>clock_timestamp()
-        AND offered @> $5::text[] RETURNING 1`,
-    [tenant, to.actor, to.conversation, data.prompt, enabled],
-  );
-  if (!result.rows.length) return stale;
-  const connect = await settings.connectPersonal?.(to.actor, enabled, locale);
+  // A repeated save should consume the card without invalidating a healthy
+  // connection. An expired grant or any change requires a fresh revision.
+  const key = [tenant, to.actor, to.conversation, data.prompt, enabled];
+  const current = `tenant=$1 AND actor=$2 AND conversation=$3 AND prompt::text=$4
+    AND prompt_until>clock_timestamp() AND offered @> $5::text[]`;
+  const same = enabled.length > 0 && (await db.query(
+    `SELECT 1 FROM teams_personal_choices WHERE ${current} AND enabled=$5::text[]`, key,
+  )).rows.length === 1;
+  const keep = same && (await Promise.all(enabled.map(source =>
+    personalGrant(settings, to.actor, source).then(Boolean)))).every(Boolean);
+  const saved = await db.transaction(async tx => {
+    const revision = crypto.randomUUID();
+    let retained: Record<string, string> = {};
+    if (!keep && enabled.length && settings.retainPersonal) {
+      // Serialize with rotation and callbacks. No network access under this lock.
+      const { rows: [previous] } = await tx.query<SavedConnections>(
+        `SELECT enabled,revision::text,connections FROM teams_personal_choices WHERE ${current} FOR UPDATE`, key,
+      );
+      if (!previous) return;
+      retained = settings.retainPersonal(to.actor, previous, revision, enabled);
+    }
+    const { rows } = await tx.query<{ revision: string }>(
+      `UPDATE teams_personal_choices SET enabled=$5,decided_at=clock_timestamp(),
+        revision=CASE WHEN $6 THEN revision ELSE $7::uuid END,
+        connections=CASE WHEN $6 THEN connections ELSE $8::jsonb END,
+        prompt=NULL,conversation=NULL,offered='{}',prompt_until=NULL
+        WHERE ${current} AND (NOT $6 OR enabled=$5::text[]) RETURNING revision::text`,
+      [...key, keep, revision, JSON.stringify(retained)],
+    );
+    return rows[0];
+  });
+  if (!saved) return stale;
+  // Only the provider's verified one-time callback may send a success
+  // message. Its recipient comes from the original signed Teams activity.
+  const notify = async (provider: string) => {
+    if (!enabled.length || !await settings.eligible(tenant, to.actor) ||
+        (await personalChoices(db, tenant, to.actor)).revision !== saved.revision ||
+        !settings.accounts.employee(to.actor)) return;
+    await settings.send(to, { text: connectionSuccess(locale, provider), textFormat: "plain" })
+      .catch(error => settings.report?.("delivery_failed", error));
+  };
+  const connect = await settings.connectPersonal?.(to.actor, enabled, locale, notify);
   if (connect) return connect;
-  return { text: local(
-    enabled.length ? "Saved your choices. Use Connect sources to change them or reconnect." :
-      "All personal sources are off. Use Connect sources to change this.",
-    enabled.length ? "حفظت اختياراتك. اضغط على «ربط المصادر» لتغييرها أو إعادة الاتصال." :
-      "جميع المصادر الشخصية متوقفة. اضغط على «ربط المصادر» لتغيير ذلك.",
-  ), textFormat: "plain" };
+  if (keep) return { text: connectionSuccess(locale), textFormat: "plain" };
+  return { text: enabled.length
+    ? local("Choices saved. Use Connect sources to check access.", "حفظت اختياراتك. راجع الاتصال عبر «ربط المصادر».")
+    : local("All personal sources are off.", "جميع المصادر الشخصية متوقفة."), textFormat: "plain" };
 }

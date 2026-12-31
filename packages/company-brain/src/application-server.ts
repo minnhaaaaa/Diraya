@@ -35,11 +35,12 @@ export function application<Session, Admin>(
     }
     const result = await service.personal(session, event);
     if (!("card" in result)) {
-      if (result.status === "sources" || result.status === "share_preview") {
+      if (result.status === "sources" || result.status === "share_preview" || result.status === "mail_choice") {
         if (!deployment.interact || !service.collaboration || !service.watches) return 503;
         // Private views only. The model supplies no recipient, permission or approval.
         const status = await deployment.interact({ session, event: { type: "submit",
-          data: { action: result.status === "sources" ? "open-personal" : "open-share" },
+          data: { action: result.status === "sources" ? "open-personal" :
+            result.status === "mail_choice" ? "open-mail" : "open-share" },
         } }, { collaboration: service.collaboration, watches: service.watches });
         return typeof status === "number" ? status : 503;
       }

@@ -22,7 +22,9 @@ test("employee chat search requires a current personal grant and tenant-owned th
         const q = JSON.parse(String(init?.body)).requests[0];
         assert.deepEqual(q, {entityTypes:["chatMessage"],query:{queryString:'"policy"'},from:0,size:25});
         return Response.json({value:[{hitsContainers:[{hits:[
-          {resource:{id,chatId,body:{content:"unverified snippet"}}},{resource:{id,chatId:"19:channel@thread.tacv2"}},
+          {hitId:"opaque",summary:"no message ID",resource:{chatId}},
+          {resource:{id,chatId,body:{content:"unverified snippet"}}},
+          {resource:{id,chatId}},{resource:{id,chatId:"19:channel@thread.tacv2"}},
         ]}]}]});
       }
       if (url.pathname.endsWith("/messages/"+id)) {
@@ -32,7 +34,7 @@ test("employee chat search requires a current personal grant and tenant-owned th
       }
       assert.equal(decodeURIComponent(url.pathname),"/v1.0/chats/"+chatId);
       if (revoke) allowed=false;
-      return Response.json({id:chatId,tenantId:owner,chatType:"oneOnOne"});
+      return Response.json({id:chatId,tenantId:owner,chatType:"oneOnOne",topic:"Unrequested metadata"});
     },
   }, async () => true);
   const check = async () => {};
@@ -42,6 +44,7 @@ test("employee chat search requires a current personal grant and tenant-owned th
   const pages = await find();
   assert.equal(pages.size,1);
   assert.ok([...pages.values()][0]?.quote.endsWith("The requested policy."));
+  assert.doesNotMatch([...pages.values()][0]!.quote, /Unrequested metadata/);
   assert.equal(posts,1);
   assert.equal(await messages.available("teams",{...q,audience:[actor,"other"]},check),undefined);
   owner="foreign";

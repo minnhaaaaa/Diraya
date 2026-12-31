@@ -200,7 +200,8 @@ test("upgrading the employee allowlist preserves old selections and never opts a
   await db.exec(sql);
   await db.exec(sql);
   assert.deepEqual((await db.query("SELECT * FROM teams_personal_choices")).rows,
-    [{ enabled: ["teams"], offered: ["teams", "outlook"] }]);
+    [{ enabled: ["teams"], offered: ["teams", "outlook"], connections: {} }]);
+  await assert.rejects(db.exec("UPDATE teams_personal_choices SET connections='[]'"), { code: "23514" });
   await db.exec("UPDATE teams_personal_choices SET offered='{teamsMeetings}', enabled='{teamsMeetings}'");
   for (const column of ["offered", "enabled"])
     await assert.rejects(db.exec("UPDATE teams_personal_choices SET " + column + "='{unknown}'"), { code: "23514" });

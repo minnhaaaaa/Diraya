@@ -930,14 +930,22 @@ export function collaborationCards(
       if (state.report) {
         const failure = state.report.lookupFailure;
         if (state.status === "blocked" && failure) {
-          const responses = failure.source === "attendance" ? {
+          if (failure.reason === "unverified") return evidenceCard([line(local(
+            "I couldn’t verify the full answer from the available evidence. Can you give me a little more context?",
+            "لم أتمكن من التحقق من الإجابة كاملةً من المصادر المتاحة. هل يمكنك توضيح سؤالك أكثر؟",
+          ))]);
+          const responses = failure.source === "mail" ? {
+            denied: local("I couldn’t access that mailbox. Check your connected sources.", "تعذّر الوصول إلى البريد. تحقّق من مصادرك المتصلة."),
+            empty: local("I couldn’t find a matching email. Can you share the subject or sender?", "لم أجد رسالة مطابقة. ما الموضوع أو اسم المرسل؟"),
+            unavailable: local("I couldn’t check your email. Please try again later.", "تعذّر التحقق من بريدك. حاول لاحقًا."),
+          } : failure.source === "attendance" ? {
             denied: local(
               "Microsoft didn’t let me check attendance. Ask the organizer for the Teams attendance report.",
               "لم تسمح Microsoft لحسابك بالاطّلاع على الحضور. اطلب تقرير الحضور من منظّم الاجتماع.",
             ),
             empty: local(
-              "I couldn’t verify which attendance report belongs to this meeting. Ask the organizer for a copy.",
-              "لم أتمكن من ربط الاجتماع بتقرير حضور واحد. اطلب التقرير من منظّم الاجتماع.",
+              "I couldn’t match a complete attendance report to this meeting. Ask the organizer for a copy.",
+              "لم أتمكن من ربط الاجتماع بتقرير حضور مكتمل. اطلب التقرير من منظّم الاجتماع.",
             ),
             unavailable: local("I couldn’t check attendance. Please try again later.", "تعذّر التحقق من الحضور. حاول لاحقًا."),
           } : failure.source === "calendar" ? {
@@ -949,10 +957,13 @@ export function collaborationCards(
             unavailable: local("I couldn’t check your calendar. Please try again later.", "تعذّر التحقق من تقويمك. حاول لاحقًا."),
           } : {
             denied: local(
-              "Microsoft denied access to Teams chat messages. Ask your admin to check your access.",
-              "لم تسمح Microsoft بقراءة رسائل محادثات Teams. اطلب من المسؤول مراجعة صلاحياتك.",
+              "Microsoft denied this Teams chat request. Can you include the exact chat or meeting title, or the person’s full name? If you already did, ask your admin to check your access.",
+              "لم تسمح Microsoft بهذا الطلب لمحادثات Teams. ما عنوان المحادثة أو الاجتماع بالضبط، أو الاسم الكامل للشخص؟ إذا ذكرته بالفعل، اطلب من المسؤول مراجعة صلاحياتك.",
             ),
-            empty: local("I couldn’t verify a matching Teams message.", "لم أجد رسالة مطابقة في Teams يمكنني التحقق منها."),
+            empty: local(
+              "I couldn’t verify a matching Teams message. Can you include the exact chat or meeting title, or the person’s full name?",
+              "لم أجد رسالة مطابقة في Teams يمكنني التحقق منها. ما عنوان المحادثة أو الاجتماع بالضبط، أو الاسم الكامل للشخص؟",
+            ),
             unavailable: local("I couldn’t check Teams chats. Please try again later.", "تعذّر التحقق من محادثات Teams. حاول لاحقًا."),
           };
           return evidenceCard([line(responses[failure.reason])]);

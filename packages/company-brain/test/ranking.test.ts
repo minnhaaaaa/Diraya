@@ -84,6 +84,31 @@ test("Arabic PDF presentation forms and mixed-language questions", () => {
   assert.equal(answerLanguage("Explain «دليل الوصول إلى المستندات»"), "English");
 });
 
+test("the language of a question and its answer survives copied titles and lists of names", () => {
+  const title = "Design and Operations Quarterly Review";
+  const question = "شو وقت " + title;
+  const quote = title + "\nScheduled (UTC) 2026-12-31T08:05:00.000Z to 2026-12-31T08:13:00.000Z.";
+  const statement = "موعد «" + title + "» الساعة ٠٨:٠٥ بالتوقيت العالمي UTC.";
+  assert.equal(answerLanguage(question), "Arabic");
+  assert.equal(answerLanguage("Alex, " + question), "Arabic");
+  assert.equal(answerLanguage("@Alex " + question), "Arabic");
+  assert.equal(answerLanguage("مريم، when was it"), "English");
+  assert.equal(answerLanguage("“" + title + "” بأي ساعة بدأ"), "Arabic");
+  assert.equal(answerLanguage(title + " بأي ساعة بدأ؟"), "Arabic");
+  assert.equal(answerLanguage("«اجتماع لجنة تنسيق العمليات» when was it"), "English");
+  assert.equal(answerProblem(question, statement, quote), undefined);
+  assert.equal(answerProblem(question, "It starts at 08:05 UTC.", quote), "wrong_language");
+  const names = "Sam Ali, Lee Collins, Alex Roy";
+  const attendance = "Recorded attendees " + names + ".";
+  assert.equal(answerProblem("مين حضر " + title, "حضر الاجتماع " + names.replaceAll(",", "،") + ".", attendance), undefined);
+  assert.equal(answerProblem("مين حضر", "حضر Sam Ali.", "Recorded attendees Sam Alim."), "wrong_language");
+  assert.equal(answerProblem("مين حضر " + title, "حضر الاجتماع " + names + ".", "No names."), "wrong_language");
+  assert.equal(answerProblem("مين حضر " + title, names, attendance), "wrong_language");
+  assert.equal(answerProblem("مين حضر " + title, "«اجتماع لجنة تنسيق العمليات» was cancelled.", attendance), "wrong_language");
+  assert.equal(answerProblem("Who attended?", "Attendees included زين خليل، عادل يوسف، رنا خالد.",
+    "Recorded attendees زين خليل, عادل يوسف, رنا خالد."), undefined);
+});
+
 test("a verified answer must preserve explicit scope across languages", () => {
   const question = "قبل مشاركة الإجابة، مَن يجب أن تتأكد دراية من قدرته على فتح الملف؟";
   const quote = "تتحقق دراية من صلاحية كل قارئ لفتح الملف قبل مشاركة الإجابة.";

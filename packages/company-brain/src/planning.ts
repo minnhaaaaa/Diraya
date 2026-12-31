@@ -98,7 +98,7 @@ export function requestedSource(brief: Objective) {
   const intent = brief.interpretation?.intent;
   if (lookup.source === "auto" || (intent !== "question" && intent !== "research")) return;
   const query = lookup.source === "teamsMeetings" && !lookup.query && lookup.when
-    ? lookup.when : lookup.query;
+    ? lookup.when : lookup.query ?? lookup.mailFolder;
   return { source: lookup.source, query, unsupported: false, semantic: true };
 }
 

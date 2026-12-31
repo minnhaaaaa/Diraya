@@ -1,14 +1,20 @@
-import { citationUrl, type Answer, type Citation } from "@diraya/company-brain";
+import { answerLanguage, citationUrl, type Answer, type Citation } from "@diraya/company-brain";
 
 export type Locale = "en" | "ar";
 export type Reply =
   | { text: string; textFormat: "plain" | "xml" }
   | { attachments: { contentType: string; content: object }[] };
 
-// Reply in the script that dominates the question.
+// Match the evidence verifier even when a title is longer than the question.
 export function localeOf(text: string): Locale {
-  const count = (script: RegExp) => text.match(script)?.length ?? 0;
-  return count(/\p{Script=Arabic}/gu) > count(/\p{Script=Latin}/gu) ? "ar" : "en";
+  return answerLanguage(text) === "Arabic" ? "ar" : "en";
+}
+
+// This text is only for a completed provider handoff. Saving choices alone
+// does not give Diraya access to messages.
+export function connectionSuccess(locale: Locale, provider?: string): string {
+  if (locale === "ar") return (provider ? "تم ربط " + provider : "تم الربط") + ". اسألني عمّا تحتاجه في عملك.";
+  return (provider ? "Connected to " + provider : "Connected") + ". Ask me anything about your work.";
 }
 
 const notices = {
@@ -47,8 +53,8 @@ const notices = {
     "تعذّر التحقق من حسابك في Microsoft، لذلك لم أبحث في أي مصدر. يرجى إعادة السؤال. إذا تكرر ذلك، تواصل مع مسؤول تقنية المعلومات.",
   ],
   no_assignment: [
-    "What would you like me to find? Ask me about your company’s approved documents.",
-    "ما الذي تريد أن أبحث عنه؟ اسألني عن مستندات شركتك المعتمدة.",
+    "What would you like me to find? Ask about sources available in this chat.",
+    "ما الذي تريد أن أبحث عنه؟ اسألني عن المصادر المتاحة في هذه المحادثة.",
   ],
 } as const;
 export type Notice = keyof typeof notices;

@@ -1,6 +1,6 @@
 import { validatedPlan } from "./planning.ts";
-import { directChatClaim } from "./messages.ts";
-import { scheduleClaim } from "./meetings.ts";
+import { directMessageClaim } from "./messages.ts";
+import { attendanceClaim, scheduleClaim } from "./meetings.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { GenerationUnavailable, VerificationUnavailable } from "./answers.ts";
 import {
@@ -37,6 +37,7 @@ export type {
   LibraryEvent,
 } from "./microsoft365.ts";
 export { teamsRoster } from "./teams.ts";
+export { answerLanguage } from "./ranking.ts";
 export { citationUrl, collaborationCards, submitCollaboration } from "./cards.ts";
 import { personalMessages, isMessageKey, type MicrosoftMessages, type MessageSource } from "./messages.ts";
 import type { ConnectedMessages } from "./connected.ts";
@@ -137,6 +138,8 @@ export type Abstention =
   | "unsupported";
 
 type Configuration = {
+  // Only set by a host with independent read-only policy and session checks.
+  independentReads?: boolean;
   orchestration?: OrchestrationPolicy;
   microsoftMessages?: MicrosoftMessages;
   gmail?: ConnectedMessages;
@@ -201,6 +204,7 @@ const relatedLimit = 2;
 
 // Construct server-side from one organisation's approved library and model configuration.
 export function companyBrain({
+  independentReads = false,
   orchestration,
   microsoftMessages,
   gmail,
@@ -700,8 +704,10 @@ export function companyBrain({
       // Both checks are read-only. Neither may start a message read alone.
       await Promise.all([check(), guard("read", request)]);
     }
-    await allowed();
-    const policy = executionLimits(await orchestration(Object.freeze({ ...scope }), request), request);
+    const source = Object.freeze({ ...scope });
+    if (!independentReads) await allowed();
+    const [limits] = await Promise.all([orchestration(source, request), independentReads && allowed()]);
+    const policy = executionLimits(limits, request);
     const items = await messages.reopen(request, privateKeys, allowed, policy.tools).catch(() => null);
     if (!items) return [];
     const evidence = proof.evidence.filter((k) => !isMessageKey(k));
@@ -769,7 +775,8 @@ export function companyBrain({
     // A complete chat message or a single calendar event can supply the
     // draft. Both must pass language, support, coverage and disclosure checks.
     const direct = saved.directSource && saved.audit && pages.length === 1
-      ? (saved.directSource === "teams" ? directChatClaim : scheduleClaim)(question, pages[0]!) : undefined;
+      ? (saved.directSource === "teamsMeetings" ? scheduleClaim(question, pages[0]!) ?? attendanceClaim(question, pages[0]!)
+        : directMessageClaim(question, pages[0]!)) : undefined;
     const claims = direct ? [direct] : await generate();
     async function generate() {
       await saved.checkAudience!();
@@ -807,7 +814,7 @@ export function companyBrain({
     );
     if (!Array.isArray(checks) || checks.length !== claims.length || !checks.every((x) => x === true))
       return insufficient;
-    if (direct && saved.directSource === "teamsMeetings" &&
+    if (direct && saved.directSource !== "teams" &&
         (saved.audit?.supported?.question !== question || saved.audit.supported.quote !== direct.quote))
       return insufficient;
     const confirmed = await currentPages();
@@ -932,8 +939,11 @@ export function companyBrain({
       interpret: models.interpret,
       allow: (text) => permittedText(text, "question"),
       approve: async (request) => {
-        const approved = executionLimits(await orchestration(source, request), request, true);
-        await guard("read", request);
+        const [limits] = await Promise.all([
+          orchestration(source, request), independentReads && guard("read", request),
+        ]);
+        const approved = executionLimits(limits, request, true);
+        if (!independentReads) await guard("read", request);
         await guard("generate", request);
         return approved;
       },

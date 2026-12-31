@@ -94,7 +94,13 @@ test("enrolment reservations, encrypted profiles and fenced provisioning survive
   assert.equal((await registry.get(one))?.worker,false);
   assert.equal(await registry.save(one,2,{ ...config, drive:"other" }),"invalid");
   assert.equal(await registry.save(one,2,{ ...config, provider:"openai" }),"invalid");
+  const sourceVersion = (await registry.get(one))!.config!.sourceVersion!;
+  assert.ok(sourceVersion);
+  const credential = registry.sourceVault({tenant: one, version: sourceVersion}).seal("employee", "proof");
   assert.equal(await registry.save(one,2,{ ...config, retentionDays:"7" }),"saved");
+  const same = (await restarted.get(one))!.config!.sourceVersion!;
+  assert.equal(restarted.sourceVault({tenant:one,version:same}).open("employee",credential),"proof");
+  assert.throws(() => restarted.sourceVault({tenant:two,version:same}).open("employee",credential));
   assert.deepEqual(hints, ["refresh:", "refresh:"]);
   await registry.heartbeat("worker",revisions);
   assert.equal((await registry.get(one))?.app,false);
@@ -104,6 +110,11 @@ test("enrolment reservations, encrypted profiles and fenced provisioning survive
   assert.equal(await registry.current({ tenant: one,version:3 }),true);
   await db.exec("UPDATE diraya_enrolments SET worker_seen=now()-interval '5 minutes'");
   assert.equal((await registry.get(two))?.worker,false);
+  const limited = { ...config, audience: "selected" as const, employees: [{ id: randomUUID(), upn: "unit@example.org" }] };
+  assert.equal(await registry.save(one,3,limited),"saved");
+  assert.equal(await registry.save(one,4,config),"saved");
+  const replaced = (await restarted.get(one))!.config!.sourceVersion!;
+  assert.throws(() => restarted.sourceVault({tenant:one,version:replaced}).open("employee",credential));
   const data = await db.query("SELECT * FROM diraya_enrolments");
   assert.doesNotMatch(JSON.stringify(data.rows), /test-secret|verified-database|private-error|test.sharepoint/);
   await assert.rejects(enrolments(db, randomBytes(32).toString("base64url"),2).get(two));
