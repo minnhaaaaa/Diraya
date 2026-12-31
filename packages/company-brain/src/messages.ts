@@ -203,8 +203,12 @@ export function personalMessages(
     return { token: grant.token, resources, stamp, revision: selected.revision, remote };
   }
   async function available(source: MessageSource, request: Request, check: () => Promise<void>) {
+    return (await inspect(source, request, check))?.stamp;
+  }
+  async function inspect(source: MessageSource, request: Request, check: () => Promise<void>) {
     try {
-      return (await access(source, request, check)).stamp;
+      const { resources, stamp } = await access(source, request, check);
+      return { stamp, singleChat: source === "teams" && resources.length === 1 && resources[0] !== employeeChats };
     } catch {
       return undefined;
     }
@@ -313,7 +317,10 @@ export function personalMessages(
       page: 1,
       partial:
         visible.length !== quote.length ||
-        record.body.contentType.toLowerCase() === "html" ||
+        // Teams wraps plain messages in one paragraph. Only an exact
+        // round-trip is complete. Entities, embeds and formatting stay partial.
+        (record.body.contentType.toLowerCase() === "html" &&
+          !(source === "teams" && record.body.content === "<p>" + body + "</p>" && !/[<>&]/u.test(body))) ||
         (mail ? record.hasAttachments !== false : !!record.attachments?.length),
     };
     const data = [1, source, current.revision, stamp, chat, id, digest(page)];
@@ -456,6 +463,6 @@ export function personalMessages(
     if (grant.stamp !== (await access("outlook", request, check)).stamp) throw new Error(denied);
     return { record, stamp: grant.stamp };
   }
-  return { available, search, reopen, selectedMail };
+  return { available, inspect, search, reopen, selectedMail };
 }
 export type MessageReader = ReturnType<typeof personalMessages>;

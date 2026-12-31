@@ -95,6 +95,7 @@ export function capabilityDiscovery(
     const { request, brief } = turn;
     const tools: Capability[] = [];
     const view = await open(request, brief.objective, turn.check);
+    let singleChat = false;
     const stamps = new Map<MessageSource, string>();
     const ready = [models.plan, models.generate, models.verify].every((f) => typeof f === "function");
     // Personal messages are available only on explicit foreground requests.
@@ -102,8 +103,12 @@ export function capabilityDiscovery(
       // The sources have independent user grants. Preserve policy order even
       // when a faster provider completes first.
       const grants = await Promise.all(policy.tools.filter(isMessage).map(async source =>
-        [source, await messages.available(source, request, turn.check)] as const));
-      for (const [source, stamp] of grants) if (stamp) stamps.set(source, stamp);
+        [source, await messages.inspect(source, request, turn.check)] as const));
+      for (const [source, grant] of grants) {
+        if (!grant) continue;
+        stamps.set(source, grant.stamp);
+        if (grant.singleChat) singleChat = true;
+      }
     }
     async function checkSource(action: "read" | "generate" = "generate") {
       if (view && !(await view.connected(action))) throw new Error(stopped);
@@ -178,6 +183,6 @@ export function capabilityDiscovery(
         },
       };
     }
-    return { tools, procedures, checkSource, searchMessages, report };
+    return { tools, singleChat, procedures, checkSource, searchMessages, report };
   };
 }

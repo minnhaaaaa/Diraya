@@ -26,6 +26,7 @@ type Settings = {
   db: Database;
   chat: PrivateChat;
   current?: () => Promise<void>;
+  parallelMemoryChecks?: boolean;
   authorize: (chat: PrivateChat, action: Access, id?: string) => Promise<boolean>;
   allowText: (chat: PrivateChat, text: string) => Promise<boolean>;
 };
@@ -106,18 +107,21 @@ function insert(
 
 // Construct per authenticated personal chat. The host checks current consent,
 // eligibility, conversation membership and the organisation's retention policy.
-export function assignmentMemory({ db, chat, current, authorize, allowText }: Settings) {
+export function assignmentMemory({ db, chat, current, authorize, allowText, parallelMemoryChecks }: Settings) {
   const { tenant, actor, conversation } = chat;
   for (const value of [tenant, actor, conversation]) text(value);
   const identity = Object.freeze({ tenant, actor, conversation });
   const owner = [tenant, actor, conversation];
 
   async function guard(actions: Access | Access[], id?: string) {
-    await current?.();
-    // The read, answer and orchestration decisions are independent. Resolve
-    // them together so the host can check one current tenant revision.
+    // Only a host with independent, local checks may start these together.
+    // All decisions must finish before reading or changing assignment data.
     const required = typeof actions === "string" ? [actions] : actions;
-    const decisions = await Promise.all(required.map(action => authorize(identity, action, id)));
+    const session = current?.();
+    if (!parallelMemoryChecks) await session;
+    const [, ...decisions] = await Promise.all([
+      session, ...required.map(action => authorize(identity, action, id)),
+    ]);
     if (!decisions.every(ok => ok === true)) throw new Error(unavailable);
   }
 

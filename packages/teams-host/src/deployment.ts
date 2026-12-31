@@ -501,6 +501,17 @@ export function teamsDeployment<Admin = Session>(
             locale,
             ...(timeZone ? { timeZone } : {}),
           };
+          // The enrolment check and employee choices use separate databases.
+          // Start them together only for a verified private read-only turn.
+          if (enrolled && session.privateQuestion && !to.group) return {
+            ...identity,
+            parallelMemoryChecks: true,
+            current: async () => {
+              if (!accounts.employee(to.actor)) return false;
+              const [allowed, unchanged] = await Promise.all([internal(to.actor), choicesCurrent(session)]);
+              return allowed && unchanged && !!accounts.employee(to.actor);
+            },
+          };
           return {
             ...identity,
             current: async () => !!accounts.employee(to.actor) &&

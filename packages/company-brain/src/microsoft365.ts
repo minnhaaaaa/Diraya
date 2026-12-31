@@ -52,7 +52,7 @@ export type Microsoft365Options<Session, AdminSession = Session> = {
   teams: {
     // Verify the activity with the Teams host. Recheck access for this exact
     // tenant, employee and conversation whenever current() is called.
-    verify: (session: Session) => Promise<Checked<TeamsIdentity> | null>;
+    verify: (session: Session) => Promise<Checked<TeamsIdentity & { parallelMemoryChecks?: boolean }> | null>;
     memory: Pick<MemorySettings, "authorize" | "allowText">;
     opening: (
       identity: TeamsIdentity,
@@ -193,7 +193,7 @@ export function microsoft365<Session, AdminSession = Session>(
     });
     const check = async () => requireAccess((await verified.current()) === true);
     await check();
-    return { identity, check };
+    return { identity, check, parallelMemoryChecks: verified.parallelMemoryChecks === true };
   }
 
   // A disconnected and reconnected drive has a new selection revision even
@@ -272,7 +272,7 @@ export function microsoft365<Session, AdminSession = Session>(
   }
 
   async function turn(session: Session, needsSource = true) {
-    const { identity, check: employee } = await identify(session);
+    const { identity, check: employee, parallelMemoryChecks } = await identify(session);
     const selected = await selection(db, tenant, "sharepoint");
     const active = selectedDrive(selected);
     if (needsSource && !active) {
@@ -291,6 +291,7 @@ export function microsoft365<Session, AdminSession = Session>(
       active,
       selected,
       employee,
+      parallelMemoryChecks,
       ...build(
         drive,
         selected,
@@ -354,12 +355,13 @@ export function microsoft365<Session, AdminSession = Session>(
     }
   }
 
-  function privateMemory({ actor, conversation }: PrivateChat, check: Check) {
+  function privateMemory({ actor, conversation }: PrivateChat, check: Check, parallelMemoryChecks = false) {
     return assignmentMemory({
       db,
       chat: { tenant, actor, conversation },
       allowText: teams.memory.allowText,
       current: check,
+      parallelMemoryChecks,
       authorize: (chat, action, id) => teams.memory.authorize(chat, action, id),
     });
   }
@@ -372,7 +374,7 @@ export function microsoft365<Session, AdminSession = Session>(
       const { actor, conversation, activity, kind, locale, timeZone } = identity;
       requireAccess(kind === "personal");
       const target = Object.freeze({ tenant, actor, conversation, activity });
-      const memory = privateMemory(identity, context.employee);
+      const memory = privateMemory(identity, context.employee, context.parallelMemoryChecks);
       const cards = collaborationCards(locale, new Map([[actor, locale === "ar" ? "أنت" : "you"]]), timeZone);
       const execution = brain.execution(memory, teams.execution);
       let ref: AssignmentRef;

@@ -99,8 +99,8 @@ export function executionService(engine: Engine, memory: AssignmentMemory, optio
     const state = { reference, documents: receipts };
     try {
       requireAction(tenant === engine.scope.tenant);
-      const current = await memory.resume(reference.id);
-      requireAction(current.revision === reference.revision);
+      // Orchestration loads and validates this private revision. Only an
+      // external action needs the full assignment again for resolution.
       const report = await engine.orchestrate(memory, reference);
       requireAction(
         report.reference.id === reference.id &&
@@ -125,6 +125,8 @@ export function executionService(engine: Engine, memory: AssignmentMemory, optio
       const target = proof.objective;
       requireAction(options.resolve && (intents.length || typeof target === "object"));
       const resolve = options.resolve;
+      const current = await memory.resume(reference.id);
+      requireAction(current.revision === reference.revision);
       const plan = structuredClone(await resolve(memory.identity, current));
       requireAction(plan);
       const jobs = plan.documents ?? [],

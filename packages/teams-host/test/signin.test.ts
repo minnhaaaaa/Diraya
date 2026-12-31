@@ -6,6 +6,7 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { productionMicrosoft365, type Models, type ProductionProfile } from "@diraya/company-brain";
 import { routeApplications } from "../src/routing.ts";
+import { coalesceChecks } from "../../company-brain/src/db.ts";
 import { application } from "../../company-brain/src/application-server.ts";
 import { pdf } from "../../company-brain/test/pdf.ts";
 import { NotSent, type Send } from "../src/connector.ts";
@@ -88,6 +89,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     rejection: false,
     liveChecks: 0,
     internalChecks: 0,
+    revisionReads: 0,
     connected: new Map<string, PersonalSource[]>(),
     unavailable: new Set<PersonalSource>(),
     beforeDelivery: undefined as ((sources: readonly PersonalSource[]) => Promise<void>) | undefined,
@@ -239,6 +241,11 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     if (state.loseReceipt) throw new Error("Teams delivery unconfirmed");
     return updateId ?? "message-" + sent.length;
   };
+  // Model fleet.ts's same-tick registry check without caching any result.
+  const current = coalesceChecks(async () => {
+    state.revisionReads++;
+    return state.revisionCurrent;
+  });
   async function start(role: "application" | "worker") {
     const deployment = teamsDeployment(role, {
       appId,
@@ -290,7 +297,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
       },
       enrolled: useEnrolment ? async (t, actor) => {
         state.internalChecks++;
-        return t === tenant && state.revisionCurrent;
+        return t === tenant && await current();
       } : undefined,
       allowText: async (text) => !state.blocked && withoutCredentials(text),
       retentionDays: 30,
@@ -1770,6 +1777,31 @@ test("a verification racing a failed exchange resumes the original question once
   await w.settle(2);
   assert.equal(w.sent[1]?.activity, "original");
   assert.match(w.text(), /14 March/);
+});
+
+test("new private lookups combine tenant reads and stop on a later revocation", async () => {
+  const w = await world({ revision: "pilot", chats: [{ id: room, label: "Ops" }] });
+  await select(w, "teams", [room]);
+  await optIn(w, { teams: "true" });
+  for (const tool of ["teams", "search"] as const) {
+    w.state.tool = tool;
+    w.state.revisionReads = w.graphCalls.length = 0;
+    await w.ask(sara, "new-" + tool, tool === "search" ? question : "Check Delivery in my Teams messages.");
+    assert.match(w.text(), /14 March/);
+    assert.match(w.text(), tool === "search" ? /unit\.sharepoint\.com/ : /teams\.microsoft\.com/);
+    assert.ok(w.state.revisionReads > 0 && w.state.revisionReads <= 250, String(w.state.revisionReads));
+    assert.equal(w.graphCalls.length, tool === "search" ? 8 : 7);
+  }
+
+  const generate = w.models.generate;
+  w.models.generate = async (...args) => {
+    w.state.revisionCurrent = false;
+    return generate(...args);
+  };
+  const sent = w.sent.length;
+  await w.ask(sara, "revoked", question);
+  assert.equal(w.state.revisionCurrent, false);
+  assert.doesNotMatch(JSON.stringify(w.sent.slice(sent)), /14 March|sharepoint\.com/);
 });
 
 test("private read-only turns avoid repeated directory requests and keep delegated checks", async t => {

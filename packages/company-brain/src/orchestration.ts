@@ -27,6 +27,7 @@ import {
   mailIntent,
   validatedPlan,
   needsChoice,
+  teamsChatQuestion,
   type Limits,
   type Revision,
   type OrchestrationPolicy,
@@ -299,7 +300,12 @@ export function orchestrator(
     const { request, brief } = turn;
     const { source, approved, available, screened, guard, reopenStep, checkProcedure } = await prepare(turn);
     const { parallelism, maxSteps } = approved;
-    let tools = available.tools;
+    const privateResearch = !turn.background && !turn.group && turn.groupVersion === "0" &&
+      request.audience.length === 1 && request.audience[0] === request.actor &&
+      approved.objectiveVerification === "research" && !approved.documentIntents?.length;
+    const chat = privateResearch ? teamsChatQuestion(brief) : undefined;
+    // An unavailable chat must not silently become a document or mailbox search.
+    let tools = chat ? available.tools.filter(tool => tool === "teams" && !chat.unsupported) : available.tools;
     const run = await claim(db, source, turn, approved, sources, hops > 0);
     const { steps, plan_changes: history } = run.saved;
     const maxReplans = approved.maxReplans ?? 0;
@@ -322,11 +328,9 @@ export function orchestrator(
       // For a private question over one library, recheck the source revision
       // under read access. The live generation grant below covers that same
       // library. Linked libraries must each retain their own generation check.
-      const privateSearch = !compare && !turn.group && !turn.background && turn.groupVersion === "0" &&
-        request.audience.length === 1 && request.audience[0] === request.actor &&
-        approved.objectiveVerification === "research" && !approved.documentIntents?.length &&
-        brief.interpretation?.intent === "question" && tools.includes("search") &&
-        tools.every(tool => tool === "search" || tool === "review");
+      const privateSearch = !compare && privateResearch &&
+        brief.interpretation?.intent === "question" && available.tools.includes("search") &&
+        available.tools.every(tool => tool === "search" || tool === "review" || isMessage(tool));
       await available.checkSource(privateSearch ? "read" : "generate");
       await authorize("generate", request);
       await check();
@@ -563,10 +567,12 @@ export function orchestrator(
       if (needsChoice(brief.interpretation) && !canAsk) return;
       // Preserve custom planners, revisions, actions and multi-source workflows.
       // Normal retrieval, model guards, evidence and objective checks still run.
-      if (!change && !turn.background && !turn.group && approved.objectiveVerification === "research" &&
-          !approved.documentIntents?.length) {
-        const direct = plan.directQuestion?.(structuredClone(brief), [...tools]);
+      if (!change && privateResearch && plan.directQuestion) {
+        const direct: Step | undefined = chat?.query && available.singleChat
+          ? { tool: "teams", query: chat.query, question: brief.objective, dependencies: [] }
+          : plan.directQuestion(structuredClone(brief), [...tools]);
         if (direct) {
+          if (direct.query) await screened(direct.query);
           await guard();
           await check();
           return validatedPlan([direct], maxSteps);
@@ -874,7 +880,8 @@ export function orchestrator(
     }
     try {
       await check();
-      if (!tools.length || !plan) return report([], "capabilities");
+      if (!tools.length || !plan || (chat && steps.some(step => isCapability(step.tool) && !tools.includes(step.tool))))
+        return report([], "capabilities");
       if (run.saved.human_input) {
         // A poll reopens evidence without retrying unrelated work or asking the provider again.
         const { results, completion } = await assess(await collectResults(), true);

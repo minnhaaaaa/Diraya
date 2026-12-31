@@ -71,14 +71,52 @@ export type Planner = ((
   directQuestion?: (brief: Objective, tools: readonly Capability[]) => Step | undefined;
 };
 
+function validQuery(query: unknown): query is string {
+  return typeof query === "string" && query.length <= 160 &&
+    /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'_@-]*$/u.test(query) && !/\b(?:AND|OR|NOT|NEAR)\b/u.test(query);
+}
+
+function simpleQuestion({ objective, constraints, completionCheck, interpretation }: Objective) {
+  return !constraints.length && !completionCheck && interpretation?.intent === "question" &&
+    !interpretation.explicitCompletion && !interpretation.constraintRoles.length &&
+    /^[^?؟;؛!\n]+[?؟]$/u.test(objective.trim());
+}
+
+// Treat an explicit source as a restriction, never a grant. Quoted content
+// cannot select a tool. Keep ambiguous or mixed requests on the normal path.
+export function teamsChatQuestion(brief: Objective) {
+  if (!simpleQuestion(brief)) return;
+  const literals: string[] = [];
+  const request = brief.objective.replace(/"[^"]*"|“[^”]*”|«[^»]*»/gu, quote => {
+    literals.push(quote.slice(1, -1));
+    return " ";
+  });
+  const english = /\b(?:in|from|check|search|using|according to|what (?:does|did))\s+(?:(?:my|our|the|this)\s+)?(?:microsoft\s+)?teams\s+chat\b/iu;
+  const arabic = /(?<!\p{L})(?:في|من|داخل|حسب)\s+(?:محادثة|دردشة|شات)\s+(?:تيمز|تيمس|teams)(?!\p{L})/iu;
+  if (!english.test(request) && !arabic.test(request)) return;
+  if (/\b(?:not|never|avoid|except|without|exclude|ignore|and|or|compare)\b|n['’]t\b/iu.test(request) ||
+      /\b(?:slack|outlook|gmail|mail|email|sharepoint|pdfs?|documents?|files?|channels?)\b/iu.test(request) ||
+      /(?<!\p{L})(?:لا|ليس|بدون|تجاهل|قارن|أو)(?!\p{L})|بريد|قناة|ملف|مستند|سلاك|جيميل|أوتلوك/u.test(request)) return;
+  // A short subject can be read verbatim without a planning call. Do
+  // not rewrite it or drop words when the employee specifies a qualifier.
+  if (!literals.length) {
+    const topic = request.trim().match(
+      /^(?:what (?:is|was) (?:the )?|what did (?:we|they) say about )(.+?)\s+(?:in|from) (?:(?:my|our|the|this) )?(?:microsoft )?teams chat\?$/iu,
+    )?.[1] ?? request.trim().match(
+      /^(?:ما (?:هو |هي )?|ماذا قالوا عن )(.+?)\s+(?:في|من) (?:محادثة|دردشة|شات) (?:تيمز|تيمس|teams)[؟?]$/iu,
+    )?.[1];
+    return validQuery(topic) && topic.split(/\s+/u).length <= 6 ? { query: topic } : {};
+  }
+  if (literals.length !== 1) return {};
+  const query = literals[0];
+  return validQuery(query) ? { query } : { unsupported: true };
+}
+
 // A provider that classified one unqualified question need not send those
 // same words back for a second inference when there is only one search tool.
-function directQuestion({objective, constraints, completionCheck, interpretation}: Objective,
-  tools: readonly Capability[]): Step | undefined {
-  if (tools.length !== 1 || tools[0] !== "search" || constraints.length || completionCheck ||
-      interpretation?.intent !== "question" || interpretation.explicitCompletion ||
-      interpretation.constraintRoles.length || !/^[^?؟;؛!\n]+[?؟]$/u.test(objective.trim())) return;
-  return { tool: tools[0], question: objective, dependencies: [] };
+function directQuestion(brief: Objective, tools: readonly Capability[]): Step | undefined {
+  if (tools.length !== 1 || tools[0] !== "search" || !simpleQuestion(brief)) return;
+  return { tool: tools[0], question: brief.objective, dependencies: [] };
 }
 
 export function needsChoice(interpretation: Objective["interpretation"]) {
@@ -258,10 +296,7 @@ export function validatedPlan(
     const { tool, question, dependencies, query } = entry;
     if (
       isMessage(tool)
-        ? typeof query !== "string" ||
-          query.length > 160 ||
-          !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'_@-]*$/u.test(query) ||
-          /\b(?:AND|OR|NOT|NEAR)\b/u.test(query)
+        ? !validQuery(query)
         : query !== undefined && query !== ""
     )
       throw new Error(invalid);
