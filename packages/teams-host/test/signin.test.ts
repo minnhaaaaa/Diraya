@@ -2929,3 +2929,67 @@ test("Outlook destination cards bind private intake, grant, policy, owner, expir
   assert.equal(w.state.drafts.length, 1);
   assert.ok(w.graphCalls.every(c => !c.path.endsWith("sendMail")));
 });
+
+test("an employee invites one colleague and privately reviews mail on shared work", async () => {
+  const w = await world({ revision: "pilot", autoGroups: true, invitationAppId: appId,
+    outlook: true, pairMail: ["outlook"] });
+  await select(w, "outlook", ["me"]);
+  await optIn(w, { outlook: "true" });
+  await w.ask(sara, "assignment");
+  w.state.readers.add(omar);
+  await w.ask(omar, "join");
+  await w.answerCard(omar, w.card().id);
+  await w.settle(6);
+  const creates: string[] = [];
+  w.state.destination = (path, init) => {
+    if (path !== "/v1.0/chats") return;
+    creates.push(String(init?.body));
+    return Response.json({ id: room }, { status: 201 });
+  };
+  const submit = (id: string, value: object) => w.post({ ...w.envelope(sara, id), type: "message", value });
+  await w.ask(sara, "invite", "can my crew get in on this one pls");
+  assert.match(w.text(), /graph.microsoft.com\/users/);
+  const invite = { ...button(w, "invite-one"), colleague: omar };
+  await submit("self", { ...invite, colleague: sara });
+  assert.equal(creates.length, 0);
+  await submit("create", invite);
+  assert.match(w.text(), /Omar/);
+  const approval = button(w, "confirm");
+  assert.equal(creates.length, 1);
+  assert.ok(creates[0]!.includes(sara) && creates[0]!.includes(omar));
+  assert.doesNotMatch(creates[0]!, /supplier|14 March/i);
+  await submit("duplicate", invite);
+  assert.equal(creates.length, 1);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_groups")).rows.length, 0);
+  w.state.members.push(appId);
+  await submit("changed", approval);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_groups")).rows.length, 0);
+  w.state.members.pop();
+  await submit("confirmed", approval);
+  assert.match(w.text(), /Shared/);
+  await w.ask(sara, "shared-work", "/share");
+  const nested = (action: string) => {
+    const reply = w.sent.at(-1)!.reply;
+    assert.ok("attachments" in reply, w.text());
+    const content = reply.attachments[0]!.content as { body: {actions?: {data: {action: string}}[]}[] };
+    const value = content.body.flatMap(item => item.actions ?? []).find(b => b.data.action === action)?.data;
+    assert.ok(value, w.text());
+    return value;
+  };
+  const earlier = nested("review-earlier");
+  const review = nested("review-mail");
+  await submit("history", nested("shared-history"));
+  assert.match(w.text(), /supplier/i);
+  assert.doesNotMatch(w.text(), /14 March/);
+  await submit("earlier", earlier);
+  assert.match(w.text(), /14 March/);
+  assert.ok(button(w, "publish"));
+  await submit("mail", review);
+  assert.match(w.text(), /14 March/);
+  const publish = button(w, "publish");
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_findings WHERE shared_at IS NOT NULL")).rows.length, 0);
+  await submit("publish", publish);
+  assert.equal((await w.db.query("SELECT 1 FROM assignment_findings WHERE shared_at IS NOT NULL")).rows.length, 1);
+  await submit("stale", review);
+  assert.doesNotMatch(w.text(), /14 March/);
+});

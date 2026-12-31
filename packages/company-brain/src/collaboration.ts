@@ -3,7 +3,7 @@ import type { AssignmentRef, PrivateChat } from "./assignments.ts";
 import type { Answer, Citation } from "./index.ts";
 import { evidenceDrives, sourceLock, type Database, type SQL } from "./db.ts";
 import { isMessageKey, lockMessages } from "./messages.ts";
-import { readableText } from "./ranking.ts";
+import { readableText, keywords } from "./ranking.ts";
 import {
   canChange,
   isWorkChange,
@@ -531,6 +531,75 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     return { result, receipt };
   }
 
+  // Shared questions may draw on previously approved contributions from
+  // either participant. Do not run a search against another user's inbox.
+  async function askTogether(ref: SharedRef, question: string, sources: readonly Mailbox[]) {
+    requireAccess(kind === "group");
+    const s = await session(ref.id, "ask", refOf(ref));
+    if (s.group.audience.length !== 2 || !sources.length || s.group.status !== "active")
+      return (await run(s, question)).result;
+    const { rows } = await db.query<Finding>(
+      `SELECT id,actor,passage,origin,preferred,mail_excerpt,fingerprint FROM assignment_findings
+       WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL AND mail_excerpt IS NOT NULL
+       ORDER BY shared_at DESC,id LIMIT 8`, [tenant, ref.id]);
+    const candidates = rows.filter(row => row.mail_excerpt && sources.includes(row.mail_excerpt.source));
+    const words = new Set(keywords(question));
+    const available = await Promise.all(candidates.map(async row => {
+      const page = await disclose(s, row);
+      if (!page?.sharedExcerpt || fingerprint(page) !== row.fingerprint) return;
+      const overlap = [...new Set(keywords(page.quote))].filter(word => words.has(word)).length;
+      if (overlap) return { row, page, overlap };
+    }));
+    const selected = available.filter(c => c !== undefined).sort((a,b) => b.overlap - a.overlap);
+    if (selected.length) {
+      const checkAudience = async () => {
+        await s.checkAudience();
+        await Promise.all(selected.map(async ({ row }) => {
+          const page = await disclose(s, row);
+          requireAccess(page && fingerprint(page) === row.fingerprint);
+        }));
+        await s.check();
+      };
+      const result = await reader.answer(s.request(true), question, {
+        evidence: [], origins: {}, preferred: [], check: s.check, checkAudience,
+        // Each range has a separate key even when two excerpts refer to one email.
+        focus: new Map(selected.map(({row,page}) => ["message:" + row.id, page])),
+      });
+      if (result.status === "answered") {
+        for (const claim of result.claims) requireAccess(await screened(s.a, claim.statement));
+        await checkAudience();
+        return result;
+      }
+    }
+    return (await run(s, question)).result;
+  }
+
+  // Only the original owner can offer a citation from their earlier answer.
+  // Reopen it for the entire group, then require the normal publication preview.
+  async function previewEarlier(ref: SharedRef) {
+    requireAccess(kind === "personal");
+    const s = await session(ref.id, "propose", refOf(ref));
+    const { rows: [revision] } = await db.query<EvidenceKeys & { steps: import("./runs.ts").Checkpoint[] | null }>(
+      `SELECT r.evidence,r.evidence_origins AS origins,r.evidence_preferred AS preferred,run.steps
+       FROM ${currentGroup} LEFT JOIN assignment_runs run ON run.tenant=a.tenant AND run.assignment=a.id
+         AND run.actor=a.owner_id AND run.revision=a.revision AND run.group_version=0 AND run.subject=''
+       WHERE a.tenant=$1 AND a.id=$2 AND a.owner_id=$3 AND a.conversation=$4
+       AND a.revision=$5 AND NOT r.source_withdrawn AND ${live}
+       ORDER BY run.policy_revision LIMIT 1`,
+      [tenant, ref.id, actor, conversation, ref.revision]);
+    requireAccess(revision && s.group.status === "active");
+    const saved = revision.evidence.length ? revision :
+      revision.steps?.find(step => step.status === "verified" && step.proof?.evidence.length)?.proof;
+    requireAccess(saved);
+    for (const passage of saved.evidence) {
+      if (isMessageKey(passage)) continue;
+      const proof = { passage, origin: saved.origins[passage] ?? null, preferred: saved.preferred };
+      const citation = await disclose(s, proof);
+      if (citation) return saveFinding(s, proof, citation);
+    }
+    throw new Error(unavailable);
+  }
+
   async function ask(ref: SharedRef, question: string, findingId?: string | { index: number }) {
     const s = await session(ref.id, "ask", refOf(ref));
     if (findingId === undefined) return (await run(s, question)).result;
@@ -926,6 +995,8 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     confirm,
     summary,
     ask,
+    askTogether,
+    previewEarlier,
     previewFinding,
     searchMailbox,
     previewMailbox,

@@ -149,5 +149,5 @@ export function teamsInstallation(manifest: string, service: () => Promise<strin
     // all leave a real installation. Never infer success or resend the POST.
     return await installed(true) ? "verified" : "pending";
   }
-  return { members, install };
+  return { members, install, catalogId };
 }

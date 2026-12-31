@@ -31,7 +31,13 @@ export function WorkFields({ saved, features, arabic }: {
   const keyHint = t("Use 1–40 letters A–Z, digits, hyphens or underscores.", "استخدم من 1 إلى 40 حرفًا لاتينيًا أو رقمًا أو شرطة أو شرطة سفلية.");
   const [work, setWork] = useState<WorkOptions>(saved);
   const { autoGroups, groups = [], actions = [], background, outlook, shareMail, gmail } = work;
-  const update = (patch: Partial<WorkOptions>) => setWork({ ...work, ...patch });
+  const update = (patch: Partial<WorkOptions>) => {
+    const next = { ...work, ...patch };
+    if (!next.autoGroups) delete next.directInvitations;
+    next.pairMail = next.pairMail?.filter(source => next.autoGroups && next[source]);
+    if (!next.pairMail?.length) delete next.pairMail;
+    setWork(next);
+  };
   const usesMail = actions.some(action => action.mail);
   const payload = useRef<HTMLInputElement>(null);
   const [tooLarge, setTooLarge] = useState(false);
@@ -96,6 +102,12 @@ export function WorkFields({ saved, features, arabic }: {
             onChange={e => update({ autoGroups: e.target.checked || undefined })} />
           {t("Allow collaboration in all eligible Teams group chats", "السماح بالتعاون في كل محادثات Teams الجماعية المؤهلة")}
         </label>
+        {autoGroups && (features.invitations || work.directInvitations) && <label className="setup-choice">
+          <input type="checkbox" checked={!!work.directInvitations}
+            onChange={e => update({ directInvitations: e.target.checked || undefined })} />
+          {t("Let employees create a Teams chat with one colleague and Diraya. Requires Microsoft chat creation access.",
+            "السماح للموظف بإنشاء محادثة Teams مع زميل واحد ودراية. يتطلب إذن إنشاء محادثات من Microsoft.")}
+        </label>}
         <p>{autoGroups
           ? t("Once Diraya is in the group, employees can mention it there and share an assignment from their private chat. Everyone in the group must have access to Diraya.",
             "بعد إضافة دراية إلى المجموعة، يمكن للموظفين الإشارة إليه فيها ومشاركة مهمة من محادثتهم الخاصة. يجب أن يكون لكل عضو في المجموعة صلاحية استخدام دراية.")
@@ -144,6 +156,15 @@ export function WorkFields({ saved, features, arabic }: {
             onChange={e => update({ gmail: e.target.checked || undefined, gmailDomain: undefined })} />
           {t("Allow employees to search their own Gmail mailbox", "السماح لكل موظف بالبحث في بريده الخاص في Gmail")}
         </label>}
+        {autoGroups && (["outlook", "gmail"] as const).map(source => work[source] &&
+          <label className="setup-choice" key={source}>
+            <input type="checkbox" checked={!!work.pairMail?.includes(source)}
+              onChange={e => update({ pairMail: e.target.checked ? [...(work.pairMail ?? []), source] :
+                work.pairMail?.filter(s => s !== source) })} />
+            {t("Let employees approve excerpts from their own ", "السماح للموظف بالموافقة على مشاركة مقتطفات من بريده في ")}
+            {source === "outlook" ? "Outlook" : "Gmail"}
+            {t(" for shared answers in two-person groups.", " للإجابات المشتركة في مجموعات من شخصين.")}
+          </label>)}
         {gmail && <label>{t("Google Workspace domain", "نطاق Google Workspace")}
           <input required dir="ltr" autoCapitalize="none" spellCheck={false} placeholder="company.example"
             readOnly={!features.gmail} maxLength={253} value={work.gmailDomain ?? ""} onChange={e => update({ gmailDomain: e.target.value })} />

@@ -300,6 +300,9 @@ test("connected message retrieval and private contributions", async (t) => {
           JSON.stringify(cards.summary(view)),
           /Restricted|Private|mail1|gmail.com|outlook.office/,
         );
+        const automatic = await group.askTogether(ref, target, [source]);
+        assert.equal(automatic.status, "answered");
+        assert.deepEqual(seen.at(-1), [fact]);
         const answer = await group.ask(ref, target, preview.id);
         assert.equal(answer.status, "answered");
         assert.deepEqual(seen.at(-1), [fact]);

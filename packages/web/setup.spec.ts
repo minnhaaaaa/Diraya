@@ -428,12 +428,20 @@ test("work settings post one optional policy and preserve independent scopes, ex
   const { server, setupUrl, show } = await serveSetup();
   const { actions: [action], groups: [group], chats: [chat], background } = savedWork;
   try {
-    await show({ ...connected, workFeatures });
+    await show({ ...connected, workFeatures: { ...workFeatures, invitations: true } });
     await page.goto(setupUrl);
     const save = page.getByRole("button", { name: "Save and start setup" });
     const work = async () => JSON.parse(await page.locator("input[name=work]").inputValue());
     const valid = () => page.locator("input[name=work]").evaluate(el => el.closest("form")!.checkValidity());
     await expect(page.getByText("Shared assignments")).toBeVisible();
+    const invitations = page.getByLabel(/create a Teams chat with one colleague/);
+    await expect(invitations).not.toBeChecked();
+    await invitations.check();
+    await page.getByLabel(/search their own Outlook/).check();
+    await page.getByLabel(/approve excerpts from their own Outlook/).check();
+    expect(await work()).toEqual({ autoGroups: true, directInvitations: true, outlook: true, pairMail: ["outlook"] });
+    await page.getByLabel(/search their own Outlook/).uncheck();
+    expect(await work()).not.toHaveProperty("pairMail");
     await page.getByLabel("Allow collaboration in all eligible Teams group chats").uncheck();
     expect(await work()).toEqual({});
     await page.getByLabel("AI provider").selectOption("cloudflare");

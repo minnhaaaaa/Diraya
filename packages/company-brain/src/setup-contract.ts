@@ -6,6 +6,8 @@ export type WorkOptions = {
   slack?: { id: string; label: string }[];
   shareMail?: boolean;
   autoGroups?: boolean;
+  directInvitations?: boolean;
+  pairMail?: ("outlook" | "gmail")[];
   groups?: { key: string; id: string; label: string; backup?: string }[];
   personalChats?: boolean;
   teamsMeetings?: boolean;
@@ -20,6 +22,7 @@ export type WorkOptions = {
   background?: { actors: string[]; until: string };
 };
 export type WorkFeatures = {
+  invitations?: boolean;
   outlook: boolean; chats: boolean; channels: boolean; teamsMeetings: boolean; gmail: boolean; slack: boolean;
   actions: boolean; background: boolean;
 };

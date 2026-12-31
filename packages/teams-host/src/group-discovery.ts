@@ -81,5 +81,56 @@ export function groupDiscovery({ tenant, policy, accounts, eligible, allowText, 
     return candidates.length === 1 ? candidates[0] : undefined;
   }
 
-  return { inspect, remember, recent, resolve };
+  // The directory picker supplies an ID, never a token, URL or a roster.
+  // Consume the private button before a non-idempotent Graph request. A lost
+  // response, process restart or duplicate submit cannot create a second chat.
+  const tickets = new Map<string, { actor: string; conversation: string; assignment: string; expires: number }>();
+  function issue(to: Address, assignment: string) {
+    if (to.group || to.tenant !== tenant || !policy?.autoGroups || !policy.invitationAppId)
+      throw new Error("Invitations disabled");
+    const ticket = randomBytes(24).toString("hex");
+    if (tickets.size >= 1024) tickets.delete(tickets.keys().next().value!);
+    tickets.set(ticket, { actor: to.actor, conversation: to.conversation, assignment, expires: Date.now() + 300_000 });
+    return ticket;
+  }
+
+  async function invite(to: Address, assignment: string, ticket: unknown, colleague: unknown) {
+    const pending = typeof ticket === "string" && tickets.get(ticket);
+    const { actor } = to;
+    if (!pending || to.group || to.tenant !== tenant || actor !== pending.actor ||
+        pending.conversation !== to.conversation || pending.assignment !== assignment ||
+        pending.expires <= Date.now() || !policy?.autoGroups || !policy.invitationAppId ||
+        ![actor, colleague].every(id => typeof id === "string" &&
+          /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) ||
+        typeof colleague !== "string" || actor.toLowerCase() === colleague.toLowerCase())
+      throw new Error("Invalid invitation");
+    tickets.delete(ticket as string);
+    const pair = [actor, colleague.toLowerCase()];
+    if (!(await Promise.all(pair.map(id => eligible(tenant, id)))).every(ok => ok === true))
+      throw new Error("Colleague unavailable");
+    const token = accounts.employee(actor);
+    if (!token) throw new Error("Sign in again");
+    const graph = "https://graph.microsoft.com/v1.0";
+    const response = await (request ?? fetch)(graph + "/chats", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chatType: "group", topic: "Diraya",
+        members: pair.map(id => ({
+          "@odata.type": "#microsoft.graph.aadUserConversationMember", roles: ["owner"],
+          "user@odata.bind": graph + "/users('" + id + "')",
+        })),
+        installedApps: [{ "teamsApp@odata.bind": graph + "/appCatalogs/teamsApps/" + policy.invitationAppId }],
+      }),
+    });
+    if (response.status !== 201) throw new Error("Cannot confirm invitation");
+    const { id } = await response.json();
+    if (!isGroupChatId(id)) throw new Error("Invalid group");
+    const room = await inspect(actor, id);
+    if (room.members.length !== 2 || !pair.every(member => room.members.includes(member)))
+      throw new Error("Unexpected group");
+    return room;
+  }
+
+  return { inspect, remember, recent, resolve, issue, invite };
 }

@@ -1,3 +1,4 @@
+import { activityLabels } from "../../company-brain/src/cards.ts";
 import { citationUrl, type collaborationCards } from "@diraya/company-brain";
 import { chatLines, chatText, type ChatLine, type Locale, type PdfLink, type Reply } from "./replies.ts";
 
@@ -26,7 +27,7 @@ export function resultReply(card: ReturnType<Cards["execution"]> | ReturnType<Ca
 
 // Report only work visible to the whole group. Never imply that a participant's
 // progress report is an independently verified completion.
-export function progressReply(view: Summary, locale: Locale, labels: Map<string, string>, handoff = false): Reply {
+export function progressReply(view: Summary, locale: Locale, labels: Map<string, string>, handoff = false, history = false): Reply {
   const ar = locale === "ar";
   const { done, total, blocked } = view.progress;
   const lines: string[] = [];
@@ -63,7 +64,22 @@ export function progressReply(view: Summary, locale: Locale, labels: Map<string,
     if (item.decision) lines.push((ar ? "القرار · " : "Decision · ") + chatText(item.decision).slice(0, 400));
   }
   if (total > 5) lines.push(ar ? `و${total - 5} مهام أخرى.` : `${total - 5} more tasks.`);
+  if (view.activity.length) {
+    lines.push(ar ? "آخر التغييرات" : "Recent changes");
+    const events = activityLabels(locale);
+    for (const entry of [...view.activity].reverse()) {
+      const item = view.work.findIndex(w => w.id === entry.item);
+      const who = labels.get(entry.actor);
+      lines.push([who && chatText(who), events[entry.action], item >= 0 && "#" + (item + 1)].filter(Boolean).join(" · "));
+    }
+  }
   if (view.findings.length) lines.push(ar ? `عدد المصادر المشتركة: ${view.findings.length}.` : `Shared sources · ${view.findings.length}`);
+  if (history) {
+    for (const { actor, citation } of view.findings.slice(-5)) {
+      const who = labels.get(actor);
+      lines.push([who && chatText(who), chatText(citation.quote).slice(0, 500)].filter(Boolean).join(" · "));
+    }
+  }
   return chatLines(lines);
 }
 

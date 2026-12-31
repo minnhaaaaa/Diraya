@@ -350,6 +350,14 @@ test("self-service meeting selection survives startup and never connects the emp
     retentionDays: "7", model: "gemini-offline", provider: "gemini", apiKey: "test-only",
     site: "https://" + host, indexRequested: false,
   };
+  const context = { ...config, tenant, version: 1, access: directory.access, service: "service-access" };
+  const direct = JSON.stringify({ autoGroups: true, directInvitations: true });
+  await assert.rejects(enrolWork(direct, template, context, app.request));
+  await assert.rejects(enrolWork(JSON.stringify({ autoGroups: true, invitationAppId: tenant }), template, context, app.request));
+  await assert.rejects(enrolWork(JSON.stringify({ autoGroups: true, pairMail: ["gmail"] }), template, context, app.request));
+  const approved = await enrolWork(direct, template, { ...context, catalog: async () => tenant }, app.request);
+  assert.equal(approved?.options.directInvitations, true);
+  assert.equal(Reflect.get(approved!.policy, "invitationAppId"), tenant);
   config.work = await enrolWork('{"teamsMeetings":true}', template, {
     ...config, tenant, version: 1, access: directory.access, service: "service-access",
   }, app.request);

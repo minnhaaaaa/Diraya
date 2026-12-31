@@ -13,6 +13,8 @@ export type Destination = {
 export type TeamsPolicy = {
   revision: string;
   autoGroups?: boolean;
+  invitationAppId?: string;
+  pairMail?: ("outlook" | "gmail")[];
   groups?: (Unit & { key: string; backup?: string })[];
   people?: Unit[];
   personalChats?: boolean;
@@ -61,8 +63,14 @@ export function teamsPolicy(
   } catch {
     throw new Error("Check DIRAYA_TEAMS_POLICY");
   }
-  fields(policy, "revision autoGroups groups people personalChats teamsMeetings chats channels gmail gmailDomain slack outlook shareMail actions background");
+  fields(policy, "revision autoGroups invitationAppId pairMail groups people personalChats teamsMeetings chats channels gmail gmailDomain slack outlook shareMail actions background");
   check(text(policy.revision));
+  if (policy.invitationAppId !== undefined)
+    check(policy.autoGroups && text(policy.invitationAppId) &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(policy.invitationAppId));
+  if (policy.pairMail !== undefined)
+    check(policy.autoGroups && unique(policy.pairMail) && policy.pairMail.every(source =>
+      (source === "outlook" || source === "gmail") && policy[source] && profile.limits.tools.includes(source)));
   for (const toggle of [policy.autoGroups, policy.personalChats, policy.teamsMeetings, policy.outlook, policy.gmail, policy.shareMail])
     check(toggle === undefined || typeof toggle === "boolean");
   check(

@@ -72,7 +72,7 @@ function slackChannel(raw: string) {
 
 type Context = Pick<Configuration, "drive" | "host" | "employees" | "audience"> & {
   tenant: string; version: number; access: string; service: string;
-  connections?: ExternalConnections; saved?: WorkOptions;
+  connections?: ExternalConnections; saved?: WorkOptions; catalog?: () => Promise<string>;
 };
 
 async function checkFolder({ drive, host, access }: Context, folder: string, request: typeof fetch) {
@@ -91,7 +91,7 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
   const { tenant, drive, host, employees, audience, service, version } = context;
   const input: WorkOptions = JSON.parse(raw);
   check(input && Object.getPrototypeOf(input) === Object.prototype &&
-    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "groups", "personalChats", "teamsMeetings", "chats", "channels", "gmail", "gmailDomain", "slack", "actions", "background"].includes(k)));
+    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "directInvitations", "pairMail", "groups", "personalChats", "teamsMeetings", "chats", "channels", "gmail", "gmailDomain", "slack", "actions", "background"].includes(k)));
   if (!Object.keys(input).length) return undefined;
 
   const enabled = workFeatures(template, context.connections);
@@ -154,8 +154,12 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
     ...template, tenant, primary: drive, libraries: [{ drive, host }],
     workers: input.background ? template.workers : { librariesMs: template.workers?.librariesMs },
   };
+  const { directInvitations, ...runtime } = input;
+  check(directInvitations === undefined || (directInvitations === true && input.autoGroups && context.catalog));
+  // Resolve only the published, bot-matched tenant package. No app ID from the browser.
+  const invitationAppId = directInvitations ? await context.catalog!() : undefined;
   const policy = teamsPolicy(JSON.stringify({
-    ...input, revision: "setup-" + (version + 1),
+    ...runtime, invitationAppId, revision: "setup-" + (version + 1),
     actions: input.actions?.map(a => ({ ...a, documents: a.documents?.map(d => ({ ...d, drive })) })),
   }), profile, names);
   check(policy);

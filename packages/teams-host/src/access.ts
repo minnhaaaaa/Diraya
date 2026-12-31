@@ -238,9 +238,9 @@ export function access(
         allowText: (_, text) => settings.allowText(text),
         async authorizeMailbox({ chat, audience, destination }, { contributor, source, phase, excerpt }) {
           return (
-            !!policy.shareMail &&
-            namedGroup(destination) &&
-            source === "outlook" &&
+            ((!!policy.shareMail && namedGroup(destination) && source === "outlook") ||
+              (policy.autoGroups === true && isGroupChatId(destination) && audience.length === 2 &&
+               policy.pairMail?.includes(source) === true)) &&
             audience.includes(contributor) &&
             (phase !== "search" || (chat.kind === "personal" && chat.actor === contributor)) &&
             role === "application" &&

@@ -29,6 +29,25 @@ export function citationUrl(page: Citation) {
 
 // Return an attachment for the Teams host, never send it from the reader.
 // Resolve labels in the current tenant and for this card's audience.
+export function activityLabels(locale: "en" | "ar") {
+    const local = (en: string, ar: string) => locale === "ar" ? ar : en;
+    return {
+      add: local("Added work", "إضافة بند"),
+      working: local("Updated work", "تحديث العمل"),
+      blocked: local("Reported a blocker", "الإبلاغ عن عائق"),
+      done: local("Reported done", "أُبلغ عن إنجازها"),
+      dispute: local("Requested a decision", "طلب قرار"),
+      decide: local("Recorded a decision", "تسجيل قرار"),
+      correct: local("Corrected work", "تصحيح بند"),
+      redirect: local("Changed goal", "تغيير الهدف"),
+      pause: local("Paused", "إيقاف مؤقت"),
+      resume: local("Resumed", "استئناف"),
+      handoff: local("Handed off", "تسليم المسؤولية"),
+      takeover: local("Took over", "تولّي المسؤولية"),
+      cancel: local("Cancelled", "إلغاء"),
+    };
+}
+
 export function collaborationCards(
   locale: "en" | "ar",
   labels: ReadonlyMap<string, string>,
@@ -340,21 +359,7 @@ export function collaborationCards(
       if (w.decision) lines.push(line(local("Decision · ", "القرار · ") + w.decision));
       if (w.finding) lines.push(source(p.findings.find((f) => f.id === w.finding)!.citation));
     }
-    const events = {
-      add: local("Added work", "إضافة بند"),
-      working: local("Updated work", "تحديث العمل"),
-      blocked: local("Reported a blocker", "الإبلاغ عن عائق"),
-      done: state.done,
-      dispute: local("Requested a decision", "طلب قرار"),
-      decide: local("Recorded a decision", "تسجيل قرار"),
-      correct: local("Corrected work", "تصحيح بند"),
-      redirect: local("Changed goal", "تغيير الهدف"),
-      pause: local("Paused", "إيقاف مؤقت"),
-      resume: local("Resumed", "استئناف"),
-      handoff: local("Handed off", "تسليم المسؤولية"),
-      takeover: local("Took over", "تولّي المسؤولية"),
-      cancel: local("Cancelled", "إلغاء"),
-    };
+    const events = activityLabels(locale);
     if (p.activity.length) lines.push(line(local("Recent changes", "آخر التغييرات"), true));
     for (const event of p.activity) {
       const label = events[event.action] + (event.item ? ` #${number(event.item)}` : "");

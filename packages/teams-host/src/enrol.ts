@@ -4,6 +4,7 @@ import { cloudflareModel } from "@diraya/company-brain";
 import type { Setup, Provider, EmbeddingProvider } from "../../company-brain/src/setup-contract.ts";
 import { enrolAuth, type EnrolSession } from "./enrol-auth.ts";
 import { member, siteLibrary, suggestedSites } from "./enrol-graph.ts";
+import { teamsInstallation } from "./installation.ts";
 import { enrolWork, workFeatures, type SetupProfile, type ExternalConnections } from "./enrol-work.ts";
 import { entra, entraKeys } from "./entra.ts";
 
@@ -142,6 +143,8 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
       try {
         work = await enrolWork(value("work"), options.profile, {
           tenant, version: record.version, access, service: connection.token, ...library, audience, employees,
+          catalog: options.manifest ? () => teamsInstallation(options.manifest!, async () => connection.token,
+            appId, request).catalogId(connection.token) : undefined,
           connections: options.connections, saved: config?.work?.options,
         }, request);
       } catch { return "work"; }
@@ -179,7 +182,8 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
         sourcesUrl: ready ? "/admin/sources" : undefined,
         canInstall: !!options.manifest, installRequested: !!c?.teams, installation: row?.installation,
         freeAvailable: !!options.freeAvailable, embeddingProvider: c?.embeddingProvider,
-        workFeatures: options.profile && workFeatures(options.profile, options.connections), work: c?.work?.options,
+        workFeatures: options.profile && { ...workFeatures(options.profile, options.connections),
+          invitations: !!options.manifest }, work: c?.work?.options,
         provider: c?.provider, model: c?.model, site: c?.site, audience: c?.audience,
         employees: c?.employees.map(e => e.upn).join("\n"), retentionDays: c?.retentionDays,
         sites: row && !c ? await suggestedSites(session.access, request).catch(() => []) : [],

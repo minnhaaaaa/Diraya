@@ -1,3 +1,4 @@
+import { terms } from "../../company-brain/src/ranking.ts";
 import { progressReply, resultReply, sourcesReply } from "./chat.ts";
 import { groupDiscovery } from "./group-discovery.ts";
 import { mailChoice } from "./mail-choice.ts";
@@ -119,7 +120,7 @@ export function interactions<Admin>(
       if (preview) {
         requireAccess(policy?.autoGroups || policy?.groups?.length);
         if (data.choice !== undefined)
-          requireAccess(key && discovery.resolve(actor, key));
+          requireAccess(key && (discovery.resolve(actor, key) || policy?.groups?.some(g => g.key === key)));
       }
       const preferences = !session.purpose && (personalSettingsRequest(text) || action === "open-personal");
       const saving = action === "save-personal" || action === "disable-personal";
@@ -228,7 +229,7 @@ export function interactions<Admin>(
       if (
         !to.group &&
         !["/share", "/contribute", "/mail"].includes(cmd ?? "") &&
-        !["confirm", "publish"].includes(action)
+        !["confirm", "publish", "invite-one", "review-mail", "review-earlier", "shared-history"].includes(action)
       )
         return null;
       if (session.intent === "clarify")
@@ -262,12 +263,106 @@ export function interactions<Admin>(
         return collaborationCards(locale, labels, timeZone);
       }
       if (!to.group) {
+        if (action === "invite-one") {
+          const ref = await latest();
+          const room = await discovery.invite(to, JSON.stringify([ref.id, ref.revision]), data.ticket, data.colleague)
+            .catch(() => null);
+          if (!room) return note(
+            "I couldn’t verify a new chat. Check Teams before trying again. No work was shared.",
+            "تعذر التحقق من المحادثة. راجع Teams قبل المحاولة مجددًا. لم تتم مشاركة العمل.");
+          labels = room.labels;
+          const draft = await group.preview(ref, room.id, room.members);
+          requireAccess(draft.version === "0");
+          return card(cards(draft.audience).invitation(draft));
+        }
+        if (action === "review-mail" || action === "review-earlier" || action === "shared-history") {
+          requireAccess(typeof data.id === "string");
+          const view = await group.summary(data.id);
+          requireAccess(view.version === data.version && view.revision === data.revision);
+          labels = (await discovery.inspect(actor, view.destination)).labels;
+          if (action === "shared-history") return send(progressReply(view, locale, labels, false, true), "progress");
+          if (action === "review-earlier") {
+            const draft = await group.previewEarlier(view).catch(() => null);
+            if (!draft) return note("No earlier passage is available to everyone.",
+              "لا يوجد مقتطف سابق متاح للجميع.");
+            return card(cards(draft.audience).contribution(draft));
+          }
+          requireAccess(policy?.pairMail?.length && view.audience.length === 2);
+          const words = new Set(terms(view.objective));
+          const query = [...words].join(" ").slice(0, 160).trim();
+          requireAccess(query);
+          // A private turn searches only this participant's connected accounts.
+          // Preserve verbatim sentences. Nothing reaches the room until publish.
+          const searches = await Promise.allSettled(policy.pairMail.map(async source => {
+            const expected = session.personalSelections?.[source];
+            if (!expected || !await personalGrant(settings, actor, source, expected)) return [];
+            const hits = await group.searchMailbox(view, source, query);
+            return hits.flatMap(hit => hit.page.quote.split(/(?<=[.!?؟])\s+|[\r\n]+/u).map(part => {
+              const quote = part.trim();
+              const score = [...new Set(terms(quote))].filter(t => words.has(t)).length;
+              return { source, query, choice: hit.choice, quote, score };
+            }));
+          }));
+          const [best] = searches.flatMap(r => r.status === "fulfilled" ? r.value : [])
+            .filter(c => c.score && c.quote.length <= 500).sort((a, b) => b.score - a.score);
+          if (!best) return note("No matching excerpt available. Check your connected mail accounts.",
+            "لم أجد مقتطفًا مناسبًا. تحقق من حسابات البريد المتصلة.");
+          const draft = await group.previewMailbox(view, best);
+          requireAccess(await personalGrant(settings, actor, best.source, session.personalSelections?.[best.source]) &&
+            (await personalChoices(db, tenant, actor)).revision === session.personalRevision);
+          return card(cards(draft.audience).contribution(draft));
+        }
         if (action === "confirm" || action === "publish") {
           await connection.submit(data);
           return note(
             "Shared. Mention Diraya in the group whenever you want an update.",
             "تمت المشاركة. اذكر دراية في المجموعة لمعرفة آخر المستجدات.",
           );
+        }
+        if (cmd === "/share" && !key && (policy?.invitationAppId || policy?.pairMail?.length)) {
+          const body: object[] = [];
+          const actions: object[] = [];
+          const ref = await latest().catch(() => null);
+          const { rows } = await db.query<SharedRef & { destination: string }>(
+            "SELECT g.assignment AS id,g.revision::text,g.version::text,g.destination FROM assignment_groups g " +
+            "JOIN assignments a ON a.tenant=g.tenant AND a.id=g.assignment AND a.revision=g.revision " +
+            "WHERE g.tenant=$1 AND $2=ANY(g.audience)" + live + " ORDER BY g.updated_at DESC LIMIT 5",
+            [tenant, actor]);
+          if (policy.invitationAppId && ref && !(await db.query(
+            "SELECT 1 FROM assignment_groups WHERE tenant=$1 AND assignment=$2", [tenant, ref.id])).rows.length) {
+            body.push({ type: "Input.ChoiceSet", id: "colleague", style: "filtered", isMultiSelect: false,
+              label: local("Invite a colleague", "دعوة زميل"), choices: [],
+              "choices.data": { type: "Data.Query", dataset: "graph.microsoft.com/users" } },
+              { type: "TextBlock", wrap: true, text: local(
+                "Create an empty Teams chat with this person. Review the goal before sharing.",
+                "أنشئ محادثة Teams فارغة مع هذا الشخص. راجع الهدف قبل المشاركة.") });
+            actions.push({ type: "Action.Submit", title: local("Create chat", "إنشاء محادثة"),
+              data: { action: "invite-one", ticket: discovery.issue(to, JSON.stringify([ref.id, ref.revision])) } });
+          }
+          for (const choice of [...discovery.recent(actor), ...(policy.groups ?? [])].slice(0, 5)) {
+            const room = await discovery.inspect(actor, choice.id).catch(() => null);
+            if (room && ref) actions.push({ type: "Action.Submit", associatedInputs: "none",
+              title: local("Review · ", "مراجعة · ") + chatText(room.label), data: { action: "open-share", choice: choice.key } });
+          }
+          for (const { id, revision, version, destination } of rows) {
+            const room = await discovery.inspect(actor, destination).catch(() => null);
+            if (!room) continue;
+            const view = await group.summary(id).catch(() => null);
+            if (!view || view.version !== version) continue;
+            const buttons = [{ type: "Action.Submit", associatedInputs: "none", title: local("History", "السجل"),
+              data: { action: "shared-history", id, revision, version } }];
+            if (id === ref?.id) buttons.push({ type: "Action.Submit", associatedInputs: "none",
+              title: local("Review earlier evidence", "مراجعة الدليل السابق"),
+              data: { action: "review-earlier", id, revision, version } });
+            if (policy.pairMail?.length && view.audience.length === 2)
+              buttons.push({ type: "Action.Submit", associatedInputs: "none",
+                title: local("Check my mail privately", "البحث في بريدي بشكل خاص"),
+                data: { action: "review-mail", id, revision, version } });
+            body.push({ type: "RichTextBlock", inlines: [{ type: "TextRun", text: room.label + " · " + view.objective }] },
+              { type: "ActionSet", actions: buttons });
+          }
+          if (actions.length || body.length) return card({ contentType: "application/vnd.microsoft.card.adaptive",
+            content: { type: "AdaptiveCard", version: "1.5", lang: locale, rtl: locale === "ar", body, actions } });
         }
         const named = policy?.groups?.find((g) => g.key === key);
         // Mailbox disclosure stays confined to explicitly configured destinations.
@@ -401,7 +496,9 @@ export function interactions<Admin>(
           } else if (isQuestion) {
             const finding = cmd === "/ask" ? { index: itemIndex(key) } : undefined;
             requireAccess(!finding || (finding.index >= 0 && content));
-            const answer = await group.ask(ref, finding ? content : text, finding);
+            const answer = !finding && policy?.pairMail?.length
+              ? await group.askTogether(ref, text, policy.pairMail)
+              : await group.ask(ref, finding ? content : text, finding);
             return send(answerReply(answer, locale, settings.pdfLink), answer.status === "answered" ? "answer" : "other");
           } else if (!["/work", "/run", "/edit", "/sources"].includes(cmd ?? "")) {
             return note(

@@ -754,9 +754,9 @@ export function companyBrain({
     const keys = [...focus.keys()];
     const proof = { evidence: keys, origins: {}, preferred: [] };
     async function currentPages() {
-      // A published excerpt is the only evidence for this follow-up. Never
-      // reopen a contributor's message with the requesting reader's grant.
-      if (keys.length === 1 && focus.get(keys[0]!)?.sharedExcerpt) {
+      // Only approved excerpts. Reopen each under the contributor's
+      // grant through checkAudience, never under the questioner's grant.
+      if (keys.length && keys.every(key => focus.get(key)?.sharedExcerpt)) {
         await saved.checkAudience!();
         await guard("read", request);
         await guard("generate", request);
