@@ -18,8 +18,8 @@ import type { Eligible } from "./policy.ts";
 import { access } from "./access.ts";
 import { execution } from "./actions.ts";
 import { purpose, type TeamsPolicy } from "./permissions.ts";
-import { configuredSources, personalChoices, personalGrant, personalSnapshot, type PersonalSource } from "./personal.ts";
-import { personalSettingsRequest } from "./personal-settings.ts";
+import { chatPermission, configuredSources, personalChoices, personalGrant, personalSnapshot, type PersonalSource } from "./personal.ts";
+import { personalSettingsRequest, welcome } from "./personal-settings.ts";
 import { conversationIntent } from "./conversation.ts";
 import { interactions, withWatch } from "./interactions.ts";
 import { notice, signInCard, type Locale, type Notice, type Reply } from "./replies.ts";
@@ -182,7 +182,7 @@ export function teamsDeployment<Admin = Session>(
       locale,
       intent,
       greeting: !route && !to.group && event.type === "message" && greeting.test(event.text),
-      ...(!to.group && offersPersonal ? await personalSnapshot(db, tenant, to.actor) : {}),
+      ...(!to.group && (offersPersonal || event.type === "message") ? await personalSnapshot(db, tenant, to.actor) : {}),
       // A contribution starts in a private chat but still requires live group checks.
       privateQuestion: !intent && !to.group && event.type === "message" && !event.text.startsWith("/"),
       ...(timeZone ? { timeZone } : {}),
@@ -212,9 +212,18 @@ export function teamsDeployment<Admin = Session>(
       await tell(to, refusal, locale);
       return done;
     }
-    if (!offersPersonal && !to.group && event.type === "message" && greeting.test(event.text)) {
-      await tell(to, "no_assignment", locale);
-      return done;
+    if (!to.group && event.type === "message") {
+      const hello = greeting.test(event.text);
+      // Introduce Diraya before a first sign-in, even if the employee opens
+      // with a question. The original question continues through SSO below.
+      if (hello || !accounts.employee(to.actor, answerTime)) {
+        const intro = await welcome(settings, to, locale);
+        if (intro) await deliver(to, "notice", intro).catch(error => report("delivery_failed", error));
+        if (hello) {
+          if (!intro) await tell(to, "no_assignment", locale);
+          return done;
+        }
+      }
     }
     // Bot Service can still have the employee's grant after a host restart.
     if (!accounts.employee(to.actor, answerTime) && accounts.usesBotGrant(to.actor)) {
@@ -436,16 +445,19 @@ export function teamsDeployment<Admin = Session>(
         const reply = watch ? withWatch(result, locale, reference, watch) : result;
         // A worker or a fresh connection cannot stand in for the grants used
         // to render this answer. A changed selection invalidates the old links.
-        const current = await Promise.all((personalSources ?? []).map(async source => {
-          const expected = session.personalSelections?.[source];
-          return !!expected && !!await personalGrant(settings, to.actor, source, expected);
-        }));
-        if (!current.every(Boolean)) return null;
-        // Recheck directory membership immediately before the answer leaves Diraya.
-        if ((enrolled || session.personalRevision !== undefined) &&
-            (!await enabled(to.actor) || !accounts.employee(to.actor) || !await choicesCurrent(session))) return null;
+        async function canSend() {
+          if ((enrolled || session.personalRevision !== undefined) && !await enabled(to.actor)) return false;
+          const current = await Promise.all((personalSources ?? []).map(async source => {
+            const expected = session.personalSelections?.[source];
+            if (!expected) return false;
+            return !!await (enrolled && source === "teams"
+              ? chatPermission(settings, to.actor, expected)
+              : personalGrant(settings, to.actor, source, expected));
+          }));
+          return current.every(Boolean) && !!accounts.employee(to.actor) && await choicesCurrent(session);
+        }
         const messageId = await deliver(to, "reply", reply,
-          status === "verified" && !purpose && "text" in result ? "answer" : "other");
+          status === "verified" && !purpose && "text" in result ? "answer" : "other", undefined, canSend);
         report(messageId ? "delivered" : "unconfirmed");
         return messageId ? { activity: to.id, messageId } : null;
       } catch (error) {

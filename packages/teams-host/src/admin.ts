@@ -186,7 +186,9 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
       outlook: approved("outlook", settings.policy?.outlook ? ownMailbox : undefined),
       gmail: approved("gmail", settings.policy?.gmail && settings.policy.gmailDomain ? ownMailbox : undefined),
       teams: approved("teams", settings.policy?.personalChats
-        ? [{ id: employeeChats, label: "Each employee’s own Teams chats" }] : settings.policy?.chats),
+        ? [{ id: employeeChats, label: "Each employee’s own Teams chats, including meeting chats when both sources are enabled" }] : settings.policy?.chats),
+      teamsMeetings: approved("teamsMeetings", settings.policy?.teamsMeetings
+        ? [{ id: "me", label: "Each employee’s Teams meetings and available attendance reports" }] : undefined),
       teamsChannels: approved("teamsChannels", settings.policy?.channels),
       slack: approved("slack", settings.policy?.slack),
       sharepoint: {

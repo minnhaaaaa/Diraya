@@ -121,3 +121,43 @@ test("named Teams chat looks up only approved pages in English and Arabic and re
   await assert.rejects(find("Alpha-60"));
   assert.equal(calls.length,1);
 });
+
+test("complete named chat rows skip only the initial GET and never survive a recheck", async () => {
+  const actor = "reader", tenant = "org", chat = "19:allowed@thread.v2";
+  const q = { actor, audience: [actor], assignment: "a", assignmentRevision: "1", purpose: "question" };
+  const root = "/v1.0/chats/" + encodeURIComponent(chat) + "/messages";
+  const db = { async query() { return { rows: [{ revision: "1", resources: [chat] }] }; } } as unknown as Database;
+  const row = { id: "2", chatId: chat, messageType: "message", attachments: [], etag: "v1",
+    createdDateTime: "2026-12-30", body: { contentType: "html", content: "<p>Delivery date is April.</p>" } };
+  let grant = true, revoke = false, changed = false, hide = false;
+  const calls: string[] = [];
+  const messages = personalMessages(db, tenant, {
+    async delegated() {
+      return grant ? { token: "employee", actor, tenant, resources: [chat], revision: "1" } : null;
+    },
+    async request(input) {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path === root + "/2") return Response.json(changed ? { ...row, etag: "v2" } : row);
+      assert.equal(path, root);
+      if (revoke) grant = false;
+      return Response.json({ value: [row] });
+    },
+  }, async text => !hide || !text.includes("April"));
+  const check = async () => {};
+  const stamp = await messages.available("teams", q, check);
+  assert.ok(stamp);
+  const find = () => messages.search("teams", q, check, "Delivery date", stamp);
+  const pages = await find();
+  assert.equal(pages.size, 1);
+  assert.deepEqual(calls, [root]);
+  const reopen = () => messages.reopen(q, [...pages.keys()], check, ["teams"]);
+  assert.deepEqual(await reopen(), pages);
+  changed = true;
+  await assert.rejects(reopen());
+  assert.deepEqual(calls, [root, root + "/2", root + "/2"]);
+  hide = true;
+  assert.equal((await find()).size, 0);
+  revoke = true;
+  await assert.rejects(find());
+});

@@ -91,12 +91,12 @@ export function capabilityDiscovery(
   canCheckProcedures: boolean,
   messages?: MessageReader,
 ) {
-  return async (turn: Turn, policy: Limits, only?: MessageSource) => {
+  return async (turn: Turn, policy: Limits, only?: MessageSource | "search") => {
     const { request, brief } = turn;
     const tools: Capability[] = [];
     // A source restriction can only narrow the policy. Do not open unrelated
     // document libraries or request employee grants for unused providers.
-    const view = only ? undefined : await open(request, brief.objective, turn.check);
+    const view = only && only !== "search" ? undefined : await open(request, brief.objective, turn.check);
     let singleChat = false;
     const stamps = new Map<MessageSource, string>();
     const ready = [models.plan, models.generate, models.verify].every((f) => typeof f === "function");
@@ -108,6 +108,9 @@ export function capabilityDiscovery(
         [source, await messages.inspect(source, request, turn.check)] as const));
       for (const [source, grant] of grants) {
         if (!grant) continue;
+        if (source === "teams" && brief.interpretation?.lookup?.meetingChat &&
+            (!grant.personalChats || !policy.tools.includes("teamsMeetings") ||
+              !await messages.available("teamsMeetings", request, turn.check))) continue;
         stamps.set(source, grant.stamp);
         if (grant.singleChat) singleChat = true;
       }
@@ -119,7 +122,9 @@ export function capabilityDiscovery(
     async function searchMessages(source: MessageSource, query: string) {
       const stamp = stamps.get(source);
       if (!messages || !stamp) throw new Error(stopped);
-      const pages = await messages.search(source, request, turn.check, query, stamp);
+      const hint = brief.interpretation?.lookup;
+      const meeting = hint?.source === source ? hint : undefined;
+      const pages = await messages.search(source, request, turn.check, query, stamp, true, meeting, policy.tools.includes("teamsMeetings"));
       for (const page of pages.values())
         for (const value of [page.title, page.url, page.quote])
           if ((await turn.allowed(value)) !== true) throw new Error(stopped);

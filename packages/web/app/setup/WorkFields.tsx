@@ -121,11 +121,11 @@ export function WorkFields({ saved, features, arabic }: {
           {autoGroups ? t("Add a group shortcut (optional)", "إضافة اختصار لمجموعة (اختياري)") : t("Add Teams group", "إضافة مجموعة Teams")}
         </button>
       </fieldset>
-      {(features.outlook || features.chats || features.gmail || features.channels || features.slack ||
-        outlook || gmail || work.personalChats || !!work.chats?.length || !!work.channels?.length || !!work.slack?.length) && <fieldset>
+      {(features.outlook || features.chats || features.teamsMeetings || features.gmail || features.channels || features.slack ||
+        outlook || gmail || work.personalChats || work.teamsMeetings || !!work.chats?.length || !!work.channels?.length || !!work.slack?.length) && <fieldset>
         <legend>{t("Private search", "البحث الخاص")}</legend>
-        <p>{t("After saving, enable your choices in Manage sources. Employees connect their own accounts in private and can only search messages they can access.",
-          "بعد الحفظ، فعّل اختياراتك في إدارة المصادر. يربط كل موظف حسابه في محادثة خاصة ولا يمكنه البحث إلا في الرسائل التي يحق له الاطلاع عليها.")}</p>
+        <p>{t("After saving, enable your choices in Manage sources. Employees connect their own accounts in private and can only search information they can access.",
+          "بعد الحفظ، فعّل اختياراتك في إدارة المصادر. يربط كل موظف حسابه في محادثة خاصة ولا يمكنه البحث إلا في المعلومات التي يحق له الاطلاع عليها.")}</p>
         {(features.outlook || outlook) && <label className="setup-choice">
           <input type="checkbox" checked={!!outlook} disabled={usesMail}
             onChange={e => update({ outlook: e.target.checked || undefined, shareMail: undefined })} />
@@ -153,6 +153,15 @@ export function WorkFields({ saved, features, arabic }: {
             onChange={e => update({ personalChats: e.target.checked || undefined })} />
           {t("Allow employees to search their own Teams chats", "السماح لكل موظف بالبحث في محادثاته في Teams")}
         </label>}
+        {(features.teamsMeetings || work.teamsMeetings) && <label className="setup-choice">
+          <input type="checkbox" checked={!!work.teamsMeetings}
+            onChange={e => update({ teamsMeetings: e.target.checked || undefined })} />
+          {t("Allow employees to search their Teams meetings and available attendance reports",
+            "السماح لكل موظف بالبحث في اجتماعاته في Teams وتقارير الحضور المتاحة له")}
+        </label>}
+        {work.teamsMeetings && <p>{t(
+          "Employees connect their calendar and meeting details privately. Meeting chat search requires both Teams meetings and each employee’s own Teams chats. Each employee must opt in to both.",
+          "يربط كل موظف تقويمه وتفاصيل اجتماعاته بشكل خاص. يتطلب البحث في محادثات الاجتماعات تفعيل اجتماعات Teams ومحادثات الموظف الخاصة في Teams وموافقة الموظف على كليهما.")}</p>}
         {!!work.chats?.length && <p>{t("Search is limited to the chats below. Remove them to allow all of each employee’s chats.",
           "يقتصر البحث على المحادثات أدناه. أزلها للسماح بالبحث في كل محادثات الموظف.")}</p>}
         {!work.personalChats && searchable("chats", t("Searchable chat", "محادثة قابلة للبحث"),

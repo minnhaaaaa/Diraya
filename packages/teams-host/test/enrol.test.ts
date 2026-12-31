@@ -379,7 +379,7 @@ test("setup verifies named actors and folders, returning only editable fields in
     assert.deepEqual(scopes(policy, actor), ["Files.Read.All", "Chat.Read", "Mail.Read"]);
     const adminView = await view();
     assert.ok(adminView?.state === "admin");
-    assert.deepEqual(adminView.workFeatures, { outlook: true, chats: true, channels: false, gmail: false, slack: false, actions: true, background: true });
+    assert.deepEqual(adminView.workFeatures, { outlook: true, chats: true, channels: false, teamsMeetings: false, gmail: false, slack: false, actions: true, background: true });
     assert.deepEqual(adminView.work, assignment);
     assert.doesNotMatch(JSON.stringify(adminView), /secret|apiKey|database|policy|setup-1|default"|"members"/);
     assert.ok(!JSON.stringify(adminView).includes(employee));
@@ -493,6 +493,28 @@ test("setup scopes private search by source, directory, workspace and named reso
   assert.deepEqual(policyResources(undefined, "slack"), []);
 });
 
+test("Teams meetings are independent from chats, Outlook and bot sign-in", async () => {
+  const enabled: SetupProfile = { ...profile, limits: { ...profile.limits, tools: ["teamsMeetings"] } };
+  const { rows, submit, view, data } = fixture(true, { profile: enabled });
+  const admin = await view();
+  assert.ok(admin?.state === "admin" && admin.workFeatures?.teamsMeetings && !admin.workFeatures.chats);
+  result(await submit({ work: '{"teamsMeetings":"true"}' }), "work");
+  result(await submit({ work: '{"teamsMeetings":true}' }), "saved");
+  const work = rows.get(tenant)!.config!.work!;
+  assert.deepEqual(work.options, { teamsMeetings: true });
+  const tested = teamsPolicy(JSON.stringify(work.policy), {
+    ...enabled, tenant, primary: "default", workers: { librariesMs: 30000 }, libraries: [{ drive: "default", host }],
+  }, new Set());
+  assert.deepEqual(policyResources(tested, "teamsMeetings"), ["me"]);
+  for (const source of ["teams", "teamsChannels", "outlook"] as const)
+    assert.deepEqual(policyResources(tested, source), []);
+  assert.deepEqual(scopes(tested, actor), ["Files.Read.All"]);
+  assert.equal(data.members, 0);
+  assert.throws(() => teamsPolicy(JSON.stringify(work.policy), {
+    ...profile, tenant, primary: "default", workers: { librariesMs: 30000 }, libraries: [{ drive: "default", host }],
+  }, new Set()));
+});
+
 test("all employee chats need an explicit switch and cannot be forged as a named chat", async () => {
   const { submit, rows } = fixture(true, { profile });
   result(await submit({ work: JSON.stringify({ personalChats: true }) }), "saved");
@@ -513,8 +535,8 @@ test("setup keeps personal search, sharing, writes and background work inside th
   } });
   const settings = await limited.view();
   assert.ok(settings?.state === "admin");
-  assert.deepEqual(settings.workFeatures, { outlook: false, chats: false, channels: false, gmail: false, slack: false, actions: false, background: false });
-  for (const work of [{ outlook: true }, { personalChats: true }, { chats: [chat] }, { gmail: true, gmailDomain: "work.example" },
+  assert.deepEqual(settings.workFeatures, { outlook: false, chats: false, channels: false, teamsMeetings: false, gmail: false, slack: false, actions: false, background: false });
+  for (const work of [{ outlook: true }, { teamsMeetings: true }, { personalChats: true }, { chats: [chat] }, { gmail: true, gmailDomain: "work.example" },
     { channels: [{ label: "Ops", id: employee + ":19:ops@thread.tacv2" }] },
     { slack: [{ label: "Ops", id: "T123:C321" }] }, { actions: [action] }, { background }])
     result(await limited.submit({ work: JSON.stringify(work) }), "work");

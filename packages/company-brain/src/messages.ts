@@ -8,6 +8,8 @@ import {
   type Reference,
 } from "./connected.ts";
 import { createHash } from "node:crypto";
+import { meetingReader } from "./meetings.ts";
+import type { Lookup } from "./intake.ts";
 import { graphFile, maxMailBytes } from "./mail.ts";
 import type { Passage } from "./collaboration.ts";
 import type { Database, SQL } from "./db.ts";
@@ -17,16 +19,18 @@ import { selection } from "./sources.ts";
 import { employeeChats, teamsChannel } from "./source-contract.ts";
 import type { Request } from "./types.ts";
 
-type MicrosoftSource = "teams" | "teamsChannels" | "outlook";
+type MicrosoftSource = "teams" | "teamsChannels" | "teamsMeetings" | "outlook";
 export type MessageSource = MicrosoftSource | ExternalSource;
 export const isMessage = (value: unknown): value is MessageSource =>
-  value === "teams" || value === "teamsChannels" || value === "outlook" || value === "gmail" || value === "slack";
+  value === "teams" || value === "teamsChannels" || value === "teamsMeetings" || value === "outlook" || value === "gmail" || value === "slack";
 export const isMessageKey = (key: string) => key.startsWith("message:");
 
 export type MicrosoftMessages = {
   // Verify the token's tenant and employee at the broker. Resources are the
   // approved personal mailbox scope or specific Teams chats or channels, never a wildcard.
   delegated: (tenant: string, source: MicrosoftSource, request: Request) => Promise<EmployeeGrant | null>;
+  // No token. Used only to compare the current employee and source scope.
+  chatPermission?: (tenant: string, request: Request) => Promise<Omit<EmployeeGrant, "token"> | null>;
   request?: typeof fetch;
 };
 type Identifier = Reference;
@@ -115,8 +119,7 @@ function messageText(body: { content: string; contentType: string }) {
 // the literal search phrase. Never copy instructions, formatting, links,
 // fragments or a truncated message. The verifier receives the full source.
 export function directChatClaim(question: string, query: string, page: Passage) {
-  if (page.source !== "teams" || page.partial || page.sharedExcerpt ||
-      !/(?:\bwhat (?:is|was)\b|ما (?:هو|هي))/iu.test(question)) return;
+  if (page.source !== "teams" || page.partial || page.sharedExcerpt) return;
   const lines = page.quote.split("\n");
   if (lines.length !== 3 || lines[1] !== page.title) return;
   const body = lines[2]!;
@@ -133,30 +136,36 @@ export function directChatClaim(question: string, query: string, page: Passage) 
 
 // A named chat is a retrieval boundary. Directory-wide Microsoft Search can
 // return snippets from unrelated conversations even when requesting IDs only.
-// Check recent pages locally for the planner's literal phrase. Only IDs are
-// candidates; read() still reopens and screens each original under a fresh grant.
+// A complete list entry may seed a candidate, never a proof. Keep it only for
+// this search. Reopens before model use and disclosure always fetch by ID.
+type Candidate = Identifier & { listed?: Record<string, unknown> };
 async function namedChat(
   http: typeof fetch, chat: string, phrase: string, token: (page: number) => Promise<string>,
 ) {
   const path = "/chats/" + segment(chat) + "/messages";
   let query = "?$top=50";
   const seen = new Set<string>();
-  const ids = new Set<string>();
+  const matches = new Map<string, Candidate>();
   // Limit each chat to three pages, stopping at the first page with matches.
   for (let page = 0; page < 3; page++) {
     if (seen.has(query)) throw new Error(denied);
     seen.add(query);
-    const data = await (await graphCall(http, await token(page), path + query)).json();
+    const response = await graphCall(http, await token(page), path + query);
+    const data = await response.json();
     if (!Array.isArray(data?.value) || data.value.length > 50) throw new Error(denied);
     for (const row of data.value) {
       if (row?.chatId !== chat || !valid(row.id) || row.deletedDateTime || row.messageType !== "message" ||
           typeof row.body?.content !== "string" || !/^(text|html)$/i.test(row.body.contentType)) continue;
       const text = terms(messageText(row.body)).join(" ");
-      if ((" " + text + " ").includes(" " + phrase + " ")) ids.add(row.id);
-      if (ids.size === 6) break;
+      if (!(" " + text + " ").includes(" " + phrase + " ")) continue;
+      // Incomplete, duplicate and attachment-bearing rows need an exact GET.
+      const complete = response.status === 200 && !matches.has(row.id) && valid(row.etag) &&
+        valid(row.createdDateTime) && Array.isArray(row.attachments) && !row.attachments.length;
+      matches.set(row.id, { chat, id: row.id, ...(complete ? { listed: row } : {}) });
+      if (matches.size === 6) break;
     }
     const next = data["@odata.nextLink"];
-    if (ids.size || next === undefined || page === 2) break;
+    if (matches.size || next === undefined || page === 2) break;
     if (!valid(next)) throw new Error(denied);
     const url = new URL(next);
     const params = [...url.searchParams];
@@ -168,7 +177,7 @@ async function namedChat(
       throw new Error(denied);
     query = url.search;
   }
-  return [...ids].map(id => ({chat, id}));
+  return [...matches.values()];
 }
 
 export function personalMessages(
@@ -179,16 +188,23 @@ export function personalMessages(
   connected: Partial<Record<ExternalSource, ConnectedMessages>> = {},
 ) {
   async function access(source: MessageSource, request: Request, check: () => Promise<void>) {
+    const result = await resolve(source, request, check, false);
+    if (!result.token) throw new Error(denied);
+    return { ...result, token: result.token };
+  }
+  async function resolve(source: MessageSource, request: Request, check: () => Promise<void>, metadata: boolean) {
     if (request.audience.length !== 1 || request.audience[0] !== request.actor) throw new Error(denied);
-    await check();
-    const selected = await selection(db, tenant, source);
+    const [, selected] = await Promise.all([check(), selection(db, tenant, source)]);
     if (!selected.resources.length) throw new Error(denied);
     const remote =
       source === "gmail" || source === "slack"
         ? await connected[source]?.delegated(tenant, request)
         : undefined;
-    const grant =
-      source === "outlook" || source === "teams" || source === "teamsChannels" ? await config?.delegated(tenant, source, request) : remote;
+    const inspectChat = metadata && source === "teams" && !selected.resources.includes(employeeChats)
+      ? config?.chatPermission : undefined;
+    const grant = inspectChat ? await inspectChat(tenant, request) :
+      source === "outlook" || source === "teams" || source === "teamsChannels" || source === "teamsMeetings" ? await config?.delegated(tenant, source, request) : remote;
+    const token = grant && "token" in grant && valid(grant.token) ? grant.token : undefined;
     if (
       remote &&
       (!valid(remote.subject) ||
@@ -201,15 +217,18 @@ export function personalMessages(
       grant.tenant !== tenant ||
       grant.actor !== request.actor ||
       !valid(grant.revision) ||
-      !valid(grant.token) ||
+      (!inspectChat && !token) ||
       !Array.isArray(grant.resources) ||
       !grant.resources.length ||
+      (source === "teams" && grant.resources.some(id => /^19:meeting_/iu.test(id))) ||
+      (source === "teamsMeetings" && (grant.resources.length !== 1 || grant.resources[0] !== "me")) ||
       (source === "teamsChannels" && !grant.resources.every(r => valid(r) && teamsChannel(r))) ||
       !grant.resources.every((v) => valid(v) && selected.resources.includes(v))
     )
       throw new Error(denied);
     await check();
-    if ((await selection(db, tenant, source)).revision !== selected.revision) throw new Error(denied);
+    const confirmed = await selection(db, tenant, source);
+    if (confirmed.revision !== selected.revision) throw new Error(denied);
     const resources = [...grant.resources].sort();
     const stamp = digest([
       tenant,
@@ -220,18 +239,27 @@ export function personalMessages(
       grant.revision,
       ...(remote ? [remote.subject, remote.workspace, remote.privateChannels === true] : []),
     ]);
-    return { token: grant.token, resources, stamp, revision: selected.revision, remote };
+    return { token, resources, stamp, revision: selected.revision, remote };
   }
   async function available(source: MessageSource, request: Request, check: () => Promise<void>) {
     return (await inspect(source, request, check))?.stamp;
   }
   async function inspect(source: MessageSource, request: Request, check: () => Promise<void>) {
     try {
-      const { resources, stamp } = await access(source, request, check);
-      return { stamp, singleChat: source === "teams" && resources.length === 1 && resources[0] !== employeeChats };
+      const { resources, stamp } = await resolve(source, request, check, true);
+      return { stamp, personalChats: source === "teams" && resources[0] === employeeChats,
+        singleChat: source === "teams" && resources.length === 1 && resources[0] !== employeeChats };
     } catch {
       return undefined;
     }
+  }
+  function meetings(request: Request, check: () => Promise<void>, stamp: string) {
+    if (!config) throw new Error(denied);
+    return meetingReader(config.request ?? fetch, async () => {
+      const live = await access("teamsMeetings", request, check);
+      if (live.stamp !== stamp) throw new Error(denied);
+      return live.token;
+    });
   }
   function external(source: ExternalSource, request: Request, check: () => Promise<void>, stamp: string) {
     const provider = connected[source];
@@ -260,15 +288,27 @@ export function personalMessages(
     source: MessageSource,
     request: Request,
     check: () => Promise<void>,
-    ref: Identifier,
+    ref: Candidate,
     stamp: string,
+    allowMeetingChats: boolean,
+    listedGrant?: Awaited<ReturnType<typeof access>>,
+    meetingOnly = false,
   ) {
+    if (source === "teamsMeetings") {
+      if (ref.chat || ref.file || ref.page) throw new Error(denied);
+      const hit = await meetings(request, check, stamp).reopen(ref);
+      const selected = await selection(db, tenant, source);
+      return hit && screened(hit, selected.revision, stamp);
+    }
     if (source === "gmail" || source === "slack") {
       const { hit, revision } = await external(source, request, check, stamp).reopen(ref);
       return hit && screened(hit, revision, stamp);
     }
-    let current = await access(source, request, check);
+    // Listed candidates already came from this exact delegated request.
+    // Revalidate the grant after screening. Never carry the token into a re-open.
+    let current = listedGrant ?? await access(source, request, check);
     const { chat, id } = ref;
+    let meetingGrant: string | undefined;
     if (current.stamp !== stamp) throw new Error(denied);
     if (source === "teams" && employeeChat(current.resources, chat)) {
       // A search hit is only a candidate. The employee's own grant must
@@ -277,8 +317,14 @@ export function personalMessages(
       const response = await graphCall(config.request ?? fetch, current.token, "/chats/" + segment(chat));
       if (response.status !== 200) return;
       const thread = await response.json();
-      if (thread.id !== chat || thread.tenantId !== tenant ||
-          (thread.chatType !== "oneOnOne" && thread.chatType !== "group")) return;
+      if (thread.id !== chat || thread.tenantId !== tenant) return;
+      if (meetingOnly && thread.chatType !== "meeting") return;
+      if (thread.chatType === "meeting") {
+        // Existing chat access alone must never expand to meeting messages.
+        if (!allowMeetingChats) return;
+        meetingGrant = await available("teamsMeetings", request, check);
+        if (!meetingGrant) return;
+      } else if (thread.chatType !== "oneOnOne" && thread.chatType !== "group") return;
       current = await access(source, request, check);
       if (current.stamp !== stamp) throw new Error(denied);
     } else if ((source === "teams" || source === "teamsChannels") &&
@@ -291,9 +337,11 @@ export function personalMessages(
           segment(id) +
           "?$select=id,subject,body,receivedDateTime,changeKey,isDraft,webLink,hasAttachments"
         : "/chats/" + segment(chat) + "/messages/" + segment(id));
-    const response = await graphCall(config.request ?? fetch, current.token, path);
-    if (response.status !== 200) throw new Error(denied);
-    const record = await response.json();
+    const listed = source === "teams" && current.resources.includes(chat) ? ref.listed : undefined;
+    const record = listed ?? await graphCall(config.request ?? fetch, current.token, path).then(response => {
+      if (response.status !== 200) throw new Error(denied);
+      return response.json();
+    });
     if (record?.id !== (channel?.id ?? id)) throw new Error(denied);
     if (channel && (record.channelIdentity?.teamId?.toLowerCase() !== channel.teamId ||
         record.channelIdentity.channelId !== channel.channelId ||
@@ -343,7 +391,11 @@ export function personalMessages(
           !(source === "teams" && record.body.content === "<p>" + body + "</p>" && !/[<>&]/u.test(body))) ||
         (mail ? record.hasAttachments !== false : !!record.attachments?.length),
     };
-    const data = [1, source, current.revision, stamp, chat, id, digest(page)];
+    if (meetingGrant) {
+      if (await available("teamsMeetings", request, check) !== meetingGrant) throw new Error(denied);
+      page.meetingChat = true;
+    }
+    const data = [1, source, current.revision, stamp, chat, id, digest(meetingGrant ? [page, meetingGrant] : page)];
     return { key: "message:" + Buffer.from(JSON.stringify(data)).toString("base64url"), page };
   }
   async function search(
@@ -353,7 +405,22 @@ export function personalMessages(
     query: string,
     stamp: string,
     includeAttachments = true,
+    meeting?: Lookup,
+    allowMeetingChats = false,
   ) {
+    if (source === "teamsMeetings") {
+      const options = meeting?.source === source ? meeting : undefined;
+      const subject = options && !options.query && query === options.when ? "" : query;
+      const hits = await meetings(request, check, stamp).search(subject, options);
+      const selected = await selection(db, tenant, source);
+      const pages = new Map<string, Passage>();
+      for (const hit of hits) {
+        const item = await screened(hit, selected.revision, stamp);
+        if (item) pages.set(item.key, item.page);
+      }
+      if ((await available(source, request, check)) !== stamp) throw new Error(denied);
+      return pages;
+    }
     if (source === "gmail" || source === "slack") {
       const pages = new Map<string, Passage>();
       const { hits, revision } = await external(source, request, check, stamp).search(query, includeAttachments);
@@ -367,7 +434,10 @@ export function personalMessages(
     if (stamp !== current.stamp) throw new Error(denied);
     if (!config) throw new Error(denied);
     const http = config.request ?? fetch;
-    const refs: Identifier[] = [];
+    const refs: Candidate[] = [];
+    const meetingOnly = source === "teams" && meeting?.meetingChat === true;
+    if (meetingOnly && (!allowMeetingChats || !current.resources.includes(employeeChats) ||
+        !await available("teamsMeetings", request, check))) return new Map<string, Passage>();
     if (source === "outlook") {
       const params = new URLSearchParams({ $search: '"' + query + '"', $select: "id", $top: "6" });
       const data = await (await graphCall(http, current.token, "/me/messages?" + params)).json();
@@ -414,7 +484,8 @@ export function personalMessages(
       }
     }
     const pages = new Map<string, Passage>();
-    const items = await readMessages(refs.slice(0, 6), ref => read(source, request, check, ref, stamp));
+    const items = await readMessages(refs.slice(0, 6), ref =>
+      read(source, request, check, ref, stamp, allowMeetingChats, ref.listed ? current : undefined, meetingOnly));
     for (const item of items) if (item) pages.set(item.key, item.page);
     if ((await available(source, request, check)) !== stamp) throw new Error(denied);
     return pages;
@@ -435,7 +506,7 @@ export function personalMessages(
       return { key, ref };
     });
     const items = await readMessages(refs, async ({ key, ref }) => {
-      const item = await read(ref.source, request, check, ref, ref.stamp);
+      const item = await read(ref.source, request, check, ref, ref.stamp, tools.includes("teamsMeetings"));
       if (!item || item.key !== key) throw new Error(denied);
       return item;
     }, refs.some(({ref}) => ref.file || ref.source === "slack") ? 1 : 3);

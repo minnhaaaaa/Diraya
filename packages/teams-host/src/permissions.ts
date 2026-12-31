@@ -16,6 +16,7 @@ export type TeamsPolicy = {
   groups?: (Unit & { key: string; backup?: string })[];
   people?: Unit[];
   personalChats?: boolean;
+  teamsMeetings?: boolean;
   chats?: Unit[];
   channels?: Unit[];
   gmail?: boolean;
@@ -60,9 +61,9 @@ export function teamsPolicy(
   } catch {
     throw new Error("Check DIRAYA_TEAMS_POLICY");
   }
-  fields(policy, "revision autoGroups groups people personalChats chats channels gmail gmailDomain slack outlook shareMail actions background");
+  fields(policy, "revision autoGroups groups people personalChats teamsMeetings chats channels gmail gmailDomain slack outlook shareMail actions background");
   check(text(policy.revision));
-  for (const toggle of [policy.autoGroups, policy.personalChats, policy.outlook, policy.gmail, policy.shareMail])
+  for (const toggle of [policy.autoGroups, policy.personalChats, policy.teamsMeetings, policy.outlook, policy.gmail, policy.shareMail])
     check(toggle === undefined || typeof toggle === "boolean");
   check(
     !policy.shareMail ||
@@ -83,11 +84,12 @@ export function teamsPolicy(
     check(unique(list.map((x) => x.id)) && unique(list.map((x) => x.label)));
   }
   check(
-    groups.every((g) => key(g.key) && (g.backup === undefined || employees.has(g.backup))) &&
+    groups.every((g) => !/^19:meeting_/iu.test(g.id) && key(g.key) && (g.backup === undefined || employees.has(g.backup))) &&
       unique(groups.map((g) => g.key)),
   );
-  check(chats.every(chat => chat.id !== employeeChats));
+  check(chats.every(chat => chat.id !== employeeChats && !/^19:meeting_/iu.test(chat.id)));
   check(!policy.personalChats || (!chats.length && profile.limits.tools.includes("teams")));
+  check(!policy.teamsMeetings || profile.limits.tools.includes("teamsMeetings"));
   check(!channels.length || (profile.limits.tools.includes("teamsChannels") && channels.every(c => teamsChannel(c.id))));
   check(!slack.length || (profile.limits.tools.includes("slack") &&
     slack.every(c => /^T[A-Z0-9]+:C[A-Z0-9]+$/.test(c.id)) &&
@@ -158,6 +160,7 @@ export function policyResources(policy: TeamsPolicy | undefined, source: Message
     case "outlook": return policy.outlook ? [mailbox] : [];
     case "gmail": return policy.gmail && policy.gmailDomain ? [mailbox] : [];
     case "teams": return policy.personalChats ? [employeeChats] : policy.chats?.map(c => c.id) ?? [];
+    case "teamsMeetings": return policy.teamsMeetings ? ["me"] : [];
     case "teamsChannels": return policy.channels?.map(c => c.id) ?? [];
     case "slack": return policy.slack?.map(c => c.id) ?? [];
   }

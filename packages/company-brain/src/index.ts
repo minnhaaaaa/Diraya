@@ -163,6 +163,7 @@ type Configuration = {
 type Page = Link & { page: number; version: string; partial: boolean };
 export type Citation = Page & {
   source?: MessageSource;
+  meetingChat?: true;
   attachment?: boolean;
   sharedExcerpt?: true;
   via?: { recordId: string; source: Page };
@@ -695,8 +696,8 @@ export function companyBrain({
     if (!privateKeys.length) return reopenDocuments(request, question, proof, check);
     if (!messages || !orchestration || !(await permittedText(question, "question"))) return [];
     async function allowed() {
-      await check();
-      await guard("read", request);
+      // Both checks are read-only. Neither may start a message read alone.
+      await Promise.all([check(), guard("read", request)]);
     }
     await allowed();
     const policy = executionLimits(await orchestration(Object.freeze({ ...scope }), request), request);

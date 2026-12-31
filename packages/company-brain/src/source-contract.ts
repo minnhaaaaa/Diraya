@@ -3,6 +3,7 @@ export const sourceNames = Object.freeze([
   "outlook",
   "teams",
   "teamsChannels",
+  "teamsMeetings",
   "gmail",
   "slack",
   "entra",

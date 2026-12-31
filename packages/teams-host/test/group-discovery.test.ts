@@ -80,7 +80,7 @@ test("two identically named groups require an explicit key, never a guess by rec
 test("only active internal group mentions qualify and cached choices cannot supply authority", async () => {
   const { discovery, state } = setup();
   for (const address of [{ ...mention(first), tenant: "elsewhere" }, { ...mention(first), group: undefined },
-    mention("19:private@unq.gbl.spaces"), mention("19:invalid/path@thread.v2")])
+    mention("19:private@unq.gbl.spaces"), mention("19:meeting_abc@thread.v2"), mention("19:invalid/path@thread.v2")])
     await assert.rejects(discovery.remember(address));
   state.valid = false;
   await assert.rejects(discovery.remember(mention(first)));

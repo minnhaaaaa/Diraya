@@ -50,7 +50,7 @@ export function deliveries(db: Database, tenant: string, send: Send,
 
   // Resolves to the Teams message ID, or null when nobody can say whether it was shown.
   async function deliver(to: Address, kind: "reply" | "notice", reply: Reply, outcome: Kind = "other",
-    checking?: () => boolean): Promise<string | null> {
+    checking?: () => boolean, authorizeReply?: () => Promise<boolean>): Promise<string | null> {
     if (!checking) cancel(to);
     const key = [tenant, to.actor, to.conversation, to.id, kind];
     const own = "tenant=$1 AND actor=$2 AND conversation=$3 AND activity=$4 AND kind=$5";
@@ -90,6 +90,9 @@ export function deliveries(db: Database, tenant: string, send: Send,
         if (kind === "reply") await db.query(
           `SELECT 1 FROM teams_deliveries WHERE ${own} AND state='sending' FOR UPDATE`,
           [tenant, to.actor, to.conversation, to.id, "notice"]);
+        // A slow notice may have held the row lock while access changed.
+        if (authorizeReply && !await authorizeReply().catch(() => false))
+          throw new NotSent("Access changed before delivery", false);
         id = await send(to, reply);
       }
     } catch (error) {

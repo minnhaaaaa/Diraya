@@ -20,7 +20,7 @@ const gmail = "https://www.googleapis.com/auth/gmail.readonly";
 async function link(enabled: PersonalSource[], locale: "en" | "ar" = "en", action = false) {
   const state = {
     revision: "1", enabled, active: true, selected: true, actor, workspace: "T123",
-    domain: "example.org", invalidScope: false, slackUser: "U123", redirect: "", exchanges: 0,
+    domain: "example.org", invalidScope: false, omittedScope: "", slackUser: "U123", redirect: "", exchanges: 0,
   };
   const db = {
     async query(sql: string, bind: string[]) {
@@ -66,9 +66,9 @@ async function link(enabled: PersonalSource[], locale: "en" | "ar" = "en", actio
       .setAudience(google ? "google-id" : appId).setSubject(google ? "google-subject" : "work-subject")
       .setIssuedAt().setExpirationTime("5m").setProtectedHeader({alg:"RS256",kid:"test"}).sign(keys.privateKey);
     return Response.json({ id_token, token_type:"Bearer", expires_in:3600, access_token:google ? "mail" : "graph",
-      scope: state.invalidScope ? "User.Read" : auth.get("scope") });
+      scope: state.invalidScope ? "User.Read" : auth.get("scope")!.split(" ").filter(s => s !== state.omittedScope).join(" ") });
   };
-  const policy = { revision:"pilot", outlook:true, gmail:true, gmailDomain:"example.org",
+  const policy = { revision:"pilot", teamsMeetings:true, outlook:true, gmail:true, gmailDomain:"example.org",
     actions: [{key:"news",actors:[actor], minutes:5, mail:{action:"outlook_send" as const,to:["employee@example.org"]}}],
     slack:[{id:"T123:C999",label:"Selected"}], chats:[{id:"chat",label:"Chat"}], channels:[{id:"channel",label:"Channel"}] };
   const apiClient = sourceConnections({ db, tenant, appId, secret:"unit", policy,
@@ -98,7 +98,9 @@ test("only selected Microsoft scopes, current actor and one-time browser binding
   const scope = auth.get("scope")!.split(" ");
   assert.ok(scope.includes(api+"ChannelMessage.Read.All") && scope.includes(api+"Mail.Read"));
   assert.ok(!scope.includes(api+"Chat.Read") && !scope.includes(api+"Mail.Send") && !scope.includes("offline_access"));
-  assert.equal((await personalSources(new Request(f.start))).status,403);
+  const expired = await personalSources(new Request(f.start));
+  assert.equal(expired.status,403);
+  assert.match(await expired.text(), /Connect sources/);
   assert.equal((await personalSources(new Request(url))).status,403);
   assert.equal(await f.personalToken(actor,"outlook","1"),null);
   assert.equal((await done()).status,200);
@@ -115,6 +117,33 @@ test("only selected Microsoft scopes, current actor and one-time browser binding
   assert.equal(await f.personalToken(actor,"outlook","1"),null);
 });
 
+test("meeting access requests only delegated calendar, meeting and attendance scopes after opt-in", async () => {
+  const permissions = ["Calendars.ReadBasic", "OnlineMeetings.Read", "OnlineMeetingArtifact.Read.All"];
+  const f = await link(["teamsMeetings"]);
+  assert.deepEqual(f.first.auth.get("scope")!.split(" "),
+    ["openid", "profile", api + "User.Read", ...permissions.map(p => api + p)]);
+  assert.equal(await f.personalToken(actor, "teamsMeetings", "1"), null);
+  assert.equal((await f.first.done()).status, 200);
+  assert.equal((await f.personalToken(actor, "teamsMeetings", "1"))?.subject, actor);
+  assert.equal(await f.personalToken(actor, "teams", "1"), null);
+  assert.equal(await f.personalToken(actor, "outlook", "1"), null);
+  const chat = await link(["teams"]);
+  assert.doesNotMatch(chat.first.auth.get("scope")!, /Calendars|OnlineMeeting/);
+  assert.equal((await chat.first.done()).status, 200);
+  assert.equal(await chat.personalToken(actor, "teamsMeetings", "1"), null);
+  const both = await link(["teams","teamsMeetings"]);
+  assert.match(both.first.auth.get("scope")!, /Chat\.Read/);
+  assert.equal((await both.first.done()).status, 200);
+  assert.equal((await both.personalToken(actor, "teamsMeetings", "1"))?.subject, actor);
+  assert.equal((await both.personalToken(actor, "teams", "1"))?.subject, actor);
+  for (const scope of permissions) {
+    const missing = await link(["teamsMeetings"]);
+    missing.state.omittedScope = api + scope;
+    assert.equal((await missing.first.done()).status, 403);
+    assert.equal(await missing.personalToken(actor, "teamsMeetings", "1"), null);
+  }
+});
+
 test("wrong employee, missing scope, stale choice, disabled source and removed member block account binding", async () => {
   for (const change of [{actor:other},{invalidScope:true},{revision:"2"},{selected:false},{active:false}]) {
     const f = await link(["teams"],"ar");
@@ -123,7 +152,9 @@ test("wrong employee, missing scope, stale choice, disabled source and removed m
     assert.equal(denied.status,403);
     assert.equal(denied.headers.get("content-language"),"ar");
     assert.equal(await f.personalToken(actor,"teams","1"),null);
-    assert.doesNotMatch(await denied.text(), /graph|return-code|secret/);
+    const recovery = await denied.text();
+    assert.match(recovery, /ربط المصادر/);
+    assert.doesNotMatch(recovery, /graph|return-code|secret/);
   }
 });
 

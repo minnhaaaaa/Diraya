@@ -4,7 +4,7 @@ import { collaborationCards, type Deployment, type SharedRef } from "@diraya/com
 import type { Session, Settings } from "./deployment.ts";
 import type { deliveries } from "./deliveries.ts";
 import { answerReply, chatText, notice, type Locale, type Reply } from "./replies.ts";
-import { personalPrompt, personalSettingsRequest, savePersonal } from "./personal-settings.ts";
+import { personalPrompt, personalSettingsRequest, savePersonal, welcome } from "./personal-settings.ts";
 import { personalChoices, personalGrant } from "./personal.ts";
 
 type Card = Extract<Reply, { attachments: unknown }>["attachments"][number];
@@ -49,6 +49,13 @@ export function interactions<Admin>(
       to.tenant === tenant &&
       !!accounts.employee(actor) &&
       (await settings.eligible(tenant, actor));
+    // Ordinary private questions go straight to intake. Their authenticated
+    // session still passes the live intake, source and delivery checks.
+    if (event.type === "message" && session.privateQuestion && !to.group && !session.purpose &&
+        !session.intent && !session.greeting && !session.offerPersonal &&
+        !event.text.trimStart().startsWith("/") && !personalSettingsRequest(event.text)) {
+      return sessions.has(session) && to.tenant === tenant && accounts.employee(actor) ? null : 403;
+    }
     if (!(await current())) return 403;
     const local = (en: string, ar: string) => (locale === "ar" ? ar : en);
     const data =
@@ -56,8 +63,10 @@ export function interactions<Admin>(
         ? (event.data as Record<string, unknown>)
         : {};
     const action = typeof data.action === "string" ? data.action : "";
-    const text = event.type === "message" ? session.intent ?? event.text : "";
-    const [command, key] = text.split(/\s+/);
+    const preview = !to.group && !session.purpose && action === "open-share";
+    const text = event.type === "message" ? session.intent ?? event.text : preview ? "/share" : "";
+    const [command, argument] = text.split(/\s+/);
+    const key = preview && typeof data.choice === "string" ? data.choice : argument;
     const cmd = command?.toLowerCase();
     const content = text.replace(/^\S+\s+\S+\s*/, "").trim();
     const send = async (reply: Reply, outcome: "answer" | "progress" | "other" = "other") => {
@@ -105,19 +114,28 @@ export function interactions<Admin>(
       return ref;
     }
     try {
-      const preferences = !session.purpose && personalSettingsRequest(text);
+      if (preview) {
+        requireAccess(policy?.autoGroups || policy?.groups?.length);
+        if (data.choice !== undefined)
+          requireAccess(key && discovery.resolve(actor, key));
+      }
+      const preferences = !session.purpose && (personalSettingsRequest(text) || action === "open-personal");
       const saving = action === "save-personal" || action === "disable-personal";
       if (to.group && (preferences || saving)) return note(
-        "Ask for “privacy settings” in your private chat with Diraya.",
-        "اطلب «إعدادات الخصوصية» في محادثتك الخاصة مع دراية.",
+        "Open your private chat with Diraya to manage your sources.",
+        "افتح محادثتك الخاصة مع دراية لإدارة مصادرك.",
       );
       if (saving) return send(await savePersonal(settings, to, data, locale));
-      if (!to.group && event.type === "message" && (preferences || session.offerPersonal)) {
-        const prompt = await personalPrompt(settings, to, locale, preferences);
-        if (prompt && (preferences || session.greeting)) return send(prompt);
-        // The first question still gets its usual reply with company sources.
-        if (prompt && await current())
-          await deliver(to, "notice", prompt).catch(() => settings.report?.("delivery_failed"));
+      if (!to.group && event.type === "message" && session.offerPersonal) {
+        const intro = await welcome(settings, to, locale);
+        // Keep the ordinary answer slot free for the original question.
+        if (intro && await current())
+          await deliver(to, "notice", intro).catch(error => settings.report?.("delivery_failed", error));
+      }
+      if (preferences) {
+        const prompt = await personalPrompt(settings, to, locale);
+        requireAccess(prompt);
+        return send(prompt);
       }
       if (session.greeting) return send(notice("no_assignment", locale));
       if (session.purpose && !to.group) return null;
@@ -225,10 +243,8 @@ export function interactions<Admin>(
         if (cmd === "/work") discovered = await findShared(conversation);
         if (!discovered) {
           return note(
-            "I found this group. In our private chat, say “share this with my team” within 10 minutes. If you have several chats, send /share " +
-              room.key + ". Review the goal and people before sharing.",
-            "تعرّفت على هذه المجموعة. قل لي في الخاص «شارك هذا مع فريقي» خلال 10 دقائق. لاختيار هذه المحادثة تحديدًا، أرسل ‎/share " +
-              room.key + ". راجع الهدف والمشاركين قبل المشاركة.",
+            "I found this group (" + room.key + "). Ask me privately to share your assignment within 10 minutes. You’ll review the goal and people first.",
+            "تعرّفت على المجموعة (" + room.key + "). اطلب مني في الخاص مشاركة مهمتك خلال 10 دقائق. ستراجع الهدف والمشاركين أولًا.",
           );
         }
       } else if (to.group && !isQuestion) {
@@ -242,8 +258,8 @@ export function interactions<Admin>(
         if (action === "confirm" || action === "publish") {
           await connection.submit(data);
           return note(
-            "Shared. Mention Diraya in the group and ask “where are we?” for a progress update.",
-            "تمت المشاركة. اذكر دراية في المجموعة واسأل «وين وصلنا؟» لمعرفة آخر المستجدات.",
+            "Shared. Mention Diraya in the group whenever you want an update.",
+            "تمت المشاركة. اذكر دراية في المجموعة لمعرفة آخر المستجدات.",
           );
         }
         const named = policy?.groups?.find((g) => g.key === key);
@@ -259,13 +275,26 @@ export function interactions<Admin>(
               const room = await discovery.inspect(actor, choice.id).catch(() => null);
               if (!room) return;
               const people = room.members.slice(0, 3).map(id => room.labels.get(id)).join(local(", ", "، "));
-              return chatText(room.label) + " · " + chatText(people) + (room.members.length > 3 ? " …" : "") + " · " + cmd + " " + choice.key;
+              const label = chatText(room.label) + " · " + chatText(people) + (room.members.length > 3 ? " …" : "");
+              return { label, key: choice.key };
             }));
-            const list = options.filter(Boolean).join("\n");
+            const visible = options.filter(option => option !== undefined);
+            if (cmd === "/share" && visible.length) return card({
+              contentType: "application/vnd.microsoft.card.adaptive",
+              content: {
+                type: "AdaptiveCard", version: "1.2", lang: locale, rtl: locale === "ar",
+                body: [{ type: "TextBlock", wrap: true, text: local(
+                  "Choose a chat to review the assignment and people before sharing.",
+                  "اختر محادثة لمراجعة المهمة والمشاركين قبل المشاركة.") }],
+                actions: visible.map(option => ({ type: "Action.Submit", title: option.label + " · " + option.key,
+                  data: { action: "open-share", choice: option.key } })),
+              },
+            });
+            const list = visible.map(o => o.label + " · " + cmd + " " + o.key).join("\n");
             if (list) return note("Choose a chat and include its key.\n" + list, "اختر محادثة وأضف مفتاحها.\n" + list);
           }
-          return note("Mention Diraya in the Teams group and ask “where are we?” (or /work), then try again here.",
-            "اذكر دراية في المجموعة واسأل «وين وصلنا؟» أو أرسل ‎/work، ثم حاول هنا مجددًا.");
+          return note("Mention Diraya in the Teams group you want to share with, then come back here.",
+            "اذكر دراية في مجموعة Teams التي تريد المشاركة معها ثم ارجع إلى هنا.");
         }
         requireAccess(destination);
         const room = await discovery.inspect(actor, destination.id);

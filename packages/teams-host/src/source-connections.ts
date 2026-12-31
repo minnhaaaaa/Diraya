@@ -51,9 +51,9 @@ function remember(ticket: Profile, provider: Provider, until: number) {
 
 function finish(lang: Locale, success = false) {
   const text = lang === "ar"
-    ? success ? "تم الربط. ارجع إلى محادثتك الخاصة مع دراية." : "تعذّر الربط. اطلب رابطًا جديدًا من دراية في محادثتك الخاصة."
+    ? success ? "تم الربط. ارجع إلى محادثتك الخاصة مع دراية." : "تعذّر الربط. استخدم زر «ربط المصادر» في محادثتك الخاصة مع دراية للمحاولة مجددًا."
     : success ? "Connected. You can return to your private Diraya chat." :
-      "Couldn’t connect. Ask for “my sources” in your private Diraya chat to try again.";
+      "Couldn’t connect. Use the “Connect sources” button in your private Diraya chat to try again.";
   return new Response(text, { status: success ? 200 : 403, headers: {
     ...headers, "Content-Type": "text/plain; charset=utf-8", "Content-Language": lang,
     "Set-Cookie": correlation + "=" + flags + "0",
@@ -237,6 +237,8 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
       const permissions = ["User.Read"];
       if (sources.includes("teams")) permissions.push("Chat.Read");
       if (sources.includes("teamsChannels")) permissions.push("ChannelMessage.Read.All");
+      if (sources.includes("teamsMeetings"))
+        permissions.push("Calendars.ReadBasic", "OnlineMeetings.Read", "OnlineMeetingArtifact.Read.All");
       if (sources.includes("outlook")) permissions.push("Mail.Read");
       const credentials = provider === "google" ? google : slack;
       const ticket: Profile = {
@@ -279,8 +281,8 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
     if (!buttons.length) return;
     return { attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: {
       type: "AdaptiveCard", version: "1.4", lang: locale, rtl: arabic, body: [{ type: "TextBlock", wrap: true,
-        text: arabic ? "أكّد حساب العمل لربط ما اخترته. تنتهي الروابط بعد خمس دقائق. لا يمكن قراءة الرسائل قبل منح الإذن."
-          : "Confirm your work account to connect your choices. Links expire in five minutes. Messages stay private and unavailable until you grant access." }],
+        text: arabic ? "أكّد حساب العمل لربط ما اخترته. تنتهي الروابط بعد خمس دقائق. لا يمكن قراءة المصادر قبل منح الإذن."
+          : "Confirm your work account to connect your choices. Links expire in five minutes. Your private sources stay unavailable until you grant access." }],
       actions: buttons,
     } }] };
   }

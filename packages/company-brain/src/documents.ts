@@ -338,7 +338,7 @@ async function compose(
     );
     const source =
       page.source && !page.attachment
-        ? { gmail: "Gmail", teams: "Teams", teamsChannels: "Teams", slack: "Slack", outlook: "Outlook" }[page.source]
+        ? { gmail: "Gmail", teams: "Teams", teamsChannels: "Teams", teamsMeetings: "Teams meetings", slack: "Slack", outlook: "Outlook" }[page.source]
         : page.title + " · " + page.page + " · " + page.version;
     return { text: statement, quote, source };
   });

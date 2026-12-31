@@ -2,20 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { personalPrompt, personalSettingsRequest } from "../src/personal-settings.ts";
 
-test("connection questions open settings while ordinary searches reach intake", () => {
-  for (const text of [
-    "can you see me teams chats?", "Raya, can u access my Teams messages?",
-    "Are my Teams channels connected?", "Do you have access to my Outlook email?",
-    "Is my Gmail linked?", "Can you read my Slack messages?",
-    "هل تستطيع قراءة محادثاتي في تيمز؟", "تقدر تشوف رسائلي على Teams؟",
-    "هل قنوات Teams متصلة؟", "هل يمكنك الوصول إلى بريدي الإلكتروني؟",
-  ]) assert.equal(personalSettingsRequest(text), true, text);
-  for (const text of [
-    "Can you see my Teams chats about delivery?", "Can you read my latest Teams message?",
-    "Search my Teams chats for access", "Can you see my colleague’s Teams chats?",
-    "What did I say in Teams?", "هل تقدر تشوف رسائلي في تيمز عن موعد التسليم؟",
-    "اعرض محادثاتي في تيمز", "هل تستطيع قراءة آخر رسالة في سلاك؟",
-  ]) assert.equal(personalSettingsRequest(text), false, text);
+test("ordinary language is handled by intent interpretation, never a settings keyword", () => {
+  assert.equal(personalSettingsRequest("/privacy"), true);
+  for (const text of ["can u see me teams chats?", "my sources", "مصادري", "Can you read my latest message?"])
+    assert.equal(personalSettingsRequest(text), false);
 });
 
 test("private card shows only the caller's saved choices and connection state", async () => {
@@ -40,11 +30,11 @@ test("private card shows only the caller's saved choices and connection state", 
     } },
   } as unknown as Parameters<typeof personalPrompt>[0];
   const to = { tenant: "org", actor: "owner", conversation: "private" } as Parameters<typeof personalPrompt>[1];
-  const text = JSON.stringify(await personalPrompt(settings, to, "en", true));
+  const text = JSON.stringify(await personalPrompt(settings, to, "en"));
   assert.match(text, /Teams chats \(connected\)/);
   assert.match(text, /Outlook email \(reconnect\)/);
   assert.match(text, /Gmail \(off\)/);
   assert.doesNotMatch(text, /private-token|room-private|wrong-user|org\.example/);
   assert.deepEqual(checked.sort(), ["owner-outlook", "owner-teams"]);
-  assert.equal(await personalPrompt(settings, { ...to, group: true }, "en", true), undefined);
+  assert.equal(await personalPrompt(settings, { ...to, group: true }, "en"), undefined);
 });

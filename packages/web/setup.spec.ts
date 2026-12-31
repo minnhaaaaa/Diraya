@@ -322,7 +322,7 @@ test("Teams rollout tracks only verified counts, pauses while editing and retrie
   }
 });
 
-const workFeatures = { outlook: true, chats: true, channels: true, gmail: true, slack: true, actions: true, background: true };
+const workFeatures = { outlook: true, chats: true, channels: true, teamsMeetings: true, gmail: true, slack: true, actions: true, background: true };
 const savedWork = {
   outlook: true,
   groups: [{ id: "19:group@thread.v2", label: "Group", key: "team-one", backup: "two@example.test" }],
@@ -376,6 +376,12 @@ test("private sources start off and can be removed independently in English and 
     const work = async () => JSON.parse(await page.locator("input[name=work]").inputValue());
     expect(await work()).toEqual({ autoGroups: true });
     const personalChats = page.getByLabel("Allow employees to search their own Teams chats");
+    const meetings = page.getByLabel(/search their Teams meetings/);
+    await expect(meetings).not.toBeChecked();
+    await meetings.check();
+    expect(await work()).toEqual({ autoGroups: true, teamsMeetings: true });
+    await expect(page.getByText(/Each employee must opt in to both/)).toBeVisible();
+    await meetings.uncheck();
     await personalChats.check();
     expect(await work()).toEqual({ autoGroups: true, personalChats: true });
     await expect(page.getByRole("button", { name: "Add chat for search" })).toHaveCount(0);
@@ -398,6 +404,10 @@ test("private sources start off and can be removed independently in English and 
     await show({ ...connected, workFeatures: { ...workFeatures, gmail: false, slack: false }, work: saved });
     await page.setViewportSize({ width: 320, height: 852 });
     await page.goto(setupUrl + "?lang=ar");
+    const meetingsArabic = page.getByLabel(/في اجتماعاته في Teams/);
+    await meetingsArabic.check();
+    expect(await work()).toEqual({ ...saved, teamsMeetings: true });
+    await meetingsArabic.uncheck();
     await expect(page.getByLabel("نطاق Google Workspace")).toHaveValue("work.example");
     await expect(page.getByLabel("نطاق Google Workspace")).not.toBeEditable();
     await expect(page.getByLabel(/رابط Slack من المتصفح/)).not.toBeEditable();
@@ -515,7 +525,7 @@ test("work settings show only available options, keep oversized submissions loca
   try {
     const ready = { ...connected, version: 2, phase: "active", appReady: true, workerReady: true,
       provider: "cloudflare", site: "https://test.sharepoint.com", retentionDays: "30" } satisfies SetupView;
-    await show({ ...ready, workFeatures: { outlook: false, chats: false, channels: false, gmail: false, slack: false, actions: false, background: false } });
+    await show({ ...ready, workFeatures: { outlook: false, chats: false, channels: false, teamsMeetings: false, gmail: false, slack: false, actions: false, background: false } });
     await page.goto(setupUrl);
     await page.getByRole("link", { name: "Organisation settings" }).click();
     await expect(page.getByText("Add Teams group")).toBeVisible();

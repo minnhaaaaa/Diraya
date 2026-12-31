@@ -7,6 +7,7 @@ import { parseDecision, type ExecutionOptions, type ExecutionResult } from "./ex
 import { companyBrain } from "./index.ts";
 import { isMessage, type MessageSource } from "./messages.ts";
 import { executionLimits } from "./orchestration.ts";
+import { requestedSource } from "./planning.ts";
 import { permittedText } from "./reading.ts";
 import { sharePoint } from "./sharepoint.ts";
 import { selection, sourceManagement, type SourceCommand } from "./sources.ts";
@@ -75,7 +76,7 @@ export type Microsoft365Options<Session, AdminSession = Session> = {
 
 type Target = Readonly<Pick<TeamsIdentity, "tenant" | "actor" | "conversation" | "activity">>;
 export type PrivateReply =
-  | { status: "unavailable" | "ignored" | "in_progress" }
+  | { status: "unavailable" | "ignored" | "sources" | "share_preview" | "in_progress" }
   | {
       status: ExecutionResult["status"];
       target: Target;
@@ -278,7 +279,7 @@ export function microsoft365<Session, AdminSession = Session>(
     if (needsSource && !active) {
       // Independent mailbox search can still work without an indexed drive.
       const sources = [
-        ...(settings.microsoftMessages ? (["outlook", "teams", "teamsChannels"] as const) : []),
+        ...(settings.microsoftMessages ? (["outlook", "teams", "teamsChannels", "teamsMeetings"] as const) : []),
         ...(settings.gmail ? (["gmail"] as const) : []),
         ...(settings.slack ? (["slack"] as const) : []),
       ];
@@ -312,6 +313,8 @@ export function microsoft365<Session, AdminSession = Session>(
     const scope = Object.freeze({ tenant, drive: context.drive });
     const personal = await memory.orchestration(scope, ref);
     const { request, brief } = personal;
+    const target = requestedSource(brief);
+    if (target && target.source !== "search") return;
     async function approved() {
       await context.check();
       await personal.check();
@@ -380,6 +383,7 @@ export function microsoft365<Session, AdminSession = Session>(
       let ref: AssignmentRef;
       let action: Awaited<ReturnType<typeof actionReference>> | undefined;
       let lookup = false;
+      let personalOnly = false;
       if (event.type === "submit") {
         requireAccess(exact(event, "data,type"));
         action = await actionReference(db, identity, event.data);
@@ -396,7 +400,9 @@ export function microsoft365<Session, AdminSession = Session>(
         });
         if (intake.status !== "ready") return intake;
         ref = intake.assignment;
+        // Do not reload a private assignment just to rule out the PDF accelerator.
         lookup = !intake.replayed;
+        personalOnly = isMessage(intake.assignment.interpretation?.lookup?.source);
       } else {
         requireAccess(event.type === "resume" && exact(event, "opening,type") && valid(event.opening));
         ref = await memory.fromActivity(event.opening);
@@ -426,7 +432,7 @@ export function microsoft365<Session, AdminSession = Session>(
             ? await execution.answer(ref, activity, event.data)
             : await execution.decide(ref, event.data);
         } else {
-          if (lookup || (event.type === "message" && lease.fresh)) {
+          if (!personalOnly && (lookup || (event.type === "message" && lease.fresh))) {
             try {
               await findNow(context, memory, ref);
             } catch {
@@ -446,10 +452,17 @@ export function microsoft365<Session, AdminSession = Session>(
       if (!released.rows.length) return { status: "in_progress" };
       const live = await memory.resume(result.reference.id);
       requireAccess(live.revision === result.reference.revision);
+      if (event.type === "message" && result.status === "blocked" && result.report?.limit === "capabilities" &&
+          isMessage(live.interpretation?.lookup?.source)) {
+        await check();
+        return { status: "sources" };
+      }
       const card = cards.execution(result);
       const steps = "report" in result ? result.report?.steps : undefined;
-      const personalSources = [...new Set(steps?.flatMap(step =>
+      const personalSources = [...new Set<MessageSource>(steps?.flatMap(step =>
         isMessage(step.tool) && step.citations.length ? [step.tool] : []) ?? [])];
+      if (steps?.some(step => step.citations.some(c => c.meetingChat)) && !personalSources.includes("teamsMeetings"))
+        personalSources.push("teamsMeetings");
       await check();
       return {
         status: result.status,

@@ -91,13 +91,21 @@ CREATE TABLE IF NOT EXISTS teams_personal_choices (
   offered text[] NOT NULL DEFAULT '{}',
   prompt_until timestamptz,
   PRIMARY KEY (tenant, actor),
-  CHECK (enabled <@ ARRAY['teams','teamsChannels','outlook','gmail','slack']),
-  CHECK (offered <@ ARRAY['teams','teamsChannels','outlook','gmail','slack']),
   CHECK (revision IS NOT NULL OR cardinality(enabled)=0),
   CHECK ((revision IS NULL) = (decided_at IS NULL)),
   CHECK ((prompt IS NULL) = (conversation IS NULL)),
   CHECK ((prompt IS NULL) = (prompt_until IS NULL))
 );
+
+-- Replace the original allowlists in the same statement on new and existing
+-- installations. No saved choices or current prompts gain a new source.
+ALTER TABLE teams_personal_choices
+  DROP CONSTRAINT IF EXISTS teams_personal_choices_enabled_check,
+  DROP CONSTRAINT IF EXISTS teams_personal_choices_offered_check,
+  ADD CONSTRAINT teams_personal_choices_enabled_check
+    CHECK (enabled <@ ARRAY['teams','teamsChannels','teamsMeetings','outlook','gmail','slack']),
+  ADD CONSTRAINT teams_personal_choices_offered_check
+    CHECK (offered <@ ARRAY['teams','teamsChannels','teamsMeetings','outlook','gmail','slack']);
 
 -- Only a Bot Connector response may supply the message to update. No card
 -- contents, tokens or mailbox text survive in this delivery record.

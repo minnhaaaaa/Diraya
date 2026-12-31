@@ -15,7 +15,7 @@ export type Decide = (
 export type Turn = {
   decide?: Decide;
   interactive?: boolean;
-  privateAccess?: { conversation: string; authorize: () => Promise<void> };
+  privateAccess?: { conversation: string; parallelMemoryChecks?: boolean; authorize: () => Promise<void> };
   request: Request;
   background?: {
     revision: string;

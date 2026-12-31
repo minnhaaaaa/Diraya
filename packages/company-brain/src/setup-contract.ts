@@ -8,6 +8,7 @@ export type WorkOptions = {
   autoGroups?: boolean;
   groups?: { key: string; id: string; label: string; backup?: string }[];
   personalChats?: boolean;
+  teamsMeetings?: boolean;
   chats?: { id: string; label: string }[];
   actions?: {
     key: string;
@@ -19,7 +20,7 @@ export type WorkOptions = {
   background?: { actors: string[]; until: string };
 };
 export type WorkFeatures = {
-  outlook: boolean; chats: boolean; channels: boolean; gmail: boolean; slack: boolean;
+  outlook: boolean; chats: boolean; channels: boolean; teamsMeetings: boolean; gmail: boolean; slack: boolean;
   actions: boolean; background: boolean;
 };
 

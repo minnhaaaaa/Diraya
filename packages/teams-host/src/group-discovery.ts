@@ -9,7 +9,7 @@ type Options = Pick<Settings, "tenant" | "policy" | "eligible" | "allowText" | "
 type Choice = Readonly<{ id: string; label: string; key: string }>;
 
 export function isGroupChatId(id: string) {
-  return typeof id === "string" && /^19:[\w.=-]+@thread\.v2$/.test(id);
+  return typeof id === "string" && !/^19:meeting_/iu.test(id) && /^19:[\w.=-]+@thread\.v2$/.test(id);
 }
 
 // These choices route a private preview. They never establish membership, authorise

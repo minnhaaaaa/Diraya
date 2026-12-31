@@ -466,7 +466,7 @@ export function assignmentMemory({ db, chat, current, authorize, allowText, para
       subject: "",
       check,
       checkAudience: check,
-      privateAccess: { conversation, authorize: () => guard(actions, id) },
+      privateAccess: { conversation, parallelMemoryChecks, authorize: () => guard(actions, id) },
       allowed: (value: string) => allowText(identity, value),
     };
   }

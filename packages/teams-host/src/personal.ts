@@ -3,7 +3,7 @@ import { selection } from "../../company-brain/src/sources.ts";
 import type { Settings } from "./deployment.ts";
 import { policyResources } from "./permissions.ts";
 
-export const personalSources = ["teams", "teamsChannels", "outlook", "gmail", "slack"] as const satisfies readonly MessageSource[];
+export const personalSources = ["teams", "teamsChannels", "teamsMeetings", "outlook", "gmail", "slack"] as const satisfies readonly MessageSource[];
 export type PersonalSource = (typeof personalSources)[number];
 type Choices = { revision: string; enabled: PersonalSource[] };
 
@@ -43,12 +43,28 @@ export async function permittedResources(settings: Settings, source: PersonalSou
   return (await selection(settings.db, settings.tenant, source)).resources.filter(id => allowed.includes(id));
 }
 
-export async function personalGrant(settings: Settings, actor: string, source: PersonalSource, expectedSelection?: string) {
+// Only for an internal grant comparison. The caller cannot use the
+// metadata to read a message. External reads always require personalGrant.
+export async function chatPermission(settings: Settings, actor: string, expectedSelection?: string) {
+  if (!settings.enrolled) return null;
+  const grant = await resolveGrant(settings, actor, "teams", settings.enrolled, expectedSelection);
+  if (!grant) return null;
+  const { tenant, resources, revision } = grant;
+  return { tenant, actor, resources, revision };
+}
+
+export function personalGrant(settings: Settings, actor: string, source: PersonalSource, expectedSelection?: string) {
+  return resolveGrant(settings, actor, source, settings.eligible, expectedSelection);
+}
+
+async function resolveGrant(settings: Settings, actor: string, source: PersonalSource,
+  eligibleNow: Settings["eligible"], expectedSelection?: string) {
   const { tenant, db, accounts, policy, personalToken } = settings;
   if (!personalToken || !policy || !accounts.employee(actor) || !configuredSources(settings).includes(source)) return null;
   const { revision, enabled } = await personalChoices(db, tenant, actor);
   if (!enabled.includes(source)) return null;
-  if (!await settings.eligible(tenant, actor)) return null;
+  // A directory check can take seconds. Use the selection in effect after it finishes.
+  if (!await eligibleNow(tenant, actor)) return null;
   const selected = await selection(db, tenant, source);
   if (expectedSelection !== undefined && selected.revision !== expectedSelection) return null;
   const allowed = policyResources(policy, source);

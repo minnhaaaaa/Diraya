@@ -114,15 +114,17 @@ test("admin source options expose approved units only, without employee access o
   const chats = [{ id: "19:group@thread.v2", label: "Chat" }];
   const channels = [{ id: appId + ":19:updates@thread.tacv2", label: "Updates" }];
   const slack = [{ id: "T12:C12", label: "Public" }];
-  const policy = { revision: "1", gmail: true, gmailDomain: "work.example", chats, channels, slack };
+  const policy = { revision: "1", teamsMeetings: true, gmail: true, gmailDomain: "work.example", chats, channels, slack };
   const unavailable = setup(tenant, policy, source => source === "teamsChannels");
+  assert.equal(unavailable.admin.connectors.teamsMeetings, undefined);
   assert.equal(unavailable.admin.connectors.gmail, undefined);
   assert.equal(unavailable.admin.connectors.slack, undefined);
   assert.ok(unavailable.admin.connectors.teamsChannels);
   const personal = setup(tenant, { revision: "2", personalChats: true });
   assert.equal((await (await personal.begin())()).status, 303);
+  assert.equal(personal.admin.connectors.teamsMeetings, undefined);
   assert.deepEqual(await personal.admin.connectors.teams!.inspect({ tenant, actor }), {
-    state: "granted", options: [{ id: "employee-chats", label: "Each employee’s own Teams chats" }],
+    state: "granted", options: [{ id: "employee-chats", label: "Each employee’s own Teams chats, including meeting chats when both sources are enabled" }],
   });
   const app = setup(tenant, policy);
   const { connectors } = app.admin;
@@ -130,6 +132,7 @@ test("admin source options expose approved units only, without employee access o
   assert.deepEqual(await connectors.gmail!.inspect({ tenant, actor }), { state: "restricted" });
   assert.equal((await (await app.begin())()).status, 303);
   for (const [source, options] of [["teams", chats], ["teamsChannels", channels], ["slack", slack],
+    ["teamsMeetings", [{ id: "me", label: "Each employee’s Teams meetings and available attendance reports" }]],
     ["gmail", [{ id: "me", label: "Each employee’s own mailbox" }]]] as const) {
     assert.deepEqual(await connectors[source]!.inspect({ tenant: actor, actor }), { state: "restricted" });
     assert.deepEqual(await connectors[source]!.inspect({ tenant, actor }), { state: "granted", options });
@@ -182,6 +185,25 @@ test("admin configuration requires both an exact HTTPS origin and separate admin
     assert.throws(() => readSettings({ ...admin, DIRAYA_ADMIN_ORIGIN: value }), /DIRAYA_ADMIN_ORIGIN/);
   }
   assert.ok(readSettings({ ...admin, DIRAYA_ADMIN_ORIGIN: origin }).administration?.admins.has(actor));
+});
+
+test("upgrading the employee allowlist preserves old selections and never opts an employee in", async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`CREATE TABLE assignments(tenant text,id uuid,PRIMARY KEY(tenant,id));
+    CREATE TABLE teams_personal_choices(
+      enabled text[] CHECK (enabled <@ ARRAY['teams','teamsChannels','outlook','gmail','slack']),
+      offered text[] CHECK (offered <@ ARRAY['teams','teamsChannels','outlook','gmail','slack'])
+    );
+    INSERT INTO teams_personal_choices VALUES ('{teams}', '{teams,outlook}');`);
+  const sql = await readFile(new URL("../schema.sql", import.meta.url), "utf8");
+  await db.exec(sql);
+  await db.exec(sql);
+  assert.deepEqual((await db.query("SELECT * FROM teams_personal_choices")).rows,
+    [{ enabled: ["teams"], offered: ["teams", "outlook"] }]);
+  await db.exec("UPDATE teams_personal_choices SET offered='{teamsMeetings}', enabled='{teamsMeetings}'");
+  for (const column of ["offered", "enabled"])
+    await assert.rejects(db.exec("UPDATE teams_personal_choices SET " + column + "='{unknown}'"), { code: "23514" });
 });
 
 test("the production host persists a permitted selection, hides credentials and rejects a revoked session", async (t) => {
@@ -301,4 +323,58 @@ test("multi-tenant admin uses the signed-in directory for every source action an
   assert.equal(await router.sources(headers(first)),null);
   assert.equal((await router.sources(headers(second)))?.admin.tenant,other);
   assert.deepEqual(visits,[tenant,other,other]);
+});
+
+test("self-service meeting selection survives startup and never connects the employee", async t => {
+  const db = new PGlite({ extensions: { vector } });
+  t.after(() => db.close());
+  for (const file of ["../../company-brain/schema.sql", "../../company-brain/assignments.sql", "../schema.sql"])
+    await db.exec(await readFile(new URL(file, import.meta.url), "utf8"));
+  const app = setup();
+  t.mock.method(globalThis, "fetch", async (input: string, options: RequestInit) => {
+    if (String(input).startsWith("https://graph.microsoft.com/v1.0/users/" + actor + "?"))
+      return Response.json({ id: actor, userType: "Member", accountEnabled: true, userPrincipalName: "admin@example.org" });
+    return app.request(input, options);
+  });
+  const { organisationSettings } = await import("../../company-brain/src/fleet.ts");
+  const { enrolWork } = await import("../src/enrol-work.ts");
+  const template: Parameters<typeof organisationSettings>[2] = {
+    operations: ["sync", "index", "read", "generate"],
+    limits: { revision: "test", tools: ["search","teamsMeetings"], maxSteps: 2, parallelism: 1, maxModelCalls: 12, allowIntake: true },
+    workers: { librariesMs: 1000 },
+  };
+  const directory = { tenant, actor, subject: "user", access: "admin-access", csrf: "csrf", until: Date.now() + 30000 };
+  const config: Parameters<typeof organisationSettings>[0] = {
+    drive: "approved", host, employees: [{id: actor, upn: "admin@example.org"}], audience: "selected", actor,
+    retentionDays: "7", model: "gemini-offline", provider: "gemini", apiKey: "test-only",
+    site: "https://" + host, indexRequested: false,
+  };
+  config.work = await enrolWork('{"teamsMeetings":true}', template, {
+    ...config, tenant, version: 1, access: directory.access, service: "service-access",
+  }, app.request);
+  const settings = {
+    ...env, ...organisationSettings(config, tenant, template),
+    DIRAYA_ADMIN_ORIGIN: origin, DIRAYA_SOURCE_ADMINS: actor,
+  };
+  const deployment = await createHost("application", db, settings, async () => true, {
+    resolve: async () => directory, active: () => directory,
+  });
+  const service = await productionMicrosoft365(db, JSON.parse(settings.DIRAYA_ORGANISATION), deployment.host);
+  const web = application(db, service, deployment, async () => {});
+  t.after(() => web.stop());
+  const headers = new Headers({ origin });
+  const panel = await web.api.sources(headers);
+  assert.ok(panel && panel.result.kind === "list");
+  const meetings = panel.result.rows.find(r => r.source === "teamsMeetings")!;
+  assert.deepEqual(meetings.options.map(o => o.id), ["me"]);
+  assert.equal(meetings.active, false);
+  const save = (id: string) => web.api.sources(headers, {
+    admin: panel.admin, command: { action: "save", source: "teamsMeetings", revision: meetings.revision, resources: [id] },
+  });
+  assert.equal(await save("another-user"), null);
+  const saved = await save("me");
+  assert.ok(saved && saved.result.kind === "list");
+  assert.deepEqual(saved.result.rows.find(r => r.source === "teamsMeetings")?.selected, ["me"]);
+  assert.equal(saved.result.rows.find(r => r.source === "teams")?.status, "unavailable");
+  assert.equal((await db.query("SELECT 1 FROM teams_personal_choices")).rows.length, 0);
 });

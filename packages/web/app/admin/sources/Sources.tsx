@@ -16,6 +16,7 @@ const services = {
   outlook: "Outlook",
   teams: "Teams chats",
   teamsChannels: "Teams channels",
+  teamsMeetings: "Teams meetings",
   gmail: "Gmail",
   slack: "Slack",
   entra: "Microsoft Entra",
@@ -39,7 +40,7 @@ const paths = {
 
 function SourceLogo({ source }: { source: SourceName }) {
   const extension = source === "slack" || source === "gmail" ? "png" : "svg";
-  if (source === "teamsChannels") source = "teams";
+  if (source === "teamsChannels" || source === "teamsMeetings") source = "teams";
   return <img width="26" height="26" alt="" src={`/logos/${source}.${extension}`} />;
 }
 
@@ -65,6 +66,7 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
   const ar = language === "ar";
   const label = (en: string, arabic: string) => (ar ? arabic : en);
   const nameOf = (source: SourceName) => source === "teamsChannels" ? label(services[source], "قنوات Teams")
+    : source === "teamsMeetings" ? label(services[source], "اجتماعات Teams")
     : source === "teams" ? label(services[source], "محادثات Teams") : services[source];
   const [data, setData] = useState<List | null>(initial);
   const [edit, setEdit] = useState<SourceRow | null>(null);
@@ -372,8 +374,10 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
                             />
                             <bdi>{option.id === "me" && (edit.source === "outlook" || edit.source === "gmail")
                               ? label(option.label, "صندوق بريد كل موظف وحده")
-                              : edit.source === "teams" && option.id === "employee-chats"
-                                ? label(option.label, "محادثات كل موظف في Teams") : option.label}</bdi>
+                              : edit.source === "teamsMeetings" && option.id === "me"
+                                ? label(option.label, "اجتماعات كل موظف في Teams وتقارير الحضور المتاحة له")
+                                : edit.source === "teams" && option.id === "employee-chats"
+                                  ? label(option.label, "محادثات كل موظف في Teams بما فيها محادثات الاجتماعات عند تفعيل المصدرين") : option.label}</bdi>
                           </label>
                         ))}
                       </div>

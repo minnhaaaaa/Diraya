@@ -8,7 +8,7 @@ import {
 } from "./clarifications.ts";
 import { isMessage } from "./messages.ts";
 import { Budget, claim, runIdentity, stopped, type Change, type Checkpoint, type Turn } from "./runs.ts";
-import { helpOptions, linkHelp, lookup, addsEvidence, type RequestHelp } from "./coordination.ts";
+import { helpOptions, linkHelp, lookup as specialistLookup, addsEvidence, type RequestHelp } from "./coordination.ts";
 import {
   objectiveInput,
   objectiveReport,
@@ -27,7 +27,7 @@ import {
   mailIntent,
   validatedPlan,
   needsChoice,
-  teamsChatQuestion,
+  requestedSource,
   type Limits,
   type Revision,
   type OrchestrationPolicy,
@@ -248,19 +248,29 @@ export function orchestrator(
         if (!part.trim() || !(await allow(part)) || (await turn.allowed(part)) !== true)
           throw new Error(stopped);
     }
-    async function guard() {
+    const privateResearch = !turn.background && !turn.group && turn.groupVersion === "0" &&
+      request.audience.length === 1 && request.audience[0] === request.actor &&
+      approved.objectiveVerification === "research" && !approved.documentIntents?.length;
+    async function guard(checkRun?: () => Promise<void>) {
+      // The read-only host checks policy and access independently. The current
+      // private run verifies the same audience, revision and withdrawal plus
+      // the live lease, so use that stronger check once at the end.
+      if (privateResearch && turn.privateAccess?.parallelMemoryChecks) {
+        const [, live] = await Promise.all([authorize("read", request), currentPolicy()]);
+        if (JSON.stringify(live) !== JSON.stringify(approved)) throw new Error(stopped);
+        await (checkRun ?? turn.checkAudience)();
+        return;
+      }
       await turn.checkAudience();
       await authorize("read", request);
       if (JSON.stringify(await currentPolicy()) !== JSON.stringify(approved)) throw new Error(stopped);
+      await checkRun?.();
     }
     await guard();
     for (const field of [brief.objective, ...brief.constraints, brief.completionCheck])
       if (field !== undefined) await screened(field);
-    const privateResearch = !turn.background && !turn.group && turn.groupVersion === "0" &&
-      request.audience.length === 1 && request.audience[0] === request.actor &&
-      approved.objectiveVerification === "research" && !approved.documentIntents?.length;
-    const chat = privateResearch ? teamsChatQuestion(brief) : undefined;
-    const available = await resolve(turn, approved, execution && chat ? "teams" : undefined);
+    const lookup = privateResearch ? requestedSource(brief) : undefined;
+    const available = await resolve(turn, approved, execution ? lookup?.source : undefined);
     await guard();
     async function checkProcedure(keys: readonly string[]) {
       const current = await available.procedures();
@@ -271,7 +281,7 @@ export function orchestrator(
       if (step.tool === "procedure") await checkProcedure(step.proof?.preferred ?? []);
       return verifiedPages(reader, turn, step, check);
     }
-    return { source, approved, available, screened, guard, reopenStep, checkProcedure, privateResearch, chat };
+    return { source, approved, available, screened, guard, reopenStep, checkProcedure, privateResearch, lookup };
   }
 
   const discover: Discover = async (turn) => {
@@ -302,10 +312,10 @@ export function orchestrator(
 
   async function attempt(turn: Turn, hops: number): Promise<RunReport | undefined> {
     const { request, brief } = turn;
-    const { source, approved, available, screened, guard, reopenStep, checkProcedure, privateResearch, chat } = await prepare(turn, true);
+    const { source, approved, available, screened, guard, reopenStep, checkProcedure, privateResearch, lookup } = await prepare(turn, true);
     const { parallelism, maxSteps } = approved;
-    // An unavailable chat must not silently become a document or mailbox search.
-    let tools = chat ? available.tools.filter(tool => tool === "teams" && !chat.unsupported) : available.tools;
+    // An unavailable source cannot fall back to another account or library.
+    let tools = lookup ? available.tools.filter(tool => tool === lookup.source && !lookup.unsupported) : available.tools;
     const run = await claim(db, source, turn, approved, sources, hops > 0);
     const { steps, plan_changes: history } = run.saved;
     const maxReplans = approved.maxReplans ?? 0;
@@ -396,8 +406,7 @@ export function orchestrator(
       } catch {
         // A failed translation may fall back to a labelled excerpt only
         // after the ordinary final evidence and permission checks.
-        await guard();
-        await check();
+        await guard(check);
       }
     }
     async function execute(i: number, delegate: boolean) {
@@ -410,8 +419,7 @@ export function orchestrator(
       else if (step.dependencies.some((n) => steps[n - 1]!.status !== "verified")) step.status = "waiting";
       else
         try {
-          await guard();
-          await check();
+          await guard(check);
           await screened(step.question);
           if (step.query) await screened(step.query);
           if (step.help === "requested" && step.status === "insufficient_evidence") {
@@ -465,9 +473,9 @@ export function orchestrator(
                   brief.interpretation?.intent === "question" && !brief.interpretation.explicitCompletion &&
                   !brief.constraints.length && !brief.completionCheck && objective === brief.objective)
                 receipt.audit = { verifier: verifyObjective };
-              if (receipt.audit && plan?.directQuestion && available.singleChat && chat?.query &&
-                  step.tool === "teams" && step.query === chat.query && !step.dependencies.length)
-                receipt.directChatQuery = chat.query;
+              if (receipt.audit && plan?.directQuestion && available.singleChat && lookup?.source === "teams" && lookup.query &&
+                  step.tool === "teams" && step.query === lookup.query && !step.dependencies.length)
+                receipt.directChatQuery = lookup.query;
               return reader.answer(request, objective, receipt);
             },
             check,
@@ -479,8 +487,7 @@ export function orchestrator(
             },
             () => run.spend(step.specialist ? i : undefined),
           );
-          await guard();
-          await check();
+          await guard(check);
           const dispute = result.status === "conflict" && approved.humanInput;
           if (result.status === "answered" || dispute) {
             if (!receipt.evidence.length) throw new EvidenceChanged();
@@ -522,8 +529,7 @@ export function orchestrator(
         } catch (error) {
           // Authority loss stops the run. Transient provider failures stop only
           // one branch and consume their reservation even on a lost response.
-          await guard();
-          await check();
+          await guard(check);
           if (error instanceof EvidenceChanged) step.status = "evidence_changed";
           else if (error instanceof Budget) step.status = "budget";
           else step.status = "interrupted";
@@ -570,14 +576,19 @@ export function orchestrator(
       if (needsChoice(brief.interpretation) && !canAsk) return;
       // Preserve custom planners, revisions, actions and multi-source workflows.
       // Normal retrieval, model guards, evidence and objective checks still run.
-      if (!change && privateResearch && plan.directQuestion) {
-        const direct: Step | undefined = chat?.query && available.singleChat
-          ? { tool: "teams", query: chat.query, question: brief.objective, dependencies: [] }
-          : plan.directQuestion(structuredClone(brief), [...tools]);
+      if (!change && privateResearch && (plan.directQuestion || lookup?.semantic)) {
+        // Reuse the model's source selection only for a single uncomplicated
+        // question. A qualifier, instruction or correction still needs a plan.
+        const simple = brief.interpretation?.intent === "question" && !brief.constraints.length && !brief.completionCheck &&
+          !brief.interpretation?.constraintRoles.length && tools.length === 1;
+        const direct: Step | undefined = simple && lookup?.semantic && lookup.source === "search"
+          ? { tool: "search", question: brief.objective, dependencies: [] }
+          : simple && lookup?.query && isMessage(lookup.source) && (lookup.semantic || available.singleChat)
+          ? { tool: lookup.source, query: lookup.query, question: brief.objective, dependencies: [] }
+          : plan.directQuestion?.(structuredClone(brief), [...tools]);
         if (direct) {
           if (direct.query) await screened(direct.query);
-          await guard();
-          await check();
+          await guard(check);
           return validatedPlan([direct], maxSteps);
         }
       }
@@ -595,8 +606,7 @@ export function orchestrator(
       ).catch(() => {
         throw new Error("Planning unavailable");
       });
-      await guard();
-      await check();
+      await guard(check);
       const proposed = validatedPlan(raw, maxSteps, change, canAsk);
       if (needsChoice(brief.interpretation) && (proposed.length !== 1 || proposed[0]?.tool !== "clarify"))
         throw new Error("Invalid orchestration plan");
@@ -613,8 +623,7 @@ export function orchestrator(
     async function install(proposed: Step[], previous: Checkpoint[], reason?: Revision["reason"]) {
       deferred.clear();
       const next = await reconcile(previous, proposed, reopen, reason === "evidence" ? deferred : undefined);
-      await guard();
-      await check();
+      await guard(check);
       if (reason)
         history.push({
           reason,
@@ -632,8 +641,7 @@ export function orchestrator(
     // checkpointed before changing the indices used for call reservations.
     async function coordinate(requests: Checkpoint[], remaining: Set<Checkpoint>) {
       if (!requests.length) return;
-      await guard();
-      await check();
+      await guard(check);
       // Persist the one-shot decision before contacting the provider. Losing
       // a reply cannot cause repeated requests on a later lease.
       for (const step of requests) step.help = "declined";
@@ -670,9 +678,8 @@ export function orchestrator(
           await inputs(step);
           await beforeModel();
           const raw = await requestHelp(structuredClone(brief), step.question, prerequisites, [...options]);
-          await guard();
-          await check();
-          const suggestion = lookup(raw, options);
+          await guard(check);
+          const suggestion = specialistLookup(raw, options);
           if (!suggestion) continue;
           await screened(suggestion.question);
           await inputs(step);
@@ -689,14 +696,12 @@ export function orchestrator(
           remaining.add(step);
           changed = true;
         } catch (error) {
-          await guard();
-          await check();
+          await guard(check);
           if (error instanceof EvidenceChanged) step.status = "evidence_changed";
           if (error instanceof Budget) step.help = "limit";
         }
       }
-      await guard();
-      await check();
+      await guard(check);
       if (changed)
         history.push({
           reason: "help",
@@ -770,8 +775,7 @@ export function orchestrator(
         if (current) for (const c of claims!) await screened(c.statement);
         results.push({ ...result, citations, ...(current ? { claims } : {}) });
       }
-      await guard();
-      await check();
+      await guard(check);
       return results;
     }
 
@@ -836,8 +840,7 @@ export function orchestrator(
         for (const ref of item.evidence)
           if ((await turn.allowed(ref.quote)) !== true) throw new Error(stopped);
       }
-      await guard();
-      await check();
+      await guard(check);
       if (!reused) await run.saveObjective(receipt, completion.status);
       return { results, completion };
     }
@@ -883,7 +886,7 @@ export function orchestrator(
     }
     try {
       await check();
-      if (!tools.length || !plan || (chat && steps.some(step => isCapability(step.tool) && !tools.includes(step.tool))))
+      if (!tools.length || !plan || (lookup && steps.some(step => isCapability(step.tool) && !tools.includes(step.tool))))
         return report([], "capabilities");
       if (run.saved.human_input) {
         // A poll reopens evidence without retrying unrelated work or asking the provider again.
@@ -892,8 +895,7 @@ export function orchestrator(
           if (run.saved.objective_check && completion?.status !== "incomplete") throw new Error(stopped);
           await screened(run.saved.human_input.focus);
           await available.checkSource();
-          await guard();
-          await check();
+          await guard(check);
           return waiting(run.saved.human_input, results, completion);
         }
       }

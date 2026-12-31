@@ -16,7 +16,7 @@ function position(word: string | undefined) {
 }
 
 export function conversationIntent(text: string, group: boolean): string | undefined {
-  if (text.trimStart().startsWith("/")) return;
+  if (!group || text.trimStart().startsWith("/")) return;
   const phrase = text.normalize("NFKC").toLowerCase().replace(/['’ـ\p{M}]/gu, "")
     .replace(/[إأآ]/g, "ا").replace(/ة/g, "ه")
     .replace(/[^\p{L}\p{N}]+/gu, " ").trim()
@@ -25,7 +25,6 @@ export function conversationIntent(text: string, group: boolean): string | undef
 
   if (/^(?:share (?:this|it|this (?:task|assignment)|my (?:task|assignment))(?: with (?:my |the |this )?(?:team|group|chat|colleagues))?|شارك(?:ي)? (?:هذا|هذي|هذه|المهمه|هذا العمل)(?: مع (?:فريقي|الفريق|المجموعه|القروب))?)$/.test(phrase))
     return "/share";
-  if (!group) return;
   if (/^(?:(?:add|edit|update|manage) (?:work|(?:a |the )?tasks?)|change (?:the )?goal|تحديث العمل|تعديل المهام|اضافه مهمه|تغيير الهدف)$/.test(phrase))
     return "/edit";
   if (/^(?:show (?:me )?(?:our |the )?shared (?:sources|passages)|اعرض المصادر المشتركه)$/.test(phrase))

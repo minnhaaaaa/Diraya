@@ -29,9 +29,9 @@ test("numbered and ordinal source references keep the employee’s exact questio
   }
 });
 
-test("private sharing requests route to preview only and respect negation", () => {
+test("private sharing goes to normal intake instead of requiring a phrase", () => {
   for (const text of ["share this with my team", "شارك هذا مع فريقي"])
-    assert.equal(conversationIntent(text, false), "/share", text);
+    assert.equal(conversationIntent(text, false), undefined, text);
   for (const text of ["don’t share this with my team", "لا تشارك هذا مع فريقي", "How do I share this safely?"])
     assert.equal(conversationIntent(text, false), undefined, text);
 });

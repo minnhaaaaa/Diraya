@@ -5,33 +5,46 @@ import type { Locale, Reply } from "./replies.ts";
 
 const labels = {
   teams: ["Teams chats", "محادثات Teams"],
+  teamsMeetings: ["Teams meetings and attendance", "اجتماعات Teams والحضور"],
   teamsChannels: ["Teams channels", "قنوات Teams"],
   outlook: ["Outlook email", "بريد Outlook"],
   gmail: ["Gmail", "بريد Gmail"],
   slack: ["Slack", "قنوات Slack"],
 } as const;
 
-// Match questions about a connection only. Extra words can be a search
-// term or a request for specific messages and must follow ordinary intake.
-function asksAboutAccess(text: string) {
-  const request = text.replace(/^(?:hey )?(?:di)?raya[,،]? /iu, "").replace(/(?:,? please| الآن| الحين)$/iu, "");
-  const source = /^(?:(?:my|me) )?(?:(?:microsoft )?teams(?: (?:chats?|channels?|messages?|dms?))?|(?:gmail|outlook|slack)(?: (?:inbox|emails?|mail|messages?|channels?|chats?))?|(?:personal |private )?(?:chats?|messages?|emails?|inbox))(?: (?:in|on) (?:teams|gmail|outlook|slack))?$/iu;
-  const target = /^(?:(?:can|could) (?:you|u) (?:see|read|access|view|search)|(?:do|can) (?:you|u) (?:have|get) access to|are (?:you|u) connected to) (.+)$/iu.exec(request)
-    ?? /^(?:is|are) (.+) (?:connected|enabled|linked|on)$/iu.exec(request);
-  if (target) return source.test(target[1]!);
-  const arabic = request.replace(/[\u064b-\u065fـ]/gu, "");
-  const object = /^(?:هل )?(?:(?:يمكنك|تقدر|تستطيع|بإمكانك) (?:تشوف|تقرأ|قراءة|رؤية|الوصول (?:إلى|الى|ل)|الاطلاع على)|(?:عندك|لديك) (?:صلاحية (?:قراءة|الوصول إلى|الوصول الى)|وصول (?:إلى|الى))) (.+)$/u.exec(arabic)
-    ?? /^(?:هل )?(.+) (?:متصل|متصلة|مربوط|مربوطة|مفعل|مفعلة)$/u.exec(arabic);
-  return !!object && /^(?:(?:محادثاتي|محادثات|رسائلي|رسائل|قنواتي|قنوات|بريدي|حسابي)(?: الشخصية| الخاصة| الإلكتروني)?(?: (?:في |على )?(?:تيمز|تيمس|Teams|جيميل|Gmail|أوتلوك|اوتلوك|Outlook|سلاك|Slack))?|(?:تيمز|تيمس|Teams|جيميل|Gmail|أوتلوك|اوتلوك|Outlook|سلاك|Slack))(?: الخاصة بي)?$/iu.test(object[1]!);
-}
-
+// An explicit command remains available for clients with saved shortcuts.
+// Ordinary language goes through the same model intake as every question.
 export function personalSettingsRequest(text: string) {
-  const request = text.trim().replace(/[.!?؟،…]+$/u, "").replace(/\s+/gu, " ");
-  return asksAboutAccess(request) || /^(?:\/privacy|(?:please )?(?:(?:show(?: me)?|open|manage|change|update|reconnect) )?(?:my sources|(?:my )?(?:privacy|personal sources?|connected accounts?|source settings|privacy settings)))$/iu.test(request) ||
-    /^(?:(?:اعرض|افتح|تغيير|إدارة|ادارة|شو|ما هي) )?(?:مصادري|مصادري الشخصية|الخصوصية|[إا]عدادات الخصوصية|[إا]عدادات المصادر|حساباتي المرتبطة)$/u.test(request);
+  return text.trim().toLowerCase() === "/privacy";
 }
 
-export async function personalPrompt(settings: Settings, to: Address, locale: Locale, explicit: boolean): Promise<Reply | undefined> {
+// A first private message reserves one greeting per employee.
+export async function welcome(settings: Settings, to: Address, locale: Locale): Promise<Reply | undefined> {
+  if (to.group || to.tenant !== settings.tenant) return;
+  const { rows } = await settings.db.query(
+    `INSERT INTO teams_personal_choices (tenant,actor) VALUES ($1,$2)
+     ON CONFLICT (tenant,actor) DO NOTHING RETURNING 1`,
+    [to.tenant, to.actor],
+  );
+  if (!rows.length) return;
+  const ar = locale === "ar";
+  return { attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: {
+    type: "AdaptiveCard", version: "1.2", lang: locale, rtl: ar,
+    body: [
+      { type: "TextBlock", weight: "Bolder", wrap: true, text: ar ? "أهلًا، أنا دراية." : "Hi, I’m Diraya." },
+      { type: "TextBlock", wrap: true, text: ar
+        ? "اسألني بطريقتك. أقدر أساعدك في البحث عن المعلومات، وأعرض لك مصادرها، وأتابع العمل مع فريقك."
+        : "Ask me in your own words. I can find answers, show you where they came from and help your team keep track of work." },
+      { type: "TextBlock", wrap: true, text: ar
+        ? "يمكنك سؤالي عن مستندات الشركة المتاحة لك الآن. اختر المصادر الإضافية التي تريد ربطها، أو تابع من دون ربطها."
+        : "You can ask about company documents you have access to right away. Choose any extra sources you’d like to connect, or keep chatting without them." },
+    ],
+    // This button only opens a fresh settings card for the signed-in employee.
+    actions: [{ type: "Action.Submit", title: ar ? "ربط المصادر" : "Connect sources", data: { action: "open-personal" } }],
+  } }] };
+}
+
+export async function personalPrompt(settings: Settings, to: Address, locale: Locale): Promise<Reply | undefined> {
   const { db, tenant } = settings;
   if (to.group || to.tenant !== tenant) return;
   const local = (en: string, ar: string) => locale === "ar" ? ar : en;
@@ -39,7 +52,6 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
     (await permittedResources(settings, source)).length ? source : undefined)))
     .filter((source): source is PersonalSource => source !== undefined);
   if (!options.length) {
-    if (!explicit) return;
     if (!(await personalChoices(db, tenant, to.actor)).enabled.length) return {
       text: local("No personal sources are available. I can still help with approved company documents.",
         "لا تتوفر مصادر شخصية حاليًا. يمكنني مساعدتك بمستندات الشركة المعتمدة."),
@@ -51,9 +63,8 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
       VALUES ($1,$2,$3,$4,gen_random_uuid(),clock_timestamp()+interval '30 minutes')
       ON CONFLICT (tenant,actor) DO UPDATE SET conversation=excluded.conversation,offered=excluded.offered,
         prompt=excluded.prompt,prompt_until=excluded.prompt_until
-      WHERE $5
       RETURNING prompt,revision::text,enabled`,
-    [tenant, to.actor, to.conversation, options, explicit],
+    [tenant, to.actor, to.conversation, options],
   );
   if (!row) return;
   const submit = (title: string, action: string) => ({
@@ -79,11 +90,14 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
     body: [
       { type: "TextBlock", weight: "Bolder", wrap: true, text: local("Your personal sources", "مصادرك الشخصية") },
       { type: "TextBlock", wrap: true, text: local(
-        "Choose which messages I can search for your private requests. I can use relevant excerpts with your organisation’s AI. Sharing with others needs your approval. You can still ask about company documents with all options off.",
-        "اختر الرسائل التي يمكنني البحث فيها لطلباتك الخاصة. قد أستخدم مقتطفات ذات صلة مع خدمة الذكاء الاصطناعي لمؤسستك. مشاركة المعلومات مع الآخرين تتطلب موافقتك. يمكنك السؤال عن مستندات الشركة حتى مع إيقاف جميع الخيارات.") },
-      ...(explicit ? [{ type: "TextBlock", wrap: true, text: local(
+        "Choose what I can search for your private requests. I can use relevant excerpts with your organisation’s AI. Sharing with others needs your approval. You can still ask about company documents with all options off.",
+        "اختر المصادر التي يمكنني البحث فيها لطلباتك الخاصة. قد أستخدم مقتطفات ذات صلة مع خدمة الذكاء الاصطناعي لمؤسستك. مشاركة المعلومات مع الآخرين تتطلب موافقتك. يمكنك السؤال عن مستندات الشركة حتى مع إيقاف جميع الخيارات.") },
+      { type: "TextBlock", wrap: true, text: local(
         "I can search connected sources when you ask. These are your saved settings. I didn’t read any messages to check them.",
-        "يمكنني البحث في المصادر المتصلة عندما تطلب ذلك. هذه إعداداتك المحفوظة. لم أقرأ أي رسائل للتحقق منها.") }] : []),
+        "يمكنني البحث في المصادر المتصلة عندما تطلب ذلك. هذه إعداداتك المحفوظة. لم أقرأ أي رسائل للتحقق منها.") },
+      ...(options.includes("teamsMeetings") ? [{ type: "TextBlock", wrap: true, text: local(
+        "This includes scheduled times and available attendance reports for meetings you organise. To search meeting messages, also connect Teams chats if your organisation allows personal chat search.",
+        "تشمل الاجتماعات المواعيد وتقارير الحضور المتاحة للاجتماعات التي تنظّمها. للبحث في رسائل الاجتماعات، اربط محادثات Teams أيضًا إذا سمحت مؤسستك بالبحث في محادثاتك.") }] : []),
       ...toggles,
       ...(mailActions ? [{ type: "TextBlock", wrap: true, text: local(
         "Outlook may request permission to draft or send mail. I’ll ask you to approve each action first.",
@@ -91,8 +105,8 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
       ...(hidden.length ? [{ type: "TextBlock", wrap: true, text: local(
         "Saving also turns off unavailable sources — ", "يُوقف الحفظ أيضًا المصادر غير المتاحة — ") +
         hidden.map(source => labels[source][locale === "ar" ? 1 : 0]).join(", ") }] : []),
-      { type: "TextBlock", wrap: true, text: local("Save again to reconnect. Say “privacy settings” here to change your choices.",
-        "احفظ مجددًا لإعادة الاتصال. قل «إعدادات الخصوصية» هنا لتغيير اختياراتك.") },
+      { type: "TextBlock", wrap: true, text: local("You can change your choices here at any time. To reconnect, save again.",
+        "يمكنك تغيير اختياراتك هنا في أي وقت. احفظ مجددًا لإعادة الاتصال.") },
     ],
     actions: [
       ...(options.length ? [submit(local("Save choices", "حفظ اختياراتي"), "save-personal")] : []),
@@ -104,8 +118,8 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
 export async function savePersonal(settings: Settings, to: Address, data: Record<string, unknown>, locale: Locale): Promise<Reply> {
   const { db, tenant } = settings;
   const local = (en: string, ar: string) => locale === "ar" ? ar : en;
-  const stale: Reply = { text: local("I couldn’t save these choices. Ask for “privacy settings” to review them again.",
-    "تعذّر حفظ اختياراتك. اطلب «إعدادات الخصوصية» لمراجعتها مجددًا."), textFormat: "plain" };
+  const stale: Reply = { text: local("I couldn’t save these choices. Use Connect sources to review them again.",
+    "تعذّر حفظ اختياراتك. اضغط على «ربط المصادر» لمراجعتها مجددًا."), textFormat: "plain" };
   if (to.group || to.tenant !== tenant || typeof data.prompt !== "string" ||
       (data.action !== "save-personal" && data.action !== "disable-personal") ||
       Object.keys(data).some(key => !["action", "prompt"].includes(key) &&
@@ -124,9 +138,9 @@ export async function savePersonal(settings: Settings, to: Address, data: Record
   const connect = await settings.connectPersonal?.(to.actor, enabled, locale);
   if (connect) return connect;
   return { text: local(
-    enabled.length ? "Saved your choices. Ask for “privacy settings” to change them or reconnect." :
-      "All personal sources are off. Ask for “privacy settings” to change this.",
-    enabled.length ? "حفظت اختياراتك. اطلب «إعدادات الخصوصية» لتغييرها أو إعادة الاتصال." :
-      "جميع المصادر الشخصية متوقفة. اطلب «إعدادات الخصوصية» لتغيير ذلك.",
+    enabled.length ? "Saved your choices. Use Connect sources to change them or reconnect." :
+      "All personal sources are off. Use Connect sources to change this.",
+    enabled.length ? "حفظت اختياراتك. اضغط على «ربط المصادر» لتغييرها أو إعادة الاتصال." :
+      "جميع المصادر الشخصية متوقفة. اضغط على «ربط المصادر» لتغيير ذلك.",
   ), textFormat: "plain" };
 }

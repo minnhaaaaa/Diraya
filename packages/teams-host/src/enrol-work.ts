@@ -14,6 +14,7 @@ export function workFeatures({ operations, limits, workers }: SetupProfile, conn
     outlook: limits.tools.includes("outlook"),
     chats: limits.tools.includes("teams"),
     channels: limits.tools.includes("teamsChannels"),
+    teamsMeetings: limits.tools.includes("teamsMeetings"),
     gmail: connections?.gmail === true && limits.tools.includes("gmail"),
     slack: connections?.slack === true && limits.tools.includes("slack"),
     actions: !!limits.allowIntake && operations.includes("read") && operations.includes("generate"),
@@ -90,11 +91,12 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
   const { tenant, drive, host, employees, audience, service, version } = context;
   const input: WorkOptions = JSON.parse(raw);
   check(input && Object.getPrototypeOf(input) === Object.prototype &&
-    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "groups", "personalChats", "chats", "channels", "gmail", "gmailDomain", "slack", "actions", "background"].includes(k)));
+    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "groups", "personalChats", "teamsMeetings", "chats", "channels", "gmail", "gmailDomain", "slack", "actions", "background"].includes(k)));
   if (!Object.keys(input).length) return undefined;
 
   const enabled = workFeatures(template, context.connections);
   check((!input.outlook || enabled.outlook) && ((!input.personalChats && input.chats === undefined) || enabled.chats) &&
+    (!input.teamsMeetings || enabled.teamsMeetings) &&
     (input.channels === undefined || enabled.channels) &&
     (input.actions === undefined || enabled.actions) && (input.background === undefined || enabled.background));
   for (const list of [input.groups, input.chats, input.channels, input.slack, input.actions]) check(list === undefined || Array.isArray(list));

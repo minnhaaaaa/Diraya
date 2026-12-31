@@ -613,8 +613,9 @@ test("configured Microsoft 365 host and workers with isolated database and contr
     assert.equal(consulted, 0);
     const opened = await page(admin);
     assert.ok(opened && opened.language === "ar" && opened.result.kind === "list");
-    assert.equal(opened.result.rows.length, 7);
+    assert.equal(opened.result.rows.length, 8);
     assert.equal(opened.result.rows.find(r => r.source === "teamsChannels")?.status, "unavailable");
+    assert.equal(opened.result.rows.find(r => r.source === "teamsMeetings")?.status, "unavailable");
     assert.deepEqual(opened.result.rows.find((r) => r.source === "sharepoint")?.options, [
       { id: drive, label: "Approved" },
     ]);

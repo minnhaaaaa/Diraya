@@ -13,6 +13,7 @@ const operations = {
   outlook: "Search the employee's own permitted Outlook mail. Never request a write or attachments.",
   teams:
     "Search messages in the employee's permitted Teams chats. Never request channel history or attachments.",
+  teamsMeetings: "Find Teams meeting schedules, actual start and end times and recorded attendance. Use a literal meeting subject. An invitation never proves attendance.",
   teamsChannels: "Search messages in approved Teams channels the employee can access. Read only.",
   procedure: "Check a matching, currently governing procedure for this assignment. Read evidence only.",
   review: "Review verified pages from earlier steps. Supply their one-based numbers as dependencies.",
@@ -80,13 +81,29 @@ function validQuery(query: unknown): query is string {
 function simpleQuestion({ objective, constraints, completionCheck, interpretation }: Objective) {
   return !constraints.length && !completionCheck && interpretation?.intent === "question" &&
     !interpretation.explicitCompletion && !interpretation.constraintRoles.length &&
-    (/^[^?؟;؛!\n]+[?؟]$/u.test(objective.trim()) || unpunctuatedQuestion(objective));
+    (!!interpretation.lookup || /^[^?؟;؛!\n]+[?؟]$/u.test(objective.trim()) || unpunctuatedQuestion(objective));
 }
 
 // Treat an explicit source as a restriction, never a grant. Quoted content
 // cannot select a tool. Keep ambiguous or mixed requests on the normal path.
+export function requestedSource(brief: Objective) {
+  const lookup = brief.interpretation?.lookup;
+  // Existing persisted assignments predate source selection at intake.
+  // Preserve their original restrictions on replay only.
+  if (!lookup) {
+    const legacy = teamsChatQuestion(brief);
+    if (legacy) return { source: "teams" as const, ...legacy, semantic: false };
+    return;
+  }
+  const intent = brief.interpretation?.intent;
+  if (lookup.source === "auto" || (intent !== "question" && intent !== "research")) return;
+  const query = lookup.source === "teamsMeetings" && !lookup.query && lookup.when
+    ? lookup.when : lookup.query;
+  return { source: lookup.source, query, unsupported: false, semantic: true };
+}
+
 export function teamsChatQuestion(brief: Objective) {
-  if (!simpleQuestion(brief)) return;
+  if (brief.interpretation?.lookup || !simpleQuestion(brief)) return;
   const literals: string[] = [];
   const request = brief.objective.replace(/"[^"]*"|“[^”]*”|«[^»]*»/gu, quote => {
     literals.push(quote.slice(1, -1));
