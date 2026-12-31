@@ -86,6 +86,7 @@ export type Settings = {
   retentionDays: number | null;
   // Event names only. Never questions, answers, sources, identities or tokens.
   timing?: Parameters<typeof deliveries>[3];
+  graphTiming?: (entry: { event: "graph_timing"; stage: string; status: number; elapsedMs: number }) => void;
   report?: (event: DeploymentEvent, error?: unknown) => void;
   close?: () => Promise<void>;
 };

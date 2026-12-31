@@ -12,7 +12,9 @@ test("read-only Microsoft source metadata never authorises a Graph call", async 
   const resources = { teams: employeeChats, teamsChannels: channels, teamsMeetings: "me", outlook: "me" };
   const enabled = Object.keys(resources) as (keyof typeof resources)[];
   let eligible = true, enrolled = true, directory = 0, graph = 0;
+  const timings: Record<string, unknown>[] = [];
   const settings = {
+    graphTiming: (entry: Record<string, unknown>) => timings.push(entry),
     tenant, limits: { tools: enabled }, policy: {
       revision: "1", personalChats: true, teamsMeetings: true, outlook: true,
       channels: [{ id: channels, label: "Operations" }],
@@ -46,6 +48,7 @@ test("read-only Microsoft source metadata never authorises a Graph call", async 
   assert.equal(directory, 0);
   const search = () => reader.search("teamsMeetings", q, check, "planning", stamp);
   assert.equal((await search()).size, 0);
+  assert.deepEqual(timings, [{ event: "graph_timing", stage: "calendar", status: 200, elapsedMs: timings[0]?.elapsedMs }]);
   assert.equal(directory, 1);
   assert.equal(graph, 1);
   eligible = false;

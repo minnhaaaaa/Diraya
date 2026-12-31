@@ -134,7 +134,25 @@ export function access(
   const microsoftMessages: Host["brain"]["microsoftMessages"] =
     configured.some(source => source === "teams" || source === "teamsChannels" || source === "teamsMeetings" || source === "outlook")
       ? {
-          request,
+          request: !settings.graphTiming ? request : async (input, init) => {
+            // Never log the URL, query, response, identifiers or error body.
+            const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+            const stage = path === "/v1.0/search/query" ? "search" :
+              path.startsWith("/v1.0/chats/") ? (path.includes("/messages/") ? "post" : "thread") :
+              path.startsWith("/v1.0/me/calendar/") ? "calendar" :
+              path.startsWith("/v1.0/me/onlineMeetings") ? "meeting" : "other";
+            const start = performance.now();
+            let status = 0;
+            try {
+              const response = await (request ?? fetch)(input, init);
+              status = response.status;
+              return response;
+            } finally {
+              try {
+                settings.graphTiming?.({event: "graph_timing", stage, status, elapsedMs: Math.round(performance.now() - start)});
+              } catch { /* telemetry cannot change the outcome of a read */ }
+            }
+          },
           // Use local consent metadata only in a read-only deployment.
           // The actual delegated credential still requires live membership.
           ...(enrolled ? {

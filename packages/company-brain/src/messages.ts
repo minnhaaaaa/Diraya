@@ -460,7 +460,9 @@ export function personalMessages(
               query: { queryString: '"' + query + '"' },
               from: 0,
               size: 25,
-              fields: source === "teamsChannels" ? ["id", "channelIdentity", "webUrl"] : ["id", "chatId"],
+              // Standard chat search can return excerpts. Only identifiers
+              // are consumed below. Read the original under the live grant.
+              ...(source === "teamsChannels" ? { fields: ["id", "channelIdentity", "webUrl"] } : {}),
             },
           ],
         })

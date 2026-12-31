@@ -147,7 +147,7 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
     appId, tenant, drives, db, accounts, models, retentionDays,
     ...personal,
     acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants, watches,
-    keys: connectorKeys(), timing: log,
+    keys: connectorKeys(), timing: log, graphTiming: log,
     // The bot authenticates in its home directory. Employee checks remain tenant-specific.
     send: connector(bot, fetch, bearer),
     oauth: botOAuth(appId, settings.connectionName, bearer),
