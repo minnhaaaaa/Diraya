@@ -858,10 +858,15 @@ export function companyBrain({
     capabilityDiscovery(db, open, models, !!graph && !!conflictResolution?.authority, messages),
   );
   const collaborate = (options: CollaborationOptions) => {
+    // A new private review gets a new request identity, even on the same assignment.
+    // Reuse the objective vector across envelope and body ranking only.
+    const queries = new WeakMap<Request, Map<string, number[]>>();
     let embeddingCalls = 0;
     const semantic: NonNullable<Reader["semantic"]> = async (request, question, texts, check) => {
       if (!orchestration || !(await permittedText(question, "question"))) throw new Error("Invalid search");
       for (const text of texts) if (!(await permittedText(text, "page"))) throw new Error("Invalid excerpt");
+      const cache = queries.get(request) ?? new Map<string, number[]>();
+      queries.set(request, cache);
       return semanticScores(models, question, texts, async () => {
         await check();
         await guard("read", request);
@@ -869,7 +874,7 @@ export function companyBrain({
       }, async () => {
         const policy = executionLimits(await orchestration(Object.freeze({ ...scope }), request), request);
         if (++embeddingCalls > policy.maxModelCalls) throw new Error("Search allowance exhausted");
-      });
+      }, cache);
     };
     return collaboration(
       db,
@@ -878,7 +883,7 @@ export function companyBrain({
         answer,
         reopen,
         semantic,
-        mailbox: async (request, source, query, check, recent) => {
+        mailbox: async (request, source, query, check, recent, before) => {
           if (!messages || !orchestration || !(await permittedText(query, "question")))
             throw new Error("Mailbox unavailable");
           const allowed = async () => {
@@ -897,7 +902,7 @@ export function companyBrain({
               if (await messages.available(source, request, allowed) !== stamp) throw new Error("Mailbox unavailable");
             })) : undefined;
           const pages = await messages.search(source, request, allowed, recent ? "" : query, stamp, false,
-            undefined, false, "", shortlist);
+            undefined, false, "", shortlist, before);
           if ((await messages.available(source, request, allowed)) !== stamp)
             throw new Error("Mailbox unavailable");
           return pages;

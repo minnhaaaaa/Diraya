@@ -111,13 +111,18 @@ export function chunkPages(pages: readonly string[]): Passage[] {
 // The provider may use different encoders for queries and passages. Compare
 // only validated vectors from the same configured model, never across tenants.
 export async function semanticScores(models: Pick<import("./types.ts").Models, "embed" | "dimensions">,
-  question: string, texts: string[], check: () => Promise<void>, reserve: () => Promise<void>) {
+  question: string, texts: string[], check: () => Promise<void>, reserve: () => Promise<void>,
+  queries?: Map<string, number[]>) {
   if (!texts.length) return [];
   await check();
-  await reserve();
-  const queries = await models.embed([question], "query");
-  validateVectors(queries, models.dimensions, 1);
-  const query = queries[0]!;
+  let query = queries?.get(question);
+  if (!query) {
+    await reserve();
+    const vectors = await models.embed([question], "query");
+    validateVectors(vectors, models.dimensions, 1);
+    query = vectors[0]!;
+    queries?.set(question, query);
+  }
   const norm = (v: number[]) => Math.sqrt(v.reduce((sum, x) => sum + x * x, 0));
   const length = norm(query);
   const scores: number[] = [];

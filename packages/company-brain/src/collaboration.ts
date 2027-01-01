@@ -109,6 +109,7 @@ export type Reader = {
     query: string,
     check: () => Promise<void>,
     recent?: boolean,
+    before?: string,
   ) => Promise<Map<string, Passage>>;
   discover?: Discover;
   activeSpecialists?: ActiveSpecialists;
@@ -382,7 +383,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       await check();
     };
     await checkAudience();
-    const request = (shared: boolean): Request =>
+    const makeRequest = (shared: boolean): Request =>
       Object.freeze({
         actor,
         assignment: id,
@@ -390,6 +391,8 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
         audience: shared ? group.audience : Object.freeze([actor]),
         purpose: group.purpose,
       });
+    const personal = makeRequest(false);
+    const request = (shared: boolean) => shared ? makeRequest(true) : personal;
     return { group, a, check, checkAudience, request };
   }
 
@@ -772,7 +775,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     return saveFinding(s, proof, citation);
   }
 
-  async function lookupMail(s: Session, source: Mailbox, query: string, recent = false) {
+  async function lookupMail(s: Session, source: Mailbox, query: string, recent = false, before?: string) {
     requireAccess(kind === "personal" && reader.mailbox && s.group.status === "active");
     requireAccess(
       recent || typeof query === "string" &&
@@ -785,7 +788,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       await mailboxAccess(s, actor, source, "search");
     };
     await check();
-    const hits = await reader.mailbox(s.request(false), source, query, check, recent);
+    const hits = await reader.mailbox(s.request(false), source, query, check, recent, before);
     await check();
     return [...hits]
       .filter(([, page]) => page.source === source && !page.attachment)
@@ -797,11 +800,19 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
   }
   // No provider phrase filter. Only a signed private review can open this
   // bounded recent window. Reopen the exact versions before inference.
-  async function suggestMailbox(ref: SharedRef, sources: readonly Mailbox[]) {
+  async function suggestMailbox(ref: SharedRef, sources: readonly Mailbox[], through?: string) {
+    let before: string | undefined;
+    if (through !== undefined && through !== "") {
+      requireAccess(typeof through === "string" && /^\d{4}-\d{2}-\d{2}$/.test(through));
+      const day = new Date(through + "T00:00:00Z");
+      requireAccess(Number.isFinite(day.getTime()) && day.toISOString().startsWith(through));
+      day.setUTCDate(day.getUTCDate() + 1);
+      before = day.toISOString();
+    }
     const s = await session(ref.id, "propose", refOf(ref));
     requireAccess(kind === "personal" && reader.semantic && s.group.status === "active");
     const results = await Promise.allSettled([...new Set(sources)].map(async source => {
-      const hits = await lookupMail(s, source, s.group.objective, true);
+      const hits = await lookupMail(s, source, s.group.objective, true, before);
       return hits.map(hit => ({ ...hit, source }));
     }));
     const hits = results.flatMap(r => r.status === "fulfilled" ? r.value : []);

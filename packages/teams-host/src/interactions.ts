@@ -336,7 +336,8 @@ export function interactions<Admin>(
             const expected = session.personalSelections?.[source];
             return expected && await personalGrant(settings, actor, source, expected) ? source : null;
           }));
-          const suggestion = await group.suggestMailbox(view, grants.filter(source => source !== null));
+          requireAccess(data.through === undefined || typeof data.through === "string");
+          const suggestion = await group.suggestMailbox(view, grants.filter(source => source !== null), data.through);
           if (!suggestion) return note("No suggestion available from your connected mail.",
             "لم أجد اقتراحًا من بريدك المتصل.");
           const { source, draft } = suggestion;
@@ -380,6 +381,9 @@ export function interactions<Admin>(
           }
           if (rows.length > 5) actions.push({ type: "Action.Submit", associatedInputs: "none",
             title: local("Older assignments", "مهام أقدم"), data: { action: "open-share", offset: offset + 5 } });
+          if (policy.pairMail?.length && rows.length)
+            body.push({ type: "Input.Date", id: "through",
+              label: local("Mail through (optional, UTC)", "رسائل البريد حتى تاريخ (اختياري، UTC)") });
           for (const { id, revision, version, destination, owner } of rows.slice(0, 5)) {
             const room = await discovery.inspect(actor, destination).catch(() => null);
             if (!room) continue;
@@ -391,8 +395,8 @@ export function interactions<Admin>(
               title: local("Review earlier evidence", "مراجعة الدليل السابق"),
               data: { action: "review-earlier", id, revision, version } });
             if (policy.pairMail?.length && view.audience.length === 2)
-              buttons.push({ type: "Action.Submit", associatedInputs: "none",
-                title: local("Suggest from my recent mail", "اقتراح من بريدي الأخير"),
+              buttons.push({ type: "Action.Submit", associatedInputs: "auto",
+                title: local("Suggest from my mail", "اقتراح من بريدي"),
                 data: { action: "review-mail", id, revision, version } });
             body.push({ type: "RichTextBlock", inlines: [{ type: "TextRun", text: room.label + " · " + view.objective }] },
               { type: "ActionSet", actions: buttons });

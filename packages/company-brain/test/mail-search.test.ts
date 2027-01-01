@@ -228,3 +228,19 @@ test("malformed vectors and revocation between query and passage calls fail clos
     "question", ["body"], async () => { if (calls) throw new Error("revoked"); }, allow), /revoked/);
   assert.equal(calls, 1);
 });
+
+test("one review reuses the question vector and still checks access to every batch", async () => {
+  const cache = new Map<string, number[]>();
+  const calls: string[] = [];
+  let revoked = false;
+  const rank = (question: string) => semanticScores({ dimensions: 2, embed: async (_, kind) => {
+    calls.push(kind);
+    return [[1, 0]];
+  } }, question, ["text"], async () => { if (revoked) throw new Error("revoked"); }, async () => {}, cache);
+  await rank("same");
+  await rank("same");
+  await rank("different");
+  revoked = true;
+  await assert.rejects(rank("same"), /revoked/);
+  assert.deepEqual(calls, ["query", "passage", "passage", "query", "passage"]);
+});

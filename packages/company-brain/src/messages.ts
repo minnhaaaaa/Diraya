@@ -236,7 +236,9 @@ async function namedChat(
   const overlap = new Map<string, Set<string>>();
   // A literal topic needs a matching post. For a named conversation, rank
   // the bounded window across pages even if the most recent posts have text.
-  for (let page = 0; page < 3; page++) {
+  const deadline = performance.now() + 1500;
+  let empty = 0;
+  for (let page = 0; page < 20; page++) {
     if (seen.has(query)) throw new Error(denied);
     seen.add(query);
     const response = await graphCall(http, await token(page), path + query);
@@ -258,7 +260,8 @@ async function namedChat(
       if (typeof phrase === "string" && matches.size === 6) break;
     }
     const next = data["@odata.nextLink"];
-    if (next === undefined || page === 2) break;
+    empty = data.value.length ? 0 : empty + 1;
+    if (next === undefined || empty >= 3 || performance.now() >= deadline) break;
     const complete = typeof phrase === "string" ? matches.size > 0 :
       [...overlap.values()].some(words => words.size === phrase.size);
     if (complete) break;
@@ -560,6 +563,7 @@ export function personalMessages(
     allowMeetingChats = false,
     question = "",
     recent?: RecentRanker,
+    before?: string,
   ) {
     if (source === "teamsMeetings") {
       const options = meeting?.source === source ? meeting : undefined;
@@ -581,7 +585,7 @@ export function personalMessages(
     if (source === "gmail" || source === "slack") {
       const pages = new Map<string, Passage>();
       const { hits, revision } = await external(source, request, check, stamp)
-        .search(topic, includeAttachments, folder, question, recent);
+        .search(topic, includeAttachments, folder, question, recent, before);
       for (const hit of hits) {
         const item = await screened(hit, revision, stamp);
         if (item) pages.set(item.key, item.page);
@@ -614,6 +618,7 @@ export function personalMessages(
         $select: "id,isDraft,subject,from,bodyPreview" + (folder === "sent" ? ",toRecipients" : ""),
         $top: String(mailWindow),
       });
+      if (recent && before) params.set("$filter", "receivedDateTime lt " + before);
       if (topic) params.set("$search", '"' + topic + '"');
       else params.set("$orderby", folder === "sent" ? "sentDateTime desc" : "receivedDateTime desc");
       const data = await (await graphCall(http, current.token, mailboxPath(folder ?? "") + "?" + params)).json();

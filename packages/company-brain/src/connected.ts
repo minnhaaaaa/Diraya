@@ -441,11 +441,12 @@ export function connectedMessages(ctx: Context) {
       }
     return hits;
   }
-  async function search(query: string, includeAttachments = true, folder?: MailFolder, question = "", recent?: RecentRanker) {
+  async function search(query: string, includeAttachments = true, folder?: MailFolder, question = "", recent?: RecentRanker, before?: string) {
     const hits: ExternalHit[] = [];
     if (source === "gmail") {
       need(query || folder || (recent && !includeAttachments));
       const params = new URLSearchParams({ maxResults: String(mailWindow), includeSpamTrash: "false" });
+      if (recent && before) params.set("q", "before:" + Date.parse(before) / 1000);
       if (query) params.set("q", '"' + query + '"');
       if (folder) {
         need(folder === "sent" || folder === "inbox");

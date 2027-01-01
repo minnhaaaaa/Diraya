@@ -63,7 +63,7 @@ test("connected message retrieval and private contributions", async (t) => {
     if (url.hostname === "gmail.googleapis.com") {
       assert.match(header, /^Bearer gmail-(peer|owner)$/);
       if (url.pathname.endsWith("/messages")) {
-        assert.equal(url.searchParams.get("q"), recentReview ? null : '"rank fusion"');
+        assert.equal(url.searchParams.get("q"), recentReview ? "before:" + Date.parse("2026-12-02T00:00:00Z") / 1000 : '"rank fusion"');
         return Response.json({ messages: [{ id: "mail1" }] });
       }
       if (url.pathname.endsWith("/attachments/pdf"))
@@ -90,6 +90,8 @@ test("connected message retrieval and private contributions", async (t) => {
     }
     if (url.hostname === "graph.microsoft.com") {
       assert.equal(header, "Bearer outlook-peer");
+      if (recentReview && url.pathname.endsWith("/me/messages"))
+        assert.equal(url.searchParams.get("$filter"), "receivedDateTime lt 2026-12-02T00:00:00.000Z");
       if (url.pathname.endsWith("/me/messages")) return Response.json({ value: [{ id: "m1" }] });
       return Response.json({
         id: "m1",
@@ -275,7 +277,8 @@ test("connected message retrieval and private contributions", async (t) => {
         await assert.rejects(owner.searchMailbox(ref, source, query));
         allowFile = true;
         recentReview = true;
-        const suggestion = await other.suggestMailbox(ref, [source]);
+        await assert.rejects(other.suggestMailbox(ref, [source], "2026-02-30"));
+        const suggestion = await other.suggestMailbox(ref, [source], "2026-12-01");
         recentReview = false;
         assert.equal(suggestion?.draft.citation.quote, fact);
         assert.equal(suggestion?.source, source);

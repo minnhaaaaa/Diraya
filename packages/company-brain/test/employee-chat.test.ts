@@ -65,7 +65,7 @@ test("named Teams chat looks up only approved pages in English and Arabic and re
   const root = "/v1.0/chats/" + encodeURIComponent(chat) + "/messages";
   const db = { async query() { return { rows: [{revision:"1", resources:[chat]}] }; } } as unknown as Database;
   const calls: string[] = [];
-  let allowed = true, withdraw = false, move = false, more = false;
+  let allowed = true, withdraw = false, move = false, more = false, busy = false;
   const endpoint = "https://graph.microsoft.com" + root;
   let continuation = endpoint + "?$top=50&$skiptoken=old";
   const messages = personalMessages(db, tenant, {
@@ -87,6 +87,10 @@ test("named Teams chat looks up only approved pages in English and Arabic and re
       }
       assert.equal(url.pathname, root);
       assert.equal(url.searchParams.get("$top"),"50");
+      if (busy && calls.length <= 3) return Response.json({
+        value:[{...hit, id:"new"+calls.length, body:{contentType:"text",content:"Unrelated"}}],
+        "@odata.nextLink":endpoint + "?$top=50&$skiptoken=" + (calls.length === 3 ? "old" : calls.length)
+      });
       if (more) return Response.json({value:[], "@odata.nextLink": endpoint + "?$top=50&$skiptoken=" + calls.length});
       if (url.searchParams.get("$skiptoken") === "old") return Response.json({value:[hit,hit]});
       if (withdraw) allowed = false;
@@ -111,6 +115,11 @@ test("named Teams chat looks up only approved pages in English and Arabic and re
     assert.match(page.quote,/Approved original/);
     assert.doesNotMatch(page.quote,/Stale list text/);
   }
+  busy = true;
+  calls.length = 0;
+  assert.equal((await find("Alpha-60")).size,1);
+  assert.equal(calls.length,5);
+  busy = false;
   more = true;
   calls.length = 0;
   assert.equal((await find("Alpha-60")).size,0);
