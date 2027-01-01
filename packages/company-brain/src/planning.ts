@@ -10,6 +10,7 @@ const operations = {
   search: "Search permitted SharePoint documents for evidence.",
   gmail: "Search the employee's permitted Gmail messages and independently approved PDF attachments.",
   slack: "Search permitted Slack channels for current messages and independently approved PDFs.",
+  github: "Search approved GitHub repositories the employee can open: code, documents, recent commits, issues and pull requests. Read only.",
   outlook: "Search the employee's own permitted Outlook mail. Never request a write or attachments.",
   teams:
     "Search messages in the employee's permitted Teams chats. Never request channel history or attachments.",
@@ -113,8 +114,8 @@ export function teamsChatQuestion(brief: Objective) {
   const arabic = /(?<!\p{L})(?:في|من|داخل|حسب)\s+(?:محادثة|دردشة|شات)\s+(?:تيمز|تيمس|teams)(?!\p{L})/iu;
   if (!english.test(request) && !arabic.test(request)) return;
   if (/\b(?:not|never|avoid|except|without|exclude|ignore|and|or|compare)\b|n['’]t\b/iu.test(request) ||
-      /\b(?:slack|outlook|gmail|mail|email|sharepoint|pdfs?|documents?|files?|channels?)\b/iu.test(request) ||
-      /(?<!\p{L})(?:لا|ليس|بدون|تجاهل|قارن|أو)(?!\p{L})|بريد|قناة|ملف|مستند|سلاك|جيميل|أوتلوك/u.test(request)) return;
+      /\b(?:slack|github|outlook|gmail|mail|email|sharepoint|pdfs?|documents?|files?|channels?)\b/iu.test(request) ||
+      /(?<!\p{L})(?:لا|ليس|بدون|تجاهل|قارن|أو)(?!\p{L})|بريد|قناة|ملف|مستند|سلاك|جيت ?هاب|جيميل|أوتلوك/u.test(request)) return;
   // A short subject can be read verbatim without a planning call. Do
   // not rewrite it or drop words when the employee specifies a qualifier.
   if (!literals.length) {

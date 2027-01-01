@@ -33,7 +33,7 @@ function privateAccess(c: Configuration) {
   const p = c.work?.policy;
   const ids = (rows?: { id: string }[]) => rows?.map(row => row.id).sort() ?? [];
   return JSON.stringify([c.audience, ids(c.employees), p?.personalChats, ids(p?.chats), ids(p?.channels),
-    p?.teamsMeetings, p?.outlook, p?.gmail, p?.gmailDomain, ids(p?.slack),
+    p?.teamsMeetings, p?.outlook, p?.gmail, p?.gmailDomain, ids(p?.slack), ids(p?.github),
     p?.actions?.filter(a => a.mail) ?? []]);
 }
 type Phase = Extract<SetupView, { state: "admin" }>["phase"];

@@ -114,11 +114,13 @@ test("admin source options expose approved units only, without employee access o
   const chats = [{ id: "19:group@thread.v2", label: "Chat" }];
   const channels = [{ id: appId + ":19:updates@thread.tacv2", label: "Updates" }];
   const slack = [{ id: "T12:C12", label: "Public" }];
-  const policy = { revision: "1", teamsMeetings: true, gmail: true, gmailDomain: "work.example", chats, channels, slack };
+  const github = [{ id: "sample/handbook", label: "Handbook" }];
+  const policy = { revision: "1", teamsMeetings: true, gmail: true, gmailDomain: "work.example", chats, channels, slack, github };
   const unavailable = setup(tenant, policy, source => source === "teamsChannels");
   assert.equal(unavailable.admin.connectors.teamsMeetings, undefined);
   assert.equal(unavailable.admin.connectors.gmail, undefined);
   assert.equal(unavailable.admin.connectors.slack, undefined);
+  assert.equal(unavailable.admin.connectors.github, undefined);
   assert.ok(unavailable.admin.connectors.teamsChannels);
   const personal = setup(tenant, { revision: "2", personalChats: true });
   assert.equal((await (await personal.begin())()).status, 303);
@@ -131,7 +133,7 @@ test("admin source options expose approved units only, without employee access o
   assert.equal(connectors.outlook, undefined);
   assert.deepEqual(await connectors.gmail!.inspect({ tenant, actor }), { state: "restricted" });
   assert.equal((await (await app.begin())()).status, 303);
-  for (const [source, options] of [["teams", chats], ["teamsChannels", channels], ["slack", slack],
+  for (const [source, options] of [["teams", chats], ["teamsChannels", channels], ["slack", slack], ["github", github],
     ["teamsMeetings", [{ id: "me", label: "Each employee’s Teams meetings and available attendance reports" }]],
     ["gmail", [{ id: "me", label: "Each employee’s own mailbox" }]]] as const) {
     assert.deepEqual(await connectors[source]!.inspect({ tenant: actor, actor }), { state: "restricted" });
@@ -202,7 +204,7 @@ test("upgrading the employee allowlist preserves old selections and never opts a
   assert.deepEqual((await db.query("SELECT * FROM teams_personal_choices")).rows,
     [{ enabled: ["teams"], offered: ["teams", "outlook"], connections: {} }]);
   await assert.rejects(db.exec("UPDATE teams_personal_choices SET connections='[]'"), { code: "23514" });
-  await db.exec("UPDATE teams_personal_choices SET offered='{teamsMeetings}', enabled='{teamsMeetings}'");
+  await db.exec("UPDATE teams_personal_choices SET offered='{teamsMeetings,github}', enabled='{teamsMeetings,github}'");
   for (const column of ["offered", "enabled"])
     await assert.rejects(db.exec("UPDATE teams_personal_choices SET " + column + "='{unknown}'"), { code: "23514" });
 });

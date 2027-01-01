@@ -23,7 +23,7 @@ type Context = {
 export async function compare({ db, host, http, library, profile, session, active }: Context, query?: PlaygroundQuery):
   Promise<PlaygroundResult | { sources: PlaygroundSource[] }> {
   const { actor, tenant } = session;
-  const { models, allowText, orchestration, microsoftMessages, gmail, slack } = host.brain;
+  const { models, allowText, orchestration, microsoftMessages, gmail, slack, github } = host.brain;
   const scope = { tenant, drive: library.drive };
   const request = Object.freeze({ actor, audience: Object.freeze([actor]), assignment: randomUUID(),
     assignmentRevision: "1", purpose: "Private read-only source comparison" });
@@ -38,13 +38,13 @@ export async function compare({ db, host, http, library, profile, session, activ
       !models.baseline) throw new Error("Comparison unavailable");
   const permitted = (text: string) => permittedText(allowText, scope, text, "question");
   const messages = personalMessages(db, tenant, microsoftMessages,
-    text => permittedText(allowText, scope, text, "page"), { gmail, slack });
+    text => permittedText(allowText, scope, text, "page"), { gmail, slack, github });
   const tools = policy.tools.filter(tool => profile.limits.tools.includes(tool));
   const available: PlaygroundSource[] = [];
   const selected = await selection(db, tenant, "sharepoint");
   if (tools.includes("search") && selected.resources.includes(scope.drive) &&
       await current(db, scope, embeddingSpace(models))) available.push("sharepoint");
-  for (const source of ["outlook", "teams", "teamsChannels", "gmail", "slack"] as const) {
+  for (const source of ["outlook", "teams", "teamsChannels", "gmail", "slack", "github"] as const) {
     if (tools.includes(source) && (!query || query.source === source) &&
         await messages.available(source, request, check)) available.push(source);
   }
@@ -61,7 +61,7 @@ export async function compare({ db, host, http, library, profile, session, activ
     }
   }
   const brain = companyBrain({
-    db, models, allowText, orchestration, microsoftMessages, gmail, slack,
+    db, models, allowText, orchestration, microsoftMessages, gmail, slack, github,
     library: sharePoint(scope, library.host, {
       service: async () => { throw new Error("No service grant"); },
       delegated: async (_, reader) => {

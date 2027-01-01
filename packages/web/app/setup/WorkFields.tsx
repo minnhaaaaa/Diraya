@@ -71,7 +71,7 @@ export function WorkFields({ saved, features, arabic }: {
       </label>
     </>;
   }
-  function searchable(key: "chats" | "channels" | "slack", name: string, add: string, remove: string, link?: string) {
+  function searchable(key: "chats" | "channels" | "slack" | "github", name: string, add: string, remove: string, link?: string) {
     const list = work[key] ?? [];
     if (!features[key] && !list.length) return null;
     return <>
@@ -133,8 +133,8 @@ export function WorkFields({ saved, features, arabic }: {
           {autoGroups ? t("Add a group shortcut (optional)", "إضافة اختصار لمجموعة (اختياري)") : t("Add Teams group", "إضافة مجموعة Teams")}
         </button>
       </fieldset>
-      {(features.outlook || features.chats || features.teamsMeetings || features.gmail || features.channels || features.slack ||
-        outlook || gmail || work.personalChats || work.teamsMeetings || !!work.chats?.length || !!work.channels?.length || !!work.slack?.length) && <fieldset>
+      {(features.outlook || features.chats || features.teamsMeetings || features.gmail || features.channels || features.slack || features.github ||
+        outlook || gmail || work.personalChats || work.teamsMeetings || !!work.chats?.length || !!work.channels?.length || !!work.slack?.length || !!work.github?.length) && <fieldset>
         <legend>{t("Private search", "البحث الخاص")}</legend>
         <p>{t("After saving, enable your choices in Manage sources. Employees connect their own accounts in private and can only search information they can access.",
           "بعد الحفظ، فعّل اختياراتك في إدارة المصادر. يربط كل موظف حسابه في محادثة خاصة ولا يمكنه البحث إلا في المعلومات التي يحق له الاطلاع عليها.")}</p>
@@ -148,7 +148,7 @@ export function WorkFields({ saved, features, arabic }: {
           <input type="checkbox" checked={!!shareMail} onChange={e => update({ shareMail: e.target.checked || undefined })} />
           {t("Let employees share a mail excerpt with listed groups after private confirmation", "السماح بمشاركة مقتطف من البريد مع المجموعات المدرجة بعد تأكيد الموظف في محادثة خاصة")}
         </label>}
-        {((gmail && !features.gmail) || (!!work.slack?.length && !features.slack)) && <p>{t(
+        {((gmail && !features.gmail) || (!!work.slack?.length && !features.slack) || (!!work.github?.length && !features.github)) && <p>{t(
           "A saved connection is unavailable. You can keep its settings or remove it.",
           "أحد الاتصالات المحفوظة غير متاح. يمكنك الاحتفاظ بإعداداته أو إزالته.")}</p>}
         {(features.gmail || gmail) && <label className="setup-choice">
@@ -195,6 +195,11 @@ export function WorkFields({ saved, features, arabic }: {
           t("Slack browser URL or workspace ID:channel ID", "رابط Slack من المتصفح أو معرّف مساحة العمل:معرّف القناة"))}
         {!!work.slack?.length && <p>{t("Use public channels from one Slack workspace. Copy the address from app.slack.com/client.",
           "استخدم قنوات عامة من مساحة عمل واحدة في Slack. انسخ العنوان من app.slack.com/client.")}</p>}
+        {searchable("github", t("GitHub repository", "مستودع GitHub"),
+          t("Add GitHub repository", "إضافة مستودع GitHub"), t("Remove GitHub repository", "إزالة مستودع GitHub"),
+          t("GitHub repository link or owner/name", "رابط مستودع GitHub أو المالك/الاسم"))}
+        {!!work.github?.length && <p>{t("Add up to five repositories. Diraya can read code, commits, issues and pull requests. It can’t change anything in GitHub.",
+          "أضف حتى خمسة مستودعات. يمكن لدراية قراءة الشيفرة والتعديلات والمشكلات وطلبات السحب، ولا يمكنها تغيير أي شيء في GitHub.")}</p>}
       </fieldset>}
       {(features.actions || !!actions.length) && <fieldset>
         <legend>{t("Approved actions", "إجراءات تتطلب موافقة")}</legend>

@@ -19,6 +19,7 @@ const services = {
   teamsMeetings: "Teams meetings",
   gmail: "Gmail",
   slack: "Slack",
+  github: "GitHub",
   entra: "Microsoft Entra",
 } as const;
 

@@ -322,7 +322,7 @@ test("Teams rollout tracks only verified counts, pauses while editing and retrie
   }
 });
 
-const workFeatures = { outlook: true, chats: true, channels: true, teamsMeetings: true, gmail: true, slack: true, actions: true, background: true };
+const workFeatures = { outlook: true, chats: true, channels: true, teamsMeetings: true, gmail: true, slack: true, github: true, actions: true, background: true };
 const savedWork = {
   outlook: true,
   groups: [{ id: "19:group@thread.v2", label: "Group", key: "team-one", backup: "two@example.test" }],
@@ -397,11 +397,17 @@ test("private sources start off and can be removed independently in English and 
     const slack = page.getByRole("group", { name: "Public Slack channel 1" });
     await slack.getByLabel("Display name").fill("Finance");
     await slack.getByLabel(/Slack browser URL/).fill("T12:C12");
+    await page.getByRole("button", { name: "Add GitHub repository" }).click();
+    const github = page.getByRole("group", { name: "GitHub repository 1" });
+    await github.getByLabel("Display name").fill("Handbook");
+    await github.getByLabel(/GitHub repository link/).fill("https://github.com/sample/handbook");
+    await expect(page.getByText(/can’t change anything in GitHub/)).toBeVisible();
     const saved = await work();
     expect(saved).toEqual({ autoGroups: true, gmail: true, gmailDomain: "work.example",
       channels: [{ label: "التحديثات", id: "11111111-1111-4111-8111-111111111111:19:abc@thread.tacv2" }],
-      slack: [{ label: "Finance", id: "T12:C12" }] });
-    await show({ ...connected, workFeatures: { ...workFeatures, gmail: false, slack: false }, work: saved });
+      slack: [{ label: "Finance", id: "T12:C12" }],
+      github: [{ label: "Handbook", id: "https://github.com/sample/handbook" }] });
+    await show({ ...connected, workFeatures: { ...workFeatures, gmail: false, slack: false, github: false }, work: saved });
     await page.setViewportSize({ width: 320, height: 852 });
     await page.goto(setupUrl + "?lang=ar");
     const meetingsArabic = page.getByLabel(/في اجتماعاته في Teams/);
@@ -411,11 +417,13 @@ test("private sources start off and can be removed independently in English and 
     await expect(page.getByLabel("نطاق Google Workspace")).toHaveValue("work.example");
     await expect(page.getByLabel("نطاق Google Workspace")).not.toBeEditable();
     await expect(page.getByLabel(/رابط Slack من المتصفح/)).not.toBeEditable();
+    await expect(page.getByLabel(/رابط مستودع GitHub/)).not.toBeEditable();
     await expect(page.getByText(/أحد الاتصالات المحفوظة غير متاح/)).toBeVisible();
     expect(await work()).toEqual(saved);
     expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
     await page.getByRole("button", { name: "إزالة قناة Teams" }).click();
     await page.getByRole("button", { name: "إزالة قناة Slack" }).click();
+    await page.getByRole("button", { name: "إزالة مستودع GitHub" }).click();
     await page.getByLabel(/الخاص في Gmail/).click();
     await expect(page.getByLabel(/الخاص في Gmail/)).toHaveCount(0);
     expect(await work()).toEqual({ autoGroups: true });
@@ -533,7 +541,7 @@ test("work settings show only available options, keep oversized submissions loca
   try {
     const ready = { ...connected, version: 2, phase: "active", appReady: true, workerReady: true,
       provider: "cloudflare", site: "https://test.sharepoint.com", retentionDays: "30" } satisfies SetupView;
-    await show({ ...ready, workFeatures: { outlook: false, chats: false, channels: false, teamsMeetings: false, gmail: false, slack: false, actions: false, background: false } });
+    await show({ ...ready, workFeatures: { outlook: false, chats: false, channels: false, teamsMeetings: false, gmail: false, slack: false, github: false, actions: false, background: false } });
     await page.goto(setupUrl);
     await page.getByRole("link", { name: "Organisation settings" }).click();
     await expect(page.getByText("Add Teams group")).toBeVisible();

@@ -7,7 +7,7 @@ import { teamsPolicy } from "./permissions.ts";
 
 export type SetupProfile = Pick<ProductionProfile, "operations" | "limits" | "workers">;
 
-export type ExternalConnections = Partial<Record<"gmail" | "slack", boolean>>;
+export type ExternalConnections = Partial<Record<"gmail" | "slack" | "github", boolean>>;
 
 export function workFeatures({ operations, limits, workers }: SetupProfile, connections?: ExternalConnections): WorkFeatures {
   return {
@@ -17,6 +17,7 @@ export function workFeatures({ operations, limits, workers }: SetupProfile, conn
     teamsMeetings: limits.tools.includes("teamsMeetings"),
     gmail: connections?.gmail === true && limits.tools.includes("gmail"),
     slack: connections?.slack === true && limits.tools.includes("slack"),
+    github: connections?.github === true && limits.tools.includes("github"),
     actions: !!limits.allowIntake && operations.includes("read") && operations.includes("generate"),
     background: !!workers?.assignmentsMs && !!limits.maxReplans,
   };
@@ -70,6 +71,17 @@ function slackChannel(raw: string) {
   return path[1] + ":" + path[2];
 }
 
+function repository(raw: string) {
+  let id = raw.trim();
+  if (id.startsWith("https://")) {
+    const url = new URL(id);
+    const path = /^\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(url.pathname);
+    check(url.origin === "https://github.com" && !url.username && !url.password && path);
+    id = path[1]!;
+  }
+  return id.toLowerCase();
+}
+
 type Context = Pick<Configuration, "drive" | "host" | "employees" | "audience"> & {
   tenant: string; version: number; access: string; service: string;
   connections?: ExternalConnections; saved?: WorkOptions; catalog?: () => Promise<string>;
@@ -91,7 +103,7 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
   const { tenant, drive, host, employees, audience, service, version } = context;
   const input: WorkOptions = JSON.parse(raw);
   check(input && Object.getPrototypeOf(input) === Object.prototype &&
-    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "directInvitations", "pairMail", "groups", "personalChats", "teamsMeetings", "chats", "channels", "gmail", "gmailDomain", "slack", "actions", "background"].includes(k)));
+    Object.keys(input).every(k => ["outlook", "shareMail", "autoGroups", "directInvitations", "pairMail", "groups", "personalChats", "teamsMeetings", "chats", "channels", "gmail", "gmailDomain", "slack", "github", "actions", "background"].includes(k)));
   if (!Object.keys(input).length) return undefined;
 
   const enabled = workFeatures(template, context.connections);
@@ -99,7 +111,7 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
     (!input.teamsMeetings || enabled.teamsMeetings) &&
     (input.channels === undefined || enabled.channels) &&
     (input.actions === undefined || enabled.actions) && (input.background === undefined || enabled.background));
-  for (const list of [input.groups, input.chats, input.channels, input.slack, input.actions]) check(list === undefined || Array.isArray(list));
+  for (const list of [input.groups, input.chats, input.channels, input.slack, input.github, input.actions]) check(list === undefined || Array.isArray(list));
   const names = new Set<string>();
   function employee(value: string) {
     check(typeof value === "string" && value.includes("@"));
@@ -114,6 +126,7 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
   for (const chat of input.chats ?? []) chat.id = conversation(chat.id, false, tenant);
   for (const item of input.channels ?? []) item.id = channel(item.id, tenant);
   for (const item of input.slack ?? []) item.id = slackChannel(item.id);
+  for (const item of input.github ?? []) item.id = repository(item.id);
   if (input.gmailDomain !== undefined) input.gmailDomain = input.gmailDomain.trim().toLowerCase();
   // A temporary OAuth outage must not erase a saved source or let an
   // unrelated edit expand the approved scope. Removal remains available.
@@ -121,6 +134,8 @@ export async function enrolWork(raw: string, template: SetupProfile, context: Co
   if (input.gmail && !enabled.gmail) check(saved?.gmail && input.gmailDomain === saved.gmailDomain);
   if (input.slack && !enabled.slack)
     check(input.slack.every(item => saved?.slack?.some(c => c.id === item.id && c.label === item.label)));
+  if (input.github && !enabled.github)
+    check(input.github.every(item => saved?.github?.some(c => c.id === item.id && c.label === item.label)));
   const folders = new Set<string>();
   for (const action of input.actions ?? []) {
     action.actors = action.actors.map(employee);

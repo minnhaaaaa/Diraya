@@ -64,9 +64,9 @@ const room = "19:operations@thread.v2";
 const defaults: { tenant: string; fact: string; firstUse?: boolean } = {tenant, fact};
 async function world(policy?: import("../src/permissions.ts").TeamsPolicy, acknowledgeEarly = false,
   {tenant, fact, firstUse} = defaults, offline?: (role: "worker" | "application") => import("../../company-brain/src/runtime.ts").WatchAccess,
-  useEnrolment = true, limits?: ProductionProfile["limits"], github?: import("@diraya/company-brain").GitHubConnection) {
+  useEnrolment = true, limits?: ProductionProfile["limits"]) {
   const config: ProductionProfile = policy ? {
-    ...profile, tenant, limits:limits ?? {...profile.limits, tools:["search","review","teams","teamsChannels","teamsMeetings","outlook","gmail","slack"]},
+    ...profile, tenant, limits:limits ?? {...profile.limits, tools:["search","review","teams","teamsChannels","teamsMeetings","outlook","gmail","slack","github"]},
     workers:{librariesMs:1000,...(policy.background ? {assignmentsMs:1000} : {})},
   } : {...profile, tenant};
   const db = new PGlite({ extensions: { vector } });
@@ -262,7 +262,7 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     const settings: import("../src/deployment.ts").Settings = {
       appId,
       tenant,
-      drives: [drive], github,
+      drives: [drive],
       limits: config.limits, policy, request:graph, libraries:config.libraries, acknowledgeEarly,
       available: source => !state.unavailable.has(source),
       connectPersonal: async (actor, enabled, _locale, notify) => {
@@ -2114,15 +2114,15 @@ test("personal choices require a private verified button, bind the employee and 
   assert.deepEqual(await personalChoices(w.db, tenant, sara), revoked);
 });
 
-test("chats, channels, Outlook, Gmail and Slack need independent choices and current single-user grants", async () => {
+test("chats, channels, Outlook, Gmail, Slack and GitHub need independent choices and current single-user grants", async () => {
   const channel = tenant + ":19:ops@thread.tacv2";
   const w = await world({ revision: "pilot", outlook: true, gmail: true, gmailDomain: "example.com",
     chats: [{ id: room, label: "Ops" }], channels: [{ id: channel, label: "Ops" }],
-    slack: [{ id: "T1:C1", label: "Ops" }] });
+    slack: [{ id: "T1:C1", label: "Ops" }], github: [{ id: "sample/handbook", label: "Handbook" }] });
   for (const [source, id] of Object.entries({
-    teams: room, teamsChannels: channel, outlook: "me", gmail: "me", slack: "T1:C1",
+    teams: room, teamsChannels: channel, outlook: "me", gmail: "me", slack: "T1:C1", github: "sample/handbook",
   })) await select(w, source, [id]);
-  await optIn(w, { teams: "false", teamsChannels: "true", gmail: "true", slack: "true", outlook: "false" });
+  await optIn(w, { teams: "false", teamsChannels: "true", gmail: "true", slack: "true", github: "true", outlook: "false" });
   const { brain } = w.app().deployment.host;
   const q = { actor: sara, audience: [sara], assignment: "a", assignmentRevision: "1", purpose: "question" };
   const group = { ...q, audience: [sara, omar] };
@@ -2135,6 +2135,10 @@ test("chats, channels, Outlook, Gmail and Slack need independent choices and cur
   assert.equal(await brain.slack!.delegated(omar, q), null);
   assert.deepEqual((await brain.gmail!.delegated(tenant, q))?.resources, ["me"]);
   assert.deepEqual((await brain.slack!.delegated(tenant, q))?.resources, ["T1:C1"]);
+  assert.deepEqual((await brain.github!.delegated(tenant, q))?.resources, ["sample/handbook"]);
+  assert.equal(await brain.github!.delegated(tenant, group), null);
+  await select(w, "github", []);
+  assert.equal(await brain.github!.delegated(tenant, q), null);
   await select(w, "slack", ["T1:C2"]);
   assert.equal(await brain.slack!.delegated(tenant, q), null);
   w.state.connected.clear();
@@ -2226,22 +2230,23 @@ test("a Teams message withdrawn during the final objective check never reaches c
   assert.doesNotMatch(JSON.stringify(w.sent), /14 March|teams\.microsoft\.com/);
 });
 
-test("private answers cite the selected source with all five personal connections enabled", async t => {
+test("private answers cite the selected source with all six personal connections enabled", async t => {
   const channelIdentity = { teamId: tenant, channelId: "19:ops@thread.tacv2" };
   const channel = tenant + ":" + channelIdentity.channelId;
   const w = await world({ revision: "pilot", outlook: true, gmail: true, gmailDomain: "example.com",
-    personalChats: true, channels: [{ id: channel, label: "Ops" }], slack: [{ id: "T1:C1", label: "Ops" }] });
+    personalChats: true, channels: [{ id: channel, label: "Ops" }], slack: [{ id: "T1:C1", label: "Ops" }],
+    github: [{ id: "sample/handbook", label: "Handbook" }] });
   for (const [source, id] of Object.entries({
-    teams: "employee-chats", teamsChannels: channel, outlook: "me", gmail: "me", slack: "T1:C1",
+    teams: "employee-chats", teamsChannels: channel, outlook: "me", gmail: "me", slack: "T1:C1", github: "sample/handbook",
   })) await select(w, source, [id]);
-  await optIn(w, { teams: "true", teamsChannels: "true", outlook: "true", gmail: "true", slack: "true" });
+  await optIn(w, { teams: "true", teamsChannels: "true", outlook: "true", gmail: "true", slack: "true", github: "true" });
   let statements = 0;
   const snapshot = await personalSnapshot({
     query(sql, values) { statements++; return w.db.query(sql, values); },
   }, tenant, sara);
   assert.equal(statements, 1);
   assert.equal(snapshot.offerPersonal, false);
-  assert.deepEqual(Object.keys(snapshot.personalSelections).sort(), ["gmail", "outlook", "slack", "teams", "teamsChannels"]);
+  assert.deepEqual(Object.keys(snapshot.personalSelections).sort(), ["github", "gmail", "outlook", "slack", "teams", "teamsChannels"]);
   assert.ok(Object.values(snapshot.personalSelections).every(revision => revision !== "initial"));
   const channelPath = "/v1.0/teams/" + tenant + "/channels/" + encodeURIComponent(channelIdentity.channelId) + "/messages/100";
   const channelLink = "https://teams.microsoft.com/l/message/" + encodeURIComponent(channelIdentity.channelId) + "/100";
@@ -2257,11 +2262,17 @@ test("private answers cite the selected source with all five personal connection
       team_id:"T1",channel_id:"C1",message_ts:"1704220800.123456",content:fact,
       permalink:"https://unit.slack.com/archives/C1/p1704220800123456",
     }]}});
+    const commit = { sha: "a".repeat(40), commit: { message: fact, author: { name: "Noor", date: "2026-12-01T00:00:00Z" } } };
+    if (path === "/repos/sample/handbook") return Response.json({ full_name: "sample/handbook" });
+    if (path === "/repos/sample/handbook/commits") return Response.json([commit]);
+    if (path === "/repos/sample/handbook/commits/" + commit.sha) return Response.json(commit);
+    if (path.startsWith("/search/")) return Response.json({ items: [] });
   };
   for (const [source, link] of [
     ["search", "unit.sharepoint.com"], ["teams", "teams.microsoft.com/l/message/19%3Aoperations"],
     ["teamsChannels", "teams.microsoft.com/l/message/19%3Aops"], ["outlook", "outlook.office.com"],
     ["gmail", "mail.google.com"], ["slack", "unit.slack.com"],
+    ["github", "github.com/sample/handbook/commit/"],
   ] as const) {
     await t.test(source, async () => {
       w.state.tool = source;
@@ -2276,7 +2287,7 @@ test("private answers cite the selected source with all five personal connection
       assert.ok(w.text().includes(link), w.text());
       // One result, including the final read after objective verification.
       // Personal chats also check thread ownership before each message read.
-      const ceiling = source === "search" ? 8 : source === "teams" ? 13 : source === "slack" ? 6 : 7;
+      const ceiling = source === "search" ? 8 : source === "teams" ? 13 : source === "slack" ? 6 : source === "github" ? 11 : 7;
       assert.ok(w.graphCalls.length <= ceiling && w.graphCalls.length > 0);
       assert.ok(w.graphCalls.every(c => c.bearer === (c.path.includes("/drives/") ? "graph-" : "personal-") + sara));
     });
@@ -3061,22 +3072,15 @@ test("urgent Outlook alerts stay in the opted-in private chat and respect a refu
 });
 
 test("a private Teams question can cite a connected GitHub item alongside Outlook and Teams", async () => {
-  const {pilotGitHub}=await import("../src/github.ts");
-  const record={tenant,actor:sara,userId:17,revision:"1",optedIn:true,token:"ghu_test",
-    approved:["team/app"],selected:["team/app","team/other"]};
   const link="https://github.com/team/app/issues/7";
-  const github=pilotGitHub(tenant,()=>JSON.stringify(record),async url=>{
-    if(String(url)==="https://api.github.com/user") return Response.json({id:17});
-    assert.equal(String(url),"https://api.github.com/repos/team/app/issues/7");
-    return Response.json({html_url:link,number:7,title:"Delivery",body:fact,updated_at:"2026-01-01",state:"open"});
-  });
-  assert.equal(await github.grant(tenant,omar),null);
-  assert.deepEqual((await github.grant(tenant,sara))?.repositories,["team/app"]);
   const w=await world({revision:"pilot",autoGroups:true,invitationAppId:appId,outlook:true,
-    chats:[{id:room,label:"Ops"}]},false,defaults,undefined,true,undefined,github);
+    github:[{id:"team/app",label:"Application"}],chats:[{id:room,label:"Ops"}]});
+  w.state.destination=path=>path==="/repos/team/app/issues/7" ?
+    Response.json({html_url:link,number:7,title:"Delivery",body:fact,updated_at:"2026-01-01",state:"open"}) : undefined;
   await select(w,"outlook",["me"]);
   await select(w,"teams",[room]);
-  await optIn(w,{outlook:"true",teams:"true"});
+  await select(w,"github",["team/app"]);
+  await optIn(w,{outlook:"true",teams:"true",github:"true"});
   await w.ask(sara,"assignment");
   await w.ask(sara,"options","can my crew get in on this one pls");
   assert.match(w.text(),/private-brief/);
@@ -3088,13 +3092,12 @@ test("a private Teams question can cite a connected GitHub item alongside Outloo
     tool,question:brief.objective,dependencies:[],query:"Delivery"}));
   w.app().settings.models.generate=async (_,pages)=>[{statement:w.state.statement,evidence:1,quote:pages[0]!.text}];
   const submit=(id:string)=>w.post({...w.envelope(sara,id),type:"message",
-    value:{...data,repositoryLink:link,"brief-teams":"true","brief-outlook":"true"}});
+    value:{...data,repositoryLink:link.replace("team/app","Team/App"),"brief-teams":"true","brief-outlook":"true"}});
   await submit("brief");
   assert.match(w.text(),/github.com/);
   assert.match(w.text(),/outlook.office.com/);
   assert.match(w.text(),/teams.microsoft.com/);
-  record.userId=18;
-  assert.equal(await github.grant(tenant,sara),null);
+  await select(w,"github",[]);
   await submit("changed");
   assert.doesNotMatch(w.text(),/github.com|outlook.office.com|teams.microsoft.com/);
 });

@@ -104,7 +104,7 @@ export function interactions<Admin>(
     function briefControls(ref: {id:string;revision:string} | null) {
       const body: object[] = [];
       const channels = (["outlook","teams"] as const).filter(c => session.personalSelections?.[c]);
-      if (settings.github && service.briefing && ref && channels.length) {
+      if (session.personalSelections?.github && service.briefing && ref && channels.length) {
         body.push({type:"Input.Text",id:"repositoryLink",label:local(
           "GitHub issue or pull request for your latest question", "رابط مشكلة أو طلب دمج في GitHub لسؤالك الأخير")});
         for (const source of channels) body.push({type:"Input.Toggle",id:"brief-"+source,
@@ -156,7 +156,7 @@ export function interactions<Admin>(
       }
       if (saving) return send(await savePersonal(settings, to, data, locale));
       if (action === "private-brief") {
-        requireAccess(!to.group && !session.purpose && settings.github && service.briefing &&
+        requireAccess(!to.group && !session.purpose && session.personalSelections?.github && service.briefing &&
           typeof data.repositoryLink === "string");
         const ref = await latest();
         requireAccess(ref.id === data.id && ref.revision === data.revision);
@@ -182,7 +182,7 @@ export function interactions<Admin>(
       if (preferences) {
         const prompt = await personalPrompt(settings, to, locale);
         requireAccess(prompt);
-        if (settings.github && "attachments" in prompt) {
+        if (session.personalSelections?.github && "attachments" in prompt) {
           const controls = briefControls(await latest().catch(()=>null));
           const content = prompt.attachments[0]?.content as {body?:object[]};
           if (controls.length && Array.isArray(content?.body)) content.body.push(...controls);
@@ -394,7 +394,7 @@ export function interactions<Admin>(
             "تمت المشاركة. اذكر دراية في المجموعة لمعرفة آخر المستجدات.",
           );
         }
-        if (cmd === "/share" && !key && policy && (action === "open-share" || policy.invitationAppId || policy.pairMail?.length || settings.github)) {
+        if (cmd === "/share" && !key && policy && (action === "open-share" || policy.invitationAppId || policy.pairMail?.length || session.personalSelections?.github)) {
           const body: object[] = [];
           const actions: object[] = [];
           const ref = await latest().catch(() => null);

@@ -55,7 +55,6 @@ export type Session = Readonly<{
 
 export type Settings = {
   callPilot?: import("./call-pilot.ts").CallPilot;
-  github?: import("@diraya/company-brain").GitHubConnection;
   policy?: TeamsPolicy;
   available?: (source: PersonalSource) => boolean;
   retainPersonal?: ReturnType<typeof import("./source-connections.ts").sourceConnections>["retainPersonal"];
@@ -511,10 +510,10 @@ export function teamsDeployment<Admin = Session>(
         allowText: async (_, text) => allowText(text),
         authorize: permissions.authorize,
         orchestration: permissions.orchestration,
-        github: settings.github,
         microsoftMessages: permissions.microsoftMessages,
         gmail: permissions.gmail,
         slack: permissions.slack,
+        github: permissions.github,
       },
       sharePoint: {
         request: settings.request,

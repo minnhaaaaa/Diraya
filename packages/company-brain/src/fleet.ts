@@ -124,6 +124,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
       connections: {
         gmail: !!(env.DIRAYA_GMAIL_CLIENT_ID?.trim() && env.DIRAYA_GMAIL_CLIENT_SECRET?.trim()),
         slack: !!(env.DIRAYA_SLACK_CLIENT_ID?.trim() && env.DIRAYA_SLACK_CLIENT_SECRET?.trim()),
+        github: !!(env.DIRAYA_GITHUB_CLIENT_ID?.trim() && env.DIRAYA_GITHUB_CLIENT_SECRET?.trim()),
       },
       manifest, freeAvailable: free,
       defaults: { gemini: env.DIRAYA_DEFAULT_GEMINI_MODEL, openai: env.DIRAYA_DEFAULT_OPENAI_MODEL,
@@ -173,12 +174,13 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
       DIRAYA_ADMIN_ORIGIN: role === "application" ? env.DIRAYA_ADMIN_ORIGIN : undefined,
       DIRAYA_SOURCE_ADMINS: role === "application" ? c.actor : undefined,
       ...(role === "application" ? {
-        DIRAYA_GITHUB_PILOT: scopedPilot(env.DIRAYA_GITHUB_PILOT,tenant),
         DIRAYA_CALL_PILOT: scopedPilot(env.DIRAYA_CALL_PILOT,tenant),
         DIRAYA_GMAIL_CLIENT_ID: env.DIRAYA_GMAIL_CLIENT_ID,
         DIRAYA_GMAIL_CLIENT_SECRET: env.DIRAYA_GMAIL_CLIENT_SECRET,
         DIRAYA_SLACK_CLIENT_ID: env.DIRAYA_SLACK_CLIENT_ID,
         DIRAYA_SLACK_CLIENT_SECRET: env.DIRAYA_SLACK_CLIENT_SECRET,
+        DIRAYA_GITHUB_CLIENT_ID: env.DIRAYA_GITHUB_CLIENT_ID,
+        DIRAYA_GITHUB_CLIENT_SECRET: env.DIRAYA_GITHUB_CLIENT_SECRET,
       } : {}),
       DIRAYA_MEMBER_ACCESS: c.audience,
       ...organisationSettings(c, tenant, template),

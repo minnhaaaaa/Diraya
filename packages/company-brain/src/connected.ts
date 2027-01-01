@@ -3,9 +3,12 @@ import type { Passage } from "./collaboration.ts";
 import type { Request } from "./types.ts";
 import { MAX_BYTES, extractPages } from "./pdf.ts";
 import { readableText } from "./ranking.ts";
+import { githubReader } from "./github.ts";
 import { mailCandidates, mailWindow, type RecentRanker, type Envelope, type MailFolder } from "./mail-search.ts";
 
-export type ExternalSource = "gmail" | "slack";
+export type ExternalSource = "gmail" | "slack" | "github";
+export const isExternal = (source: string): source is ExternalSource =>
+  source === "gmail" || source === "slack" || source === "github";
 export type EmployeeGrant = {
   tenant: string;
   actor: string;
@@ -14,7 +17,7 @@ export type EmployeeGrant = {
   token: string;
 };
 export type ConnectedGrant = EmployeeGrant & {
-  // Stable, broker-verified Google subject or Slack user ID. A Slack grant
+  // Stable, broker-verified Google subject, Slack or GitHub user ID. A Slack grant
   // covers one workspace, with resources in workspace:channel form.
   subject: string;
   workspace?: string;
@@ -47,6 +50,11 @@ function need(ok: unknown): asserts ok {
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const gmail = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const slack = "https://slack.com/api/";
+const github = "https://api.github.com/";
+// https://docs.github.com/en/rest/about-the-rest-api/api-versions
+const githubHeaders = {
+  Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "Diraya",
+};
 const maxJson = 8 * 1024 * 1024;
 async function bounded(response: Response, limit: number) {
   need(response.status === 200 && response.body && !(Number(response.headers.get("content-length")) > limit));
@@ -125,12 +133,13 @@ export async function readMessages<T, R>(items: readonly T[], read: (item: T) =>
 export function connectedMessages(ctx: Context) {
   const { source, tenant, request, config, access } = ctx;
   type RequestBody = (user: ConnectedGrant) => object;
-  async function fetchBytes(url: string, build?: RequestBody, limit = maxJson) {
+  async function send(url: string, build?: RequestBody, allowed?: (user: ConnectedGrant) => void) {
     // Build the Slack request and attach its credential from the same fresh
     // grant. No asynchronous work can intervene between those two decisions.
     const user = await access();
+    allowed?.(user);
     const body = build?.(user);
-    const res = await (config.request ?? fetch)(url, {
+    return (config.request ?? fetch)(url, {
       method: body ? "POST" : "GET",
       redirect: "error",
       cache: "no-store",
@@ -138,11 +147,14 @@ export function connectedMessages(ctx: Context) {
       signal: AbortSignal.timeout(30_000),
       headers: {
         Authorization: "Bearer " + user.token,
+        ...(source === "github" ? githubHeaders : {}),
         ...(body ? { "Content-Type": "application/json; charset=utf-8" } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    return bounded(res, limit);
+  }
+  async function fetchBytes(url: string, build?: RequestBody, limit = maxJson) {
+    return bounded(await send(url, build), limit);
   }
   async function json(url: string, body?: RequestBody, limit?: number) {
     const value = JSON.parse((await fetchBytes(url, body, limit)).toString("utf8"));
@@ -441,6 +453,22 @@ export function connectedMessages(ctx: Context) {
       }
     return hits;
   }
+  const repositories = githubReader({
+    passage,
+    resources: async () => (await access()).resources,
+    async get(repository, path, optional) {
+      const url = github + (path.startsWith("search:") ? "search/" + path.slice(7) : "repos/" + repository + path);
+      const res = await send(url, undefined, user => need(user.resources.includes(repository)));
+      // GitHub hides a repository the employee cannot open. A rate limit or
+      // a rejected token is a failure, never an empty result.
+      if (optional && (res.status === 404 || (res.status === 403 &&
+          res.headers.get("x-ratelimit-remaining") !== "0" && !res.headers.has("retry-after")))) {
+        await res.body?.cancel();
+        return undefined;
+      }
+      return JSON.parse((await bounded(res, maxJson)).toString("utf8"));
+    },
+  });
   async function search(query: string, includeAttachments = true, folder?: MailFolder, question = "", recent?: RecentRanker, before?: string) {
     const hits: ExternalHit[] = [];
     if (source === "gmail") {
@@ -472,6 +500,8 @@ export function connectedMessages(ctx: Context) {
         const pages = await readMessages(messages, id => google({ chat: folder ?? "", id }));
         hits.push(...pages.flat());
       }
+    } else if (source === "github") {
+      hits.push(...(await repositories.search(query, question)));
     } else
       for (const resource of (await access()).resources) {
         hits.push(...(await slackSearch(resource, query)));
@@ -480,7 +510,7 @@ export function connectedMessages(ctx: Context) {
     return { hits: hits.slice(0, 6), revision: (await access()).selectionRevision };
   }
   async function reopen(ref: Reference) {
-    const hits = source === "gmail" ? await google(ref) : await slackSearch(ref.chat, undefined, ref);
+    const hits = source === "gmail" ? await google(ref) : source === "github" ? await repositories.open(ref) : await slackSearch(ref.chat, undefined, ref);
     const hit = hits.find(item =>
       item.ref.id === ref.id && item.ref.file === ref.file && item.ref.page === ref.page);
     return { hit, revision: (await access()).selectionRevision };

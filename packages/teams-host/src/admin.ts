@@ -191,6 +191,7 @@ export function sourceAdmin(settings: Settings, request: typeof fetch = fetch) {
         ? [{ id: "me", label: "Each employee’s Teams meetings and available attendance reports" }] : undefined),
       teamsChannels: approved("teamsChannels", settings.policy?.channels),
       slack: approved("slack", settings.policy?.slack),
+      github: approved("github", settings.policy?.github),
       sharepoint: {
         async inspect(who) {
           const current = active(who.actor);

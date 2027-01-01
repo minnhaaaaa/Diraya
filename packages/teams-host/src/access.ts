@@ -1,6 +1,7 @@
 import { isGroupChatId } from "./group-discovery.ts";
 import { coalesceChecks } from "../../company-brain/src/db.ts";
 import type { ProcessRole, ProductionHost } from "@diraya/company-brain";
+import type { ExternalSource } from "../../company-brain/src/connected.ts";
 import type { Session, Settings } from "./deployment.ts";
 import { destination } from "./permissions.ts";
 import { personalPermission, configuredSources, personalChoices, personalGrant } from "./personal.ts";
@@ -198,7 +199,7 @@ export function access(
           },
         }
       : undefined;
-  function connected(source: "gmail" | "slack"): Host["brain"]["gmail"] {
+  function connected(source: ExternalSource): Host["brain"]["gmail"] {
     if (!configured.includes(source)) return;
     return {
       request,
@@ -276,6 +277,6 @@ export function access(
         return rows.length === 1 && !!(await reader(target.actor));
       }
     : undefined;
-  return { authorize, orchestration, choicesFor, microsoftMessages, gmail: connected("gmail"), slack: connected("slack"),
+  return { authorize, orchestration, choicesFor, microsoftMessages, gmail: connected("gmail"), slack: connected("slack"), github: connected("github"),
     collaboration, authorizeBackground, reader, group };
 }

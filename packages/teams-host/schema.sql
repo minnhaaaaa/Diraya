@@ -103,9 +103,9 @@ ALTER TABLE teams_personal_choices
   DROP CONSTRAINT IF EXISTS teams_personal_choices_enabled_check,
   DROP CONSTRAINT IF EXISTS teams_personal_choices_offered_check,
   ADD CONSTRAINT teams_personal_choices_enabled_check
-    CHECK (enabled <@ ARRAY['teams','teamsChannels','teamsMeetings','outlook','gmail','slack']),
+    CHECK (enabled <@ ARRAY['teams','teamsChannels','teamsMeetings','outlook','gmail','slack','github']),
   ADD CONSTRAINT teams_personal_choices_offered_check
-    CHECK (offered <@ ARRAY['teams','teamsChannels','teamsMeetings','outlook','gmail','slack']);
+    CHECK (offered <@ ARRAY['teams','teamsChannels','teamsMeetings','outlook','gmail','slack','github']);
 
 -- One encrypted renewal credential per connected provider. Access tokens
 -- issued for a short-lived Microsoft or Google session stay in memory.

@@ -14,7 +14,7 @@ export async function POST(request: Request) {
   if (!body || Object.keys(body).sort().join() !== "question,source,version" ||
       !Number.isSafeInteger(body.version) || typeof body.question !== "string" ||
       !body.question.trim() || body.question.length > 1200 ||
-      !["sharepoint","outlook","teams","teamsChannels","gmail","slack"].includes(body.source)) return fail(400);
+      !["sharepoint","outlook","teams","teamsChannels","gmail","slack","github"].includes(body.source)) return fail(400);
   try {
     const result = await compare(request.headers, body.version, { question: body.question.trim(), source: body.source });
     return result && "baseline" in result ? Response.json(result, { headers }) : fail(403);

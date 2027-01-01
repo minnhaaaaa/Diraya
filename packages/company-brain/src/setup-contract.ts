@@ -4,6 +4,7 @@ export type WorkOptions = {
   gmailDomain?: string;
   channels?: { id: string; label: string }[];
   slack?: { id: string; label: string }[];
+  github?: { id: string; label: string }[];
   shareMail?: boolean;
   autoGroups?: boolean;
   directInvitations?: boolean;
@@ -23,7 +24,7 @@ export type WorkOptions = {
 };
 export type WorkFeatures = {
   invitations?: boolean;
-  outlook: boolean; chats: boolean; channels: boolean; teamsMeetings: boolean; gmail: boolean; slack: boolean;
+  outlook: boolean; chats: boolean; channels: boolean; teamsMeetings: boolean; gmail: boolean; slack: boolean; github: boolean;
   actions: boolean; background: boolean;
 };
 
@@ -70,7 +71,7 @@ export type SetupView = { state: "signed-out" } | {
   sourcesUrl?: string;
 };
 
-export type PlaygroundSource = "sharepoint" | "outlook" | "teams" | "teamsChannels" | "gmail" | "slack";
+export type PlaygroundSource = "sharepoint" | "outlook" | "teams" | "teamsChannels" | "gmail" | "slack" | "github";
 export type PlaygroundQuery = { question: string; source: PlaygroundSource };
 export type PlaygroundResult = {
   baseline: string;

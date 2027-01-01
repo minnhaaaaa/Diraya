@@ -359,7 +359,7 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       };
     },
   };
-  let github: import("../src/index.ts").GitHubConnection | undefined;
+  let github: import("../src/index.ts").ConnectedMessages | undefined;
   const brain = (messages = microsoftMessages) =>
     companyBrain({
       db,
@@ -531,7 +531,7 @@ test("private Microsoft 365 operations and approved draft through Graph with con
     const link="https://github.com/example/demo/pull/42";
     let active=true, reads=0;
     github={
-      grant:async()=>active ? {tenant,actor,token:"scoped",revision:"1",repositories:["example/demo"]}:null,
+      delegated:async()=>active ? {tenant,actor,subject:"17",token:"scoped",revision:"1",resources:["example/demo"]}:null,
       request:async(url,init)=>{
         assert.equal(String(url),"https://api.github.com/repos/example/demo/pulls/42");
         assert.equal(init?.redirect,"error");
@@ -540,6 +540,7 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       }
     };
     try {
+      policy={...base,tools:[...base.tools,"github"]};
       plans=[mail,chat];
       const service=brain();
       const run=()=>service.brief(reader,question,link,["outlook","teams"]);
@@ -553,7 +554,7 @@ test("private Microsoft 365 operations and approved draft through Graph with con
       assert.equal(reads,n);
       onGenerate=async()=>{active=false;};
       await assert.rejects(run());
-    } finally {plans=original; github=undefined; onGenerate=async()=>{};}
+    } finally {policy=base; plans=original; github=undefined; onGenerate=async()=>{};}
   });
   await t.test("playground uses only the requested delegated message source", async () => {
     const reader = { actor, audience: [actor], assignment: "comparison", assignmentRevision: "1", purpose: "Test" };
