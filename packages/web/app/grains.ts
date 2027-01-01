@@ -11,7 +11,7 @@ export function animateGrains(root: HTMLElement) {
   const films = Array.from(root.querySelectorAll("figure"));
   const ink = getComputedStyle(root);
   const blue = ink.getPropertyValue("--blue"),
-    paper = ink.getPropertyValue("--paper");
+    paper = ink.getPropertyValue("--sand");
   const clamp = (v: number) => Math.min(1, Math.max(0, v));
   const ease = (v: number) => clamp(v) ** 2 * (3 - 2 * clamp(v));
   const { sin, cos, PI } = Math;

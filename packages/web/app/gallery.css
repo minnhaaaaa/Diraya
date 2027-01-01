@@ -3,6 +3,8 @@
   --paper: #f7f7ff;
   --blue: #355691;
   --muted: var(--paper);
+  --sand: #e4cfa3;
+  --sand-ink: #1d170c;
   --violet: var(--blue);
   color: var(--paper);
   background: var(--ground);
@@ -512,4 +514,58 @@
   .gallery .copy .incoming p {
     max-width: min(35ch, 87vw);
   }
+}
+
+/* Sand accents shared with the administration pages. */
+.gallery .skyline { filter: sepia(.62) saturate(1.15) brightness(1.06); }
+.gallery .copy h1 span,
+.gallery h2 span,
+.gallery details[open] svg,
+.gallery #handoff dt { color: var(--sand); }
+.gallery .line i { background: var(--sand); }
+.gallery :is(.setup-link, .director .primary) { background: var(--sand); color: var(--sand-ink); }
+.gallery :is(.setup-link, .director .primary):hover { background: var(--paper); color: var(--ground); }
+.gallery :is(.sound, nav a, summary, footer a):hover,
+.gallery .replay { text-decoration-color: var(--sand); }
+.closing {
+  position: relative;
+  overflow: hidden;
+  padding: 14svh 7vw calc(12svh + 24px);
+  background: var(--sand);
+  color: var(--sand-ink);
+}
+.closing::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 24px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath fill='%231d170c' d='M5 5h14v14H5z'/%3E%3Cpath fill='%231d170c' d='M5 5h14v14H5z' transform='rotate(45 12 12)'/%3E%3C/svg%3E") center/24px;
+}
+.closing-mark {
+  position: absolute;
+  width: min(36vw, 520px);
+  max-width: none;
+  top: 50%;
+  right: 4vw;
+  translate: 0 -52%;
+  filter: brightness(0);
+}
+.closing > :not(img) { position: relative; }
+.closing p { width: fit-content; margin: 0 0 18px; font: 600 clamp(17px, 1.5vw, 24px)/1.6 "IBM Plex Sans Arabic", sans-serif; }
+.gallery .closing h2 { font-size: clamp(40px, 5.6vw, 96px); font-weight: 700; }
+.closing div { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 36px; }
+.closing a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 12px 24px;
+  border: 1.5px solid var(--sand-ink);
+  border-radius: 12px;
+  font-weight: 650;
+}
+.closing a:first-child { background: var(--sand-ink); color: #fff; }
+.closing a:hover { background: #463a22; color: #fff; }
+.gallery .closing :focus-visible { outline-color: var(--sand-ink); }
+@media (max-width: 767px) {
+  .closing-mark { width: 92vw; right: -22vw; opacity: .13; }
 }

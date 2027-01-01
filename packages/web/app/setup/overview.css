@@ -1,11 +1,6 @@
-.diraya-setup:has(.overview-hero) {
-  --sand: #e4cfa3;
-  --sand-ink: #1d170c;
-  --sand-soft: #463a22;
-}
 .diraya-setup:has(.overview-hero) :is(.setup-top, .setup-content) { width: min(100%, 1120px); }
-.diraya-setup:has(.overview-hero) .setup-identity { grid-template-rows: auto; align-items: center; }
-.diraya-setup:has(.overview-hero) .setup-identity svg { grid-row: 1; }
+.diraya-setup .setup-identity { grid-template-rows: auto; align-items: center; }
+.diraya-setup .setup-identity svg { grid-row: 1; }
 .diraya-setup:has(.overview-hero)[dir="rtl"] .setup-install dd { font-family: "Manrope Variable", "IBM Plex Sans Arabic", sans-serif; }
 .overview-hero {
   position: relative;

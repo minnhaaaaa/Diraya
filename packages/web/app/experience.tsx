@@ -11,6 +11,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 
+import "@fontsource/ibm-plex-sans-arabic/arabic-600.css";
 import { Recovery, recoverySteps } from "./recovery";
 import { IncomingCall } from "./incoming-call";
 import { Project } from "./project";
@@ -669,6 +670,23 @@ export default function Experience({
             ))}
           </div>
         </section>
+        {!folio && (
+          <section className="closing" aria-labelledby="closing-title">
+            <img className="closing-mark" src="/diraya.svg" alt="" />
+            <p lang="ar" dir="rtl">اسأل مرة واحدة، واعرف مصدر الإجابة.</p>
+            <h2 id="closing-title">
+              Ask once.
+              <br />
+              See the source.
+            </h2>
+            <div>
+              <a href="/setup">Get started</a>
+              <a href="/setup?lang=en&amp;panel=playground">
+                Try the Playground
+              </a>
+            </div>
+          </section>
+        )}
       </main>
       <footer className="flex items-center justify-between">
         <span>Diraya &nbsp; / &nbsp; دراية</span>
@@ -677,7 +695,7 @@ export default function Experience({
             <a href="https://commons.wikimedia.org/wiki/File:Dubai_Skyline_reflection.jpg">
               Dubai Skyline reflection
             </a>{" "}
-            by Tvisha2 · cropped for display ·{" "}
+            by Tvisha2 · cropped and tinted for display ·{" "}
             <a href="https://creativecommons.org/licenses/by-sa/4.0/">
               CC BY-SA 4.0
             </a>

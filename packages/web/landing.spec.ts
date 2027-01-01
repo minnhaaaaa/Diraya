@@ -771,3 +771,17 @@ test("returning from browser permissions retries the score and active call", asy
   for (const track of [clip, music])
     await expect(track).toHaveJSProperty("paused", true);
 });
+
+test("the closing invitation leads to setup and the Playground", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("diraya-motion", "reduced"));
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/");
+    const closing = page.getByRole("region", { name: "Ask once. See the source." });
+    await closing.scrollIntoViewIfNeeded();
+    await expect(closing.getByRole("link", { name: "Get started" })).toHaveAttribute("href", "/setup");
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width);
+    await closing.getByRole("link", { name: "Try the Playground" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Playground" })).toBeVisible();
+  }
+});

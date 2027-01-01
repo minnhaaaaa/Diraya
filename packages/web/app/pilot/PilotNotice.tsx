@@ -1,3 +1,5 @@
+import "@fontsource/ibm-plex-sans-arabic/arabic-500.css";
+import "@fontsource/ibm-plex-sans-arabic/arabic-700.css";
 import styles from "./notice.module.css";
 
 type Copy = {
@@ -10,6 +12,7 @@ export function PilotNotice({ en, ar, related }: { en: Copy; ar: Copy; related: 
   return (
     <main className={styles.notice}>
       <div className={styles.masthead}>
+        <img className={styles.mark} src="/diraya.svg" alt="" />
         <div>
           <a href="/" className={styles.brand}>
             <img src="/diraya.svg" alt="دراية" width="40" height="40" /> Diraya

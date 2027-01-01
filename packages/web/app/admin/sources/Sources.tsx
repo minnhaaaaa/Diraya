@@ -1,5 +1,6 @@
 "use client";
 
+import { PageHero } from "../PageHero";
 import { useEffect, useRef, useState } from "react";
 import type { SourceCommand, SourceName, SourceResult, SourceRow } from "../../../../company-brain/src/source-contract";
 
@@ -172,13 +173,14 @@ export function Sources({ initial, submitAction, language = "en" }: Props) {
   }
   return (
     <section className="diraya-sources" dir={ar ? "rtl" : "ltr"} lang={language} aria-labelledby="ds-title">
-      <div className="ds-header">
-        <h1 id="ds-title">{label("Knowledge sources", "مصادر المعرفة")}</h1>
+      <PageHero id="ds-title" title={label("Knowledge sources", "مصادر المعرفة")} actions={
         <button type="button" onClick={() => void send({ action: "list" })} disabled={busy}>
           <Icon name="reload" />
           {busy && !edit ? label("Checking…", "جارٍ التحقق…") : label("Refresh", "تحديث")}
         </button>
-      </div>
+      }>
+        <p>{label("Choose where Diraya can look for answers.", "اختر أين تبحث دراية عن الإجابات.")}</p>
+      </PageHero>
       <p role="status" className="ds-notice">
         {notice}
       </p>

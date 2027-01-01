@@ -10,7 +10,7 @@ export function SandOrb() {
     if (!context) return;
     const ctx = context;
     const style = getComputedStyle(canvas);
-    const colors = ["--blue", "--paper"].map((c) => style.getPropertyValue(c));
+    const colors = ["--blue", "--sand"].map((c) => style.getPropertyValue(c));
     const { sin, cos, PI } = Math;
     let seed = 816;
     const random = () =>

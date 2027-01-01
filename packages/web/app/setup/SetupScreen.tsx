@@ -3,6 +3,7 @@ import { Playground } from "./Playground";
 import { Overview } from "./Overview";
 import { ArrowsClockwise, Buildings, Globe, SignOut, SlidersHorizontal } from "@phosphor-icons/react/dist/ssr";
 import { AdminRail } from "../admin/AdminRail";
+import { PageHero } from "../admin/PageHero";
 import type { SetupView } from "../api/setup";
 import { SaveSettingsButton, SettingsFields } from "./SettingsFields";
 import { RefreshProgress } from "./RefreshProgress";
@@ -136,9 +137,10 @@ function AdminSetup({ admin, lang, editing }: { admin: Admin; lang: Language; ed
   );
   if (!consent) return (
     <>
-      <h1>{t("Connect Microsoft 365", "ربط Microsoft 365")}</h1>
-      <PermissionNotice lang={lang} />
-      {reconnect}
+      <PageHero title={t("Connect Microsoft 365", "ربط Microsoft 365")}>
+        <PermissionNotice lang={lang} />
+        {reconnect}
+      </PageHero>
     </>
   );
   const watchInstructions = work?.background && <>
@@ -151,7 +153,9 @@ function AdminSetup({ admin, lang, editing }: { admin: Admin; lang: Language; ed
   if (ready && editing) return (
     <>
       <a className="setup-text" href={`/setup?lang=${lang}`}>{t("Back to rollout", "العودة إلى النشر")}</a>
-      <h1>{t("Organisation settings", "إعدادات المؤسسة")}</h1>
+      <PageHero title={t("Organisation settings", "إعدادات المؤسسة")}>
+        <p>{t("Choose the AI, the files and the work Diraya can help with.", "اختر الذكاء الاصطناعي والملفات والأعمال التي تساعد فيها دراية.")}</p>
+      </PageHero>
       {settings}
       {watchInstructions}
     </>
@@ -178,13 +182,14 @@ function AdminSetup({ admin, lang, editing }: { admin: Admin; lang: Language; ed
   );
   if (phase === "queued" || phase === "provisioning" || phase === "active") return (
     <>
-      <h1>{t("Setting up Diraya", "جارٍ إعداد دراية")}</h1>
+      <PageHero title={t("Setting up Diraya", "جارٍ إعداد دراية")}>
+        <p aria-live="polite">{phase === "active"
+          ? t("Storage is ready. Checking both services.", "أصبحت مساحة التخزين جاهزة. جارٍ التحقق من الخدمتين.")
+          : phase === "provisioning"
+            ? t("Preparing private storage for your organisation.", "جارٍ تجهيز مساحة تخزين خاصة بمؤسستك.")
+            : t("Settings saved. This page updates as each service comes online.", "حُفظت الإعدادات. تُحدَّث الصفحة تلقائيًا عند بدء تشغيل كل خدمة.")}</p>
+      </PageHero>
       <RefreshProgress key={phase} />
-      <p aria-live="polite">{phase === "active"
-        ? t("Storage is ready. Checking both services.", "أصبحت مساحة التخزين جاهزة. جارٍ التحقق من الخدمتين.")
-        : phase === "provisioning"
-          ? t("Preparing private storage for your organisation.", "جارٍ تجهيز مساحة تخزين خاصة بمؤسستك.")
-          : t("Settings saved. This page updates as each service comes online.", "حُفظت الإعدادات. تُحدَّث الصفحة تلقائيًا عند بدء تشغيل كل خدمة.")}</p>
       {reason === "delayed" && <p role="status">{t(
         "Setup is taking longer than expected. We’ll keep checking automatically.",
         "يستغرق الإعداد وقتًا أطول من المعتاد. سنواصل التحقق تلقائيًا.",
@@ -198,7 +203,9 @@ function AdminSetup({ admin, lang, editing }: { admin: Admin; lang: Language; ed
   );
   return (
     <>
-      <h1>{t("Organisation settings", "إعدادات المؤسسة")}</h1>
+      <PageHero title={t("Organisation settings", "إعدادات المؤسسة")}>
+        <p>{t("Choose the AI, the files and the work Diraya can help with.", "اختر الذكاء الاصطناعي والملفات والأعمال التي تساعد فيها دراية.")}</p>
+      </PageHero>
       {phase === "failed" && <p role="alert">{reason === "capacity"
         ? t("There’s no capacity for another organisation right now. Save again later to retry.", "لا توجد سعة لمؤسسة أخرى حاليًا. أعد الحفظ لاحقًا للمحاولة مجددًا.")
         : reason === "start"
@@ -237,6 +244,11 @@ export function SetupScreen({ view, lang, result, google, email, panel }: { pane
       {t("Sign in with Google", "الدخول عبر Google")}
     </>;
     return <main className="diraya-setup setup-login" lang={lang} dir={ar ? "rtl" : "ltr"}>
+      <div className="login-art">
+        <img className="hero-mark" src="/diraya.svg" alt="" />
+        <p>{t("Ask once. See where the answer came from.", "اسأل مرة واحدة، واعرف مصدر الإجابة.")}</p>
+      </div>
+      <div className="login-side">
       <div className="setup-tools">{language}</div>
       <div className="login-box">
         <a href="/" className="admin-logo" dir="ltr"><img src="/diraya.svg" alt="" width="40" height="40" />Diraya</a>
@@ -254,6 +266,7 @@ export function SetupScreen({ view, lang, result, google, email, panel }: { pane
         {!email && (google ? <a className="login-provider" href={`/setup/google?lang=${lang}`}>{googleLabel}</a>
           : <button className="login-provider" disabled>{googleLabel}<small>{t("Not configured", "غير مفعّل")}</small></button>)}
         <a className="setup-text" style={{marginTop:16,fontSize:14}} href={`/setup?lang=${lang}&panel=playground`}>{t("Try the Playground","جرّب دراية")}</a>
+      </div>
       </div>
     </main>;
   }

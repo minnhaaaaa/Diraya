@@ -112,14 +112,14 @@
   min-height: 52px;
   padding: 12px 24px;
   margin-block-start: 24px;
-  background: var(--blue);
-  color: white;
-  border-radius: 28px;
+  background: var(--sand);
+  color: var(--sand-ink);
+  border-radius: 12px;
   font-weight: 700;
   line-height: 1.4;
 }
 .setup-primary:hover {
-  background: #4166a3;
+  background: #f1e2c1;
 }
 .diraya-setup form .setup-primary {
   margin-block-start: 10px;
@@ -450,12 +450,50 @@
 .diraya-setup .setup-keys input[type="password"] { margin-top: 4px; font-size: 14px; }
 .diraya-setup .setup-keys input::placeholder { font-size: 13px; }
 .diraya-setup .setup-keys:has(select) { align-items: start; }
-.diraya-setup.setup-login {
+.diraya-setup.setup-login { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
+.login-art {
+  position: relative;
+  overflow: hidden;
   display: flex;
-  flex-direction: column;
-  padding: 16px clamp(16px, 4vw, 50px) 72px;
+  align-items: flex-end;
+  padding: clamp(28px, 4vw, 64px);
+  padding-bottom: clamp(64px, 9svh, 96px);
+  background: var(--sand);
 }
+.login-art::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 24px;
+  background: var(--stars) center/24px;
+}
+.login-art .hero-mark {
+  position: absolute;
+  top: 5%;
+  inset-inline-start: 50%;
+  width: min(64svh, 42vw);
+  max-width: none;
+  translate: -50%;
+  opacity: 1;
+}
+.setup-login[dir="rtl"] .login-art .hero-mark { translate: 50%; }
+.diraya-setup .login-art p {
+  position: relative;
+  max-width: 15ch;
+  margin: 0;
+  color: var(--sand-ink);
+  font: 650 clamp(26px, 2.9vw, 44px)/1.15 "Manrope Variable", "IBM Plex Sans Arabic", sans-serif;
+  letter-spacing: -.04em;
+}
+.diraya-setup[dir="rtl"] .login-art p { letter-spacing: normal; line-height: 1.45; }
+.login-side { display: flex; flex-direction: column; padding: 16px clamp(16px, 4vw, 50px) 48px; }
 .setup-login .setup-tools { position: static; }
+@media (max-width: 900px) {
+  .login-art { height: 210px; padding: 20px 5vw 40px; }
+  .login-art .hero-mark { width: 250px; top: -36px; inset-inline-start: auto; inset-inline-end: -30px; translate: none !important; opacity: .16; }
+  .diraya-setup .login-art p { font-size: 25px; }
+  .login-side { min-height: calc(100svh - 210px); }
+}
 .login-box {
   margin: auto;
   padding-block: 30px;
@@ -512,10 +550,9 @@ a.login-provider:hover { background: #282b32; border-color: var(--secondary); }
   border-color: var(--action);
 }
 .console-list {
-  border: 1px solid var(--line);
-  background: #16181d;
-  border-radius: 16px;
-  font-size: 14px;
+  background: var(--panel);
+  border-radius: 18px;
+  font-size: 15px;
 }
 .console-list { margin-top: 24px; }
 .console-row, .lab-head {
@@ -525,8 +562,12 @@ a.login-provider:hover { background: #282b32; border-color: var(--secondary); }
   flex-wrap: wrap;
   gap: 10px 18px;
 }
-.console-row { padding: 18px 20px; min-height: 60px; }
+.console-row { padding: 14px 20px; min-height: 68px; }
 .console-row + .console-row { border-top: 1px solid var(--line); }
+.console-row > span:not(.row-icon) { flex: 1 1 150px; font-weight: 600; }
+.row-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: #2a2721; }
+.row-icon:has(img) { background: #f7f4ed; }
+.console-row .row-icon svg { color: var(--sand); font-size: 20px; }
 .console-row bdi, .lab-head small { color: var(--secondary); }
 .console-row svg { color: var(--action); font-size: 18px; }
 a.console-row:hover { color: var(--action); }
@@ -538,13 +579,12 @@ a.console-row:hover { color: var(--action); }
   font-size:13px; border-radius:10px; min-height:40px; padding:6px 12px;
   border:1px solid var(--line); background:var(--panel); color:var(--ink);
 }
-.chat-lab button.tour { background:#bed6ff; color:#0b1a32; font-weight:650; }
 .chat-lab button:enabled:hover,.chat-lab button[aria-pressed=true] { border-color:var(--action); background:#253856; color:white; }
 .chat-lab button:disabled { cursor:default; opacity:.55; }
 .compare-head,.answers { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
 .compare-head { margin-top:24px; border-block:1px solid var(--line); }
 .compare-head strong { padding:15px 16px; font-weight:600; }
-.compare-head strong + strong { color:#b5d0ff; }
+.compare-head strong + strong { color:var(--sand); }
 .compare-head strong + strong,.reply + .reply { border-inline-start:1px solid var(--line); }
 .conversation { height:clamp(300px,42svh,640px); overflow:auto; scrollbar-width:thin; }
 .chat-empty { min-height:100%; padding:24px 8px; display:grid; align-content:center; text-align:center; }
@@ -559,7 +599,7 @@ a.console-row:hover { color: var(--action); }
 .composer { padding:12px 16px; background:#1b1d22; border:1px solid #424754; border-radius:18px; }
 .composer:focus-within { border-color:#88abe4; }
 .diraya-setup .composer textarea { padding:4px; background:none; border:0; outline:none; margin:0; resize:vertical; max-height:155px; }
-.composer button { border-radius:50%; background:#bed6ff; color:#0b1a32; width:40px; justify-content:center; padding:0; }
+.composer button { border-radius:50%; background:var(--sand); color:var(--sand-ink); width:40px; justify-content:center; padding:0; }
 .chat-lab small { color:var(--secondary); font-size:12px; }
 .chat-sources { margin-block:12px; }
 .chat-sources button { border-color:transparent; background:transparent; min-height:36px; font-size:12px; padding:5px 8px; }

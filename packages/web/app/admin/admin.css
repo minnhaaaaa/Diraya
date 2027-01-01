@@ -203,3 +203,52 @@ body:has(.diraya-setup, .ds-page)::after {
   .rail-group { display: contents; }
   .rail-group > span { display: none; }
 }
+
+:is(.diraya-setup, .ds-page) {
+  --sand: #e4cfa3;
+  --sand-ink: #1d170c;
+  --sand-soft: #463a22;
+  --stars: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath fill='%231d170c' d='M5 5h14v14H5z'/%3E%3Cpath fill='%231d170c' d='M5 5h14v14H5z' transform='rotate(45 12 12)'/%3E%3C/svg%3E");
+}
+.page-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: end;
+  gap: 18px 32px;
+  margin-bottom: 24px;
+  padding: clamp(22px, 2.8vw, 34px) clamp(20px, 3vw, 36px);
+  border-radius: 20px;
+  background: var(--sand);
+  color: var(--sand-ink);
+}
+.page-hero > * { position: relative; }
+.page-hero > div:not(.hero-actions) { flex: 1 1 320px; max-width: 620px; }
+.hero-mark { filter: brightness(0); opacity: .13; }
+.page-hero .hero-mark {
+  position: absolute;
+  width: 330px;
+  max-width: none;
+  top: -84px;
+  inset-inline-end: -24px;
+}
+:is(.diraya-setup, .ds-page) .page-hero h1 { margin: 0; color: var(--sand-ink); font-size: clamp(30px, 3.2vw, 42px); font-weight: 650; }
+:is(.diraya-setup, .ds-page) .page-hero p { margin: 8px 0 0; color: var(--sand-soft); font-size: 15px; }
+.page-hero :focus-visible { outline-color: var(--sand-ink) !important; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+:is(.diraya-setup, .ds-page) .page-hero :is(button, .setup-primary) {
+  border: 1.5px solid var(--sand-ink);
+  border-radius: 12px;
+  background: var(--sand);
+  color: var(--sand-ink);
+  font-weight: 650;
+}
+:is(.diraya-setup, .ds-page) .page-hero :is(button.tour, .setup-primary) { background: var(--sand-ink); color: #fff; }
+:is(.diraya-setup, .ds-page) .page-hero :is(button, .setup-primary):enabled:hover { background: var(--sand-soft); border-color: var(--sand-soft); color: #fff; }
+:is(.diraya-setup, .ds-page) .page-hero button:disabled { opacity: .6; }
+.admin-rail li[aria-current] span { background: var(--sand); color: var(--sand-ink); }
+@media (max-width: 580px) {
+  .page-hero .hero-mark { width: 250px; top: -50px; inset-inline-end: -90px; }
+}

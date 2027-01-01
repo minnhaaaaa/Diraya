@@ -1,5 +1,6 @@
 "use client";
 
+import { PageHero } from "../admin/PageHero";
 import { useEffect, useRef, useState } from "react";
 import { ArrowCounterClockwise, ArrowUp, ChatCircle, Play, Stop } from "@phosphor-icons/react";
 import { sampleCase } from "./sampleCase";
@@ -103,21 +104,19 @@ export function Playground({ ar, connection }: { ar:boolean; connection?:Connect
     if (!controller.signal.aborted) setBusy(false);
   }
   return <div className="chat-lab">
-    <div className="lab-head">
-      <h1>{t("Playground","التجربة")}</h1>
-      <div>
+    <PageHero title={t("Playground","التجربة")} actions={<>
         {!demo && <button disabled={busy} onClick={()=>{ stop(); setHistory([]); type(""); }}><ArrowCounterClockwise/>{t("Reset","إعادة ضبط")}</button>}
         <button className="tour" disabled={busy&&!demo} onClick={demo ? stop : play}>
           {demo ? <Stop weight="fill"/> : <Play weight="fill"/>}
           {demo ? (busy ? t("Stop demo","إيقاف العرض") : t("Back to chat","العودة للمحادثة")) : t("Play demo","تشغيل العرض")}
         </button>
-      </div>
-    </div>
-    <p>{demo ? t("Scripted demo · Your chat is saved in this tab.", "عرض توضيحي · محادثتك محفوظة في هذه الصفحة.") :
-      live ? t("Both sides use your organisation’s model. Only Diraya searches the selected source. Each question is checked independently.",
-        "يستخدم الجانبان نموذج مؤسستك. تبحث دراية وحدها في المصدر المحدد. يُفحص كل سؤال بشكل مستقل.") :
-      connection ? t("Live chat needs a ready model and a connected source you can read.", "تحتاج المحادثة إلى نموذج جاهز ومصدر متصل يمكنك قراءته.") :
-      t("Sign in to your organisation for live answers, or try the scripted demo.", "سجّل الدخول إلى مؤسستك للمحادثة أو جرّب العرض التوضيحي.")}</p>
+      </>}>
+      <p>{demo ? t("Scripted demo · Your chat is saved in this tab.", "عرض توضيحي · محادثتك محفوظة في هذه الصفحة.") :
+        live ? t("Both sides use your organisation’s model. Only Diraya searches the selected source. Each question is checked independently.",
+          "يستخدم الجانبان نموذج مؤسستك. تبحث دراية وحدها في المصدر المحدد. يُفحص كل سؤال بشكل مستقل.") :
+        connection ? t("Live chat needs a ready model and a connected source you can read.", "تحتاج المحادثة إلى نموذج جاهز ومصدر متصل يمكنك قراءته.") :
+        t("Sign in to your organisation for live answers, or try the scripted demo.", "سجّل الدخول إلى مؤسستك للمحادثة أو جرّب العرض التوضيحي.")}</p>
+    </PageHero>
     {!demo && live && <div className="chat-sources">
       <small>{t("Search in","البحث في")}</small>
       {connection?.sources.map(id=><button key={id} disabled={busy} aria-pressed={selected===id} onClick={()=>setSelected(id)}>
