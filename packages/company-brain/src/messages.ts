@@ -1,5 +1,6 @@
 import {
   connectedMessages,
+  isExternal,
   readMessages,
   type EmployeeGrant,
   type ExternalSource,
@@ -17,13 +18,13 @@ import type { Database, SQL } from "./db.ts";
 import { graphCall, segment, safeUrl } from "./microsoft.ts";
 import { answerProblem, readableText, terms } from "./ranking.ts";
 import { selection } from "./sources.ts";
-import { employeeChats, teamsChannel } from "./source-contract.ts";
+import { employeeChats, githubRepository, teamsChannel } from "./source-contract.ts";
 import type { Request } from "./types.ts";
 
 type MicrosoftSource = "teams" | "teamsChannels" | "teamsMeetings" | "outlook";
 export type MessageSource = MicrosoftSource | ExternalSource;
 export const isMessage = (value: unknown): value is MessageSource =>
-  value === "teams" || value === "teamsChannels" || value === "teamsMeetings" || value === "outlook" || value === "gmail" || value === "slack";
+  value === "teams" || value === "teamsChannels" || value === "teamsMeetings" || value === "outlook" || (typeof value === "string" && isExternal(value));
 export const isMessageKey = (key: string) => key.startsWith("message:");
 
 export type MicrosoftMessages = {
@@ -54,7 +55,7 @@ function parse(key: string) {
     !valid(stamp) ||
     !valid(id) ||
     !valid(hash) ||
-    (source === "teams" || source === "teamsChannels" || source === "slack" ? !valid(chat) :
+    (source === "teams" || source === "teamsChannels" || source === "slack" || source === "github" ? !valid(chat) :
       chat !== "" && !((source === "outlook" || source === "gmail") && (chat === "sent" || chat === "inbox"))) ||
     (file !== undefined && (!valid(file) || !Number.isSafeInteger(page) || page < 1))
   )
@@ -311,7 +312,7 @@ export function personalMessages(
     if (request.audience.length !== 1 || request.audience[0] !== request.actor) throw new Error(denied);
     const [, selected] = await Promise.all([check(), selection(db, tenant, source)]);
     if (!selected.resources.length) throw new Error(denied);
-    const microsoft = source !== "gmail" && source !== "slack";
+    const microsoft = !isExternal(source);
     // Only metadata comparisons can use this path. Each provider call must
     // acquire a fresh delegated grant, even after a successful comparison.
     const provider = microsoft ? undefined : connected[source];
@@ -341,6 +342,7 @@ export function personalMessages(
       !grant.resources.length ||
       (source === "teams" && grant.resources.some(id => /^19:meeting_/iu.test(id))) ||
       (source === "teamsMeetings" && (grant.resources.length !== 1 || grant.resources[0] !== "me")) ||
+      (source === "github" && !grant.resources.every(r => valid(r) && githubRepository(r))) ||
       (source === "teamsChannels" && !grant.resources.every(r => valid(r) && teamsChannel(r))) ||
       !grant.resources.every((v) => valid(v) && selected.resources.includes(v))
     )
@@ -437,7 +439,7 @@ export function personalMessages(
       const selected = await selection(db, tenant, source);
       return hit && screened(hit, selected.revision, stamp);
     }
-    if (source === "gmail" || source === "slack") {
+    if (isExternal(source)) {
       const { hit, revision } = await external(source, request, check, stamp).reopen(ref);
       return hit && screened(hit, revision, stamp);
     }
@@ -582,7 +584,7 @@ export function personalMessages(
     const folder = (source === "outlook" || source === "gmail") && meeting?.source === source
       ? meeting.mailFolder : undefined;
     const topic = folder && !meeting?.query && query === folder ? "" : query;
-    if (source === "gmail" || source === "slack") {
+    if (isExternal(source)) {
       const pages = new Map<string, Passage>();
       const { hits, revision } = await external(source, request, check, stamp)
         .search(topic, includeAttachments, folder, question, recent, before);

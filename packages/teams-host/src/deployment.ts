@@ -512,6 +512,7 @@ export function teamsDeployment<Admin = Session>(
         microsoftMessages: permissions.microsoftMessages,
         gmail: permissions.gmail,
         slack: permissions.slack,
+        github: permissions.github,
       },
       sharePoint: {
         request: settings.request,

@@ -575,7 +575,8 @@ source management still require independent administrator authorisation.
 
 Brand assets under public/logos are from Microsoft Office Fabric product icons,
 [Microsoft Entra via Commons](https://commons.wikimedia.org/wiki/File:Microsoft_Entra_ID_color_icon.svg),
-Google's product icons and Slack's brand CDN.
+Google's product icons, Slack's brand CDN and the
+[GitHub mark](https://github.com/logos).
 
 Local release checks for the compact admin screens and account sign-in
 (29 December 2026). Web type check and production build passed. All 14 cases

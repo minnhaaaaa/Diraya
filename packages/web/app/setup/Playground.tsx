@@ -10,7 +10,7 @@ type Connection = { model:string; sources:PlaygroundSource[]; csrf:string; versi
 type Turn = { question: string; replies: [string,string]; failed?: boolean; updated:boolean;
   citations?: PlaygroundResult["citations"]; source?: PlaygroundSource };
 const turn = (question:string, updated:boolean):Turn => ({question, replies:["",""], updated});
-const names = {sharepoint:"SharePoint",outlook:"Outlook",teams:"Teams chats",teamsChannels:"Teams channels",gmail:"Gmail",slack:"Slack"};
+const names = {sharepoint:"SharePoint",outlook:"Outlook",teams:"Teams chats",teamsChannels:"Teams channels",gmail:"Gmail",slack:"Slack",github:"GitHub"};
 
 export function Playground({ ar, connection }: { ar:boolean; connection?:Connection }) {
   const [selected, setSelected] = useState(connection?.sources[0]);

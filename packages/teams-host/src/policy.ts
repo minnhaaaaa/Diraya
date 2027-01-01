@@ -31,7 +31,7 @@ const credentials = [
   /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
   /\bAIza[\w-]{35}/,
-  /\b(?:sk|ghp|gho|github_pat|xox[abprs])[-_][\w-]{20,}/,
+  /\b(?:sk|gh[opusr]|github_pat|xox[abprs])[-_][\w-]{20,}/,
   /\b(?:password|passwd|pwd|client_secret)\s*[:=]\s*\S{6,}/i,
 ];
 // A minimum check for obvious credentials. It does not replace the

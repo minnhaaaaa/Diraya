@@ -6,6 +6,7 @@ export const sourceNames = Object.freeze([
   "teamsMeetings",
   "gmail",
   "slack",
+  "github",
   "entra",
 ] as const);
 // A distinct opt-in scope. Never accept this as a named Teams chat ID.
@@ -15,6 +16,11 @@ export const employeeChats = "employee-chats";
 export function teamsChannel(resource: string) {
   const match = /^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}):(19:[\w.=-]+@thread\.(?:tacv2|skype))$/.exec(resource);
   return match && { teamId: match[1]!, channelId: match[2]! };
+}
+
+// One GitHub repository in lower-case owner/name form, never an owner or pattern.
+export function githubRepository(resource: string) {
+  return /^[a-z0-9](?:-?[a-z0-9]){0,38}\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/.test(resource);
 }
 
 export type SourceName = (typeof sourceNames)[number];

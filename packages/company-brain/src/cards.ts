@@ -103,7 +103,7 @@ export function collaborationCards(
     if (page.sharedExcerpt) return line(local("Approved mailbox excerpt", "مقتطف معتمد من البريد"));
     const label = page.source
       ? [
-          { outlook: "Outlook", teams: "Teams", teamsChannels: "Teams", teamsMeetings: "Teams meetings", gmail: "Gmail", slack: "Slack" }[page.source],
+          { outlook: "Outlook", teams: "Teams", teamsChannels: "Teams", teamsMeetings: "Teams meetings", gmail: "Gmail", slack: "Slack", github: "GitHub" }[page.source],
           page.title,
           ...(page.attachment ? [local("Page ", "صفحة ") + page.page] : []),
         ]
@@ -404,6 +404,7 @@ export function collaborationCards(
     search: local("Source search", "البحث في المصادر"),
     gmail: local("Gmail search", "البحث في بريد Gmail"),
     slack: local("Slack search", "البحث في Slack"),
+    github: local("GitHub search", "البحث في GitHub"),
     outlook: local("Outlook mail search", "البحث في بريد Outlook"),
     teams: local("Teams chat search", "البحث في محادثات Teams"),
     teamsMeetings: local("Teams meeting search", "البحث في اجتماعات Teams"),

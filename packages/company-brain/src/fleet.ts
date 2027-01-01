@@ -116,6 +116,7 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
       connections: {
         gmail: !!(env.DIRAYA_GMAIL_CLIENT_ID?.trim() && env.DIRAYA_GMAIL_CLIENT_SECRET?.trim()),
         slack: !!(env.DIRAYA_SLACK_CLIENT_ID?.trim() && env.DIRAYA_SLACK_CLIENT_SECRET?.trim()),
+        github: !!(env.DIRAYA_GITHUB_CLIENT_ID?.trim() && env.DIRAYA_GITHUB_CLIENT_SECRET?.trim()),
       },
       manifest, freeAvailable: free,
       defaults: { gemini: env.DIRAYA_DEFAULT_GEMINI_MODEL, openai: env.DIRAYA_DEFAULT_OPENAI_MODEL,
@@ -169,6 +170,8 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
         DIRAYA_GMAIL_CLIENT_SECRET: env.DIRAYA_GMAIL_CLIENT_SECRET,
         DIRAYA_SLACK_CLIENT_ID: env.DIRAYA_SLACK_CLIENT_ID,
         DIRAYA_SLACK_CLIENT_SECRET: env.DIRAYA_SLACK_CLIENT_SECRET,
+        DIRAYA_GITHUB_CLIENT_ID: env.DIRAYA_GITHUB_CLIENT_ID,
+        DIRAYA_GITHUB_CLIENT_SECRET: env.DIRAYA_GITHUB_CLIENT_SECRET,
       } : {}),
       DIRAYA_MEMBER_ACCESS: c.audience,
       ...organisationSettings(c, tenant, template),

@@ -130,6 +130,7 @@ In **Company Brain → Sources**, an authorised company administrator can connec
 | Outlook | Eligible users and separately authorised shared mailboxes. Draft and send permissions are separate from reading. |
 | Teams | Permitted conversations and channels. Using the agent in Teams alone grants no history access. |
 | Slack | Connect a workspace, select permitted channels and configure message, thread and file access. Apply the employee’s own Slack permissions to every lookup. |
+| GitHub | Up to five repositories for read-only search of code, commits, issues and pull requests. Apply the employee’s own GitHub access to every lookup. |
 | SharePoint | Approved sites and document libraries, subject to each reader’s existing permissions. |
 | Entra directory | Permitted people and responsibility lookups. Signing in remains separate from directory retrieval. |
 
@@ -201,7 +202,7 @@ An administrator controls availability and resource selection. A verified employ
 
 The host stores each employee’s choices under the organisation and employee identifiers. Every save creates a new revision. A connection requires a one-time private prompt, the original work identity and current delegated permission. The application checks the employee’s decision and the source selection again before returning evidence. A disabled source cannot supply evidence through an old reply, saved link or background job.
 
-For private Outlook, Teams, Gmail and Slack searches the [message reader](packages/company-brain/src/messages.ts) requires a foreground private turn, a selected source, the relevant operation in policy and a verified delegated identity. It reads the original record for each selected hit. Reviews can combine this evidence with SharePoint pages in the same private assignment. The plan stores opaque references, versions and fingerprints. Message bodies remain outside the company index. A shared plan and a background refresh cannot select personal search tools.
+For private Outlook, Teams, Gmail, Slack and GitHub searches the [message reader](packages/company-brain/src/messages.ts) requires a foreground private turn, a selected source, the relevant operation in policy and a verified delegated identity. It reads the original record for each selected hit. Reviews can combine this evidence with SharePoint pages in the same private assignment. The plan stores opaque references, versions and fingerprints. Message bodies remain outside the company index. A shared plan and a background refresh cannot select personal search tools.
 
 For a single reachable task the runner works directly. With multiple reachable questions it creates [temporary specialists](packages/company-brain/README.md#dynamic-specialist-creation) as each task becomes ready. The screened question defines the objective and the assigned operation bounds its evidence. Search workers can run concurrently. A reviewer gets only freshly authorised source passages from verified prerequisites. A blocked dependency holds its reviewers while unrelated work can proceed.
 

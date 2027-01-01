@@ -1,9 +1,10 @@
 import type { Database, MessageSource } from "@diraya/company-brain";
+import { isExternal } from "../../company-brain/src/connected.ts";
 import { selection } from "../../company-brain/src/sources.ts";
 import type { Settings } from "./deployment.ts";
 import { policyResources } from "./permissions.ts";
 
-export const personalSources = ["teams", "teamsChannels", "teamsMeetings", "outlook", "gmail", "slack"] as const satisfies readonly MessageSource[];
+export const personalSources = ["teams", "teamsChannels", "teamsMeetings", "outlook", "gmail", "slack", "github"] as const satisfies readonly MessageSource[];
 export type PersonalSource = (typeof personalSources)[number];
 type Choices = { revision: string; enabled: PersonalSource[] };
 
@@ -83,7 +84,7 @@ async function resolveGrant(settings: Settings, actor: string, source: PersonalS
   // A baseline employee session is never a grant to search personal messages.
   const credential = await personalToken(actor, source, revision);
   if (!credential?.token || !credential.subject || !accounts.employee(actor) ||
-      (source !== "gmail" && source !== "slack" && credential.subject !== actor) ||
+      (!isExternal(source) && credential.subject !== actor) ||
       (await personalChoices(db, tenant, actor)).revision !== revision) return null;
   return { ...credential, tenant, actor, resources, revision: JSON.stringify([policy.revision, revision]) };
 }

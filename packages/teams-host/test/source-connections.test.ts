@@ -39,6 +39,7 @@ async function link(enabled: PersonalSource[], locale: "en" | "ar" = "en", actio
     revision: pg ? randomUUID() : "1", renewals: [] as string[], notifications: [] as string[],
     fault: "", onRefresh: async () => {}, enabled, active: true, selected: true, actor: employee, workspace: "T123",
     domain: "example.org", invalidScope: false, omittedScope: "", slackUser: "U123", redirect: "", exchanges: 0,
+    githubUser: 42, githubGrant: {}, githubPermissions: {metadata:"read",contents:"read",issues:"read",pull_requests:"read"} as Record<string,string>,
   };
   if (pg) await pg.query(
     "INSERT INTO teams_personal_choices (tenant,actor,revision,enabled,decided_at) VALUES($1,$2,$3,$4,now()) " +
@@ -53,7 +54,7 @@ async function link(enabled: PersonalSource[], locale: "en" | "ar" = "en", actio
         if (pg) return pg.query(sql, bind);
         return {rows: [{enabled: state.enabled, revision: state.revision}]};
       }
-      return {rows: [{resources: state.selected ? ["me", "chat", "channel", "T123:C999"] : []}]};
+      return {rows: [{resources: state.selected ? ["me", "chat", "channel", "T123:C999", "sample/handbook"] : []}]};
     },
   } as unknown as Database;
   const request: typeof fetch = async (input, init) => {
@@ -71,6 +72,12 @@ async function link(enabled: PersonalSource[], locale: "en" | "ar" = "en", actio
       assert.equal(new Headers(init.headers).get("authorization"), "Bearer member");
       return Response.json({ok: true, team_id: state.workspace, user_id: state.slackUser});
     }
+    if (url.startsWith("https://api.github.com/")) {
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer ghu_member");
+      if (url.endsWith("/user")) return Response.json({id:state.githubUser,type:"User",login:"sample"});
+      assert.equal(url,"https://api.github.com/user/installations?per_page=100");
+      return Response.json({total_count:1,installations:[{permissions:state.githubPermissions}]});
+    }
     if (url === "https://openidconnect.googleapis.com/v1/userinfo") {
       assert.equal(new Headers(init.headers).get("authorization"), "Bearer mail");
       return Response.json({sub:"google-subject",hd:state.domain,email_verified:true});
@@ -78,6 +85,20 @@ async function link(enabled: PersonalSource[], locale: "en" | "ar" = "en", actio
     state.exchanges++;
     const form = new URLSearchParams(String(init.body));
     const auth = new URL(state.redirect).searchParams;
+    if (url === "https://github.com/login/oauth/access_token") {
+      assert.equal(new Headers(init.headers).get("accept"),"application/json");
+      assert.equal(form.get("client_id"),"github-id");
+      if (form.get("grant_type") === "refresh_token") {
+        state.renewals.push(form.get("refresh_token")!);
+        if (state.fault) return Response.json({error:state.fault});
+      } else {
+        assert.equal(form.get("code"),"return-code");
+        assert.equal(form.get("redirect_uri"),origin + "/setup/sources/github");
+        assert.equal(await calculatePKCECodeChallenge(form.get("code_verifier")!),auth.get("code_challenge"));
+      }
+      return Response.json({access_token:"ghu_member",token_type:"bearer",scope:"",expires_in:28800,
+        refresh_token:"ghr_unit" + state.renewals.length,refresh_token_expires_in:15897600,...state.githubGrant});
+    }
     if (form.get("grant_type") === "refresh_token") {
       state.renewals.push(form.get("refresh_token")!);
       assert.ok(google || url === login + "/oauth2/v2.0/token");
@@ -108,12 +129,13 @@ async function link(enabled: PersonalSource[], locale: "en" | "ar" = "en", actio
   };
   const policy = { revision:"pilot", teamsMeetings:true, outlook:true, gmail:true, gmailDomain:"example.org",
     actions: [{key:"news",actors:[actor], minutes:5, mail:{action:"outlook_send" as const,to:["employee@example.org"]}}],
-    slack:[{id:"T123:C999",label:"Selected"}], chats:[{id:"chat",label:"Chat"}], channels:[{id:"channel",label:"Channel"}] };
+    github:[{id:"sample/handbook",label:"Handbook"}], slack:[{id:"T123:C999",label:"Selected"}], chats:[{id:"chat",label:"Chat"}], channels:[{id:"channel",label:"Channel"}] };
   const registry = enrolments(db,member?.key ?? randomBytes(32).toString("base64url"),1);
   const restart = (version = 1) => sourceConnections({ db, tenant, appId, secret:"unit", policy,
     vault: pg && registry.sourceVault({tenant, version}),
     env:{DIRAYA_ADMIN_ORIGIN:origin, DIRAYA_GMAIL_CLIENT_ID:"google-id", DIRAYA_GMAIL_CLIENT_SECRET:"unit",
-      DIRAYA_SLACK_CLIENT_ID:"slack-id", DIRAYA_SLACK_CLIENT_SECRET:"unit"},
+      DIRAYA_SLACK_CLIENT_ID:"slack-id", DIRAYA_SLACK_CLIENT_SECRET:"unit",
+      DIRAYA_GITHUB_CLIENT_ID:"github-id", DIRAYA_GITHUB_CLIENT_SECRET:"unit"},
     active: async id => state.active && id === employee }, request);
   const apiClient = restart();
   const card = await apiClient.connectPersonal(employee, enabled, locale, async name => { state.notifications.push(name); });
@@ -228,6 +250,49 @@ test("Slack uses only the verified employee user token in the approved workspace
     if (ok) assert.deepEqual(account,{token:"member",subject:"U123",workspace:"T123"});
     else assert.equal(account,null);
   }
+});
+
+test("GitHub accepts only a read-only, renewable app grant after verifying the Teams user", async () => {
+  for (const change of [{}, {githubPermissions:{metadata:"read",contents:"write"}}, {githubUser:0},
+    {githubGrant:{access_token:"gho_member"}}, {githubGrant:{scope:"repo"}}, {githubGrant:{refresh_token:undefined}},
+    {githubGrant:{expires_in:undefined}}, {githubGrant:{error:"bad_verification_code"}}]) {
+    const f = await link(["github"]);
+    assert.equal(f.first.auth.get("scope"),"openid profile "+api+"User.Read");
+    const next = f.callback(await f.first.done());
+    assert.equal(new URL(f.state.redirect).origin,"https://github.com");
+    assert.equal(next.auth.get("scope"),"offline_access");
+    assert.equal(next.auth.get("code_challenge_method"),"S256");
+    assert.equal(next.auth.get("allow_signup"),"false");
+    Object.assign(f.state,change);
+    const ok = Object.keys(change).length === 0;
+    assert.equal((await next.done()).status,ok ? 200 : 403,JSON.stringify(change));
+    assert.deepEqual(await f.personalToken(actor,"github","1"),ok ? {token:"ghu_member",subject:"42"} : null);
+    assert.equal((await next.done()).status,403);
+  }
+});
+
+test("GitHub renews with a rotated credential, rejects another account and forgets withdrawn access", async () => {
+  const pg = await connectionsDb();
+  const f = await link(["github"],"ar",false,pg);
+  assert.equal((await f.callback(await f.first.done()).done()).status,200);
+  assert.deepEqual(f.state.notifications,["GitHub"]);
+  assert.deepEqual(Object.keys(await stored(pg)),["github"]);
+  assert.doesNotMatch(JSON.stringify(await stored(pg)),/ghu_|ghr_/);
+  const get = () => f.restart().personalToken(actor,"github",f.state.revision);
+  assert.equal((await get())?.token,"ghu_member");
+  assert.equal((await get())?.token,"ghu_member");
+  assert.deepEqual(f.state.renewals,["ghr_unit0","ghr_unit1"]);
+  f.state.githubUser = 43;
+  assert.equal(await get(),null);
+  f.state.githubUser = 42;
+  f.state.githubPermissions = {contents:"write"};
+  assert.equal(await get(),null);
+  f.state.fault = "temporarily_unavailable";
+  assert.equal(await get(),null);
+  assert.ok((await stored(pg)).github);
+  f.state.fault = "bad_refresh_token";
+  assert.equal(await get(),null);
+  assert.deepEqual(await stored(pg),{});
 });
 
 test("a permitted send route still requires a separate choice from ordinary Outlook search", async () => {

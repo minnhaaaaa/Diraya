@@ -7,7 +7,9 @@ import { personalChoices, type PersonalSource } from "./personal.ts";
 import type { SourceVault } from "../../company-brain/src/runtime.ts";
 import { connectionSuccess, type Locale, type Reply } from "./replies.ts";
 
-type Provider = "microsoft" | "google" | "slack";
+type Provider = "microsoft" | "google" | "slack" | "github";
+const providers = ["microsoft", "google", "slack", "github"] as const satisfies readonly Provider[];
+const providerNames = { microsoft: "Microsoft", google: "Gmail", slack: "Slack", github: "GitHub" };
 type Grant = { token: string; until: number; subject: string; mailActions?: boolean; workspace?: string };
 type Authorized = Grant & { refresh?: string; persistentSlack?: boolean };
 export type SavedConnections = {
@@ -38,6 +40,7 @@ type Attempt = {
 const graph = "https://graph.microsoft.com";
 const googleMail = "https://www.googleapis.com/auth/gmail.readonly";
 const slackScope = "search:read.public";
+const githubApi = "https://api.github.com/";
 const path = "/setup/sources/";
 const correlation = "__Host-diraya-sources";
 const flags = "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=";
@@ -95,6 +98,13 @@ async function authorize(ticket: Profile, provider: Provider, until: number) {
     url = new URL("https://slack.com/oauth/v2/authorize");
     url.search = new URLSearchParams({ state, redirect_uri, user_scope: slackScope,
       client_id: ticket.external!.id, team: ticket.workspace! }).toString();
+  } else if (provider === "github") {
+    // A GitHub App ignores ordinary scopes. Its registration sets the
+    // permissions. This value only requests an expiring, renewable token.
+    url = new URL("https://github.com/login/oauth/authorize");
+    url.search = new URLSearchParams({ state, redirect_uri, client_id: ticket.external!.id, scope: "offline_access",
+      code_challenge: await oidc.calculatePKCECodeChallenge(a.pkceCodeVerifier), code_challenge_method: "S256",
+      allow_signup: "false", prompt: "select_account" }).toString();
   } else {
     url = oidc.buildAuthorizationUrl(client(a.ticket, a.provider), {
       state, redirect_uri, nonce: a.expectedNonce, code_challenge_method: "S256",
@@ -141,6 +151,50 @@ async function checkSlack(t: Profile, subject: string, token: string) {
     throw new Error("Unexpected Slack identity");
 }
 
+class Withdrawn extends Error {}
+
+// GitHub reports OAuth failures with status 200 and an error field.
+async function githubToken(t: Profile, fields: Record<string, string>, subject?: string): Promise<Authorized> {
+  const credential = t.external!;
+  const result = await t.request("https://github.com/login/oauth/access_token", {
+    method: "POST", headers: { Accept: "application/json" },
+    body: new URLSearchParams({ client_id: credential.id, client_secret: credential.secret, ...fields }),
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000),
+  });
+  const data = result.ok && await result.json();
+  if (subject && data?.error === "bad_refresh_token") throw new Withdrawn("GitHub access ended");
+  // Only a GitHub App user token starts with ghu_. A classic OAuth token can
+  // carry write access to every repository the employee has.
+  if (!data || data.error || data.token_type?.toLowerCase() !== "bearer" || data.scope ||
+      !/^ghu_\w+$/.test(data.access_token ?? "") || !(data.expires_in > 0) || !/^ghr_\w+$/.test(data.refresh_token ?? ""))
+    throw new Error("Unexpected GitHub grant");
+  const id = await checkGithub(t, data.access_token);
+  if (subject && id !== subject) throw new Error("Unexpected GitHub identity");
+  return { token: data.access_token, subject: id, refresh: data.refresh_token,
+    until: Date.now() + 1000 * Math.min(data.expires_in, 28_800) };
+}
+
+// The stable numeric ID survives a username change. Refuse the connection if
+// the registered app was given any permission beyond reading.
+async function checkGithub(t: Profile, token: string) {
+  const read = async (resource: string) => {
+    const reply = await t.request(githubApi + resource, {
+      headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "Diraya" },
+      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000),
+    });
+    if (!reply.ok) throw new Error("GitHub identity unavailable");
+    return reply.json();
+  };
+  const [user, apps] = await Promise.all([read("user"), read("user/installations?per_page=100")]);
+  if (!Number.isSafeInteger(user?.id) || user.id <= 0 || user.type !== "User" || !Array.isArray(apps?.installations) ||
+      apps.total_count !== apps.installations.length ||
+      !apps.installations.every((app: { permissions?: object }) => app?.permissions &&
+        Object.values(app.permissions).every(level => level === "read")))
+    throw new Error("Unexpected GitHub identity or permission");
+  return String(user.id);
+}
+
 async function identify(a: Attempt, query: URLSearchParams): Promise<Authorized> {
   const t = a.ticket;
   const config = client(a.ticket, a.provider);
@@ -182,7 +236,7 @@ async function checkMicrosoft(t: Profile, token: string) {
 }
 
 // A refresh is a new grant. Check the returned account and scopes again.
-// A Microsoft login used only to prove ownership of a Google/Slack handoff
+// A Microsoft login used only to prove ownership of a Google, Slack or GitHub handoff
 // never supplies a renewal credential for Microsoft sources.
 async function renew(t: Profile, saved: Credential): Promise<Authorized> {
   if (t.provider === "slack") {
@@ -196,6 +250,8 @@ async function renew(t: Profile, saved: Credential): Promise<Authorized> {
     return slackToken(t, { grant_type: "refresh_token", refresh_token: saved.refresh }, saved.subject);
   }
   if (!saved.refresh) throw new Error("Missing renewal");
+  if (t.provider === "github")
+    return githubToken(t, { grant_type: "refresh_token", refresh_token: saved.refresh }, saved.subject);
   const config = client(t, t.provider);
   const ms = t.provider === "microsoft";
   const expected = ms ? t.permissions.map(p => graph + "/" + p) : [googleMail];
@@ -237,7 +293,10 @@ export async function personalSources(req: Request): Promise<Response> {
     if (start) return await authorize(t, "microsoft", a.until);
     const code = params.get("code");
     if (!code || params.getAll("code").length !== 1 || code.length > 8192) return finish(lang);
-    const grant = a.provider === "slack" ? await slackToken(t, { redirect_uri: t.origin + path + "slack", code }) : await identify(a, params);
+    const redirect_uri = t.origin + path + a.provider;
+    const grant = a.provider === "slack" ? await slackToken(t, { redirect_uri, code })
+      : a.provider === "github" ? await githubToken(t, { redirect_uri, code, code_verifier: a.pkceCodeVerifier })
+      : await identify(a, params);
     if (!grant.token || !(grant.until > Date.now()) || Date.now() >= a.until || !await t.current())
       return finish(lang);
     if (a.provider === "microsoft" && t.provider !== "microsoft") return await authorize(t, t.provider, a.until);
@@ -247,7 +306,7 @@ export async function personalSources(req: Request): Promise<Response> {
 }
 
 function providerOf(source: PersonalSource): Provider {
-  return source === "gmail" ? "google" : source === "slack" ? "slack" : "microsoft";
+  return source === "gmail" ? "google" : source === "slack" || source === "github" ? source : "microsoft";
 }
 
 export function sourceConnections({ db, tenant, env, policy, appId, secret, active, vault }: Config,
@@ -255,6 +314,7 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
   const origin = env.DIRAYA_ADMIN_ORIGIN;
   const google = { id: env.DIRAYA_GMAIL_CLIENT_ID?.trim(), secret: env.DIRAYA_GMAIL_CLIENT_SECRET?.trim() };
   const slack = { id: env.DIRAYA_SLACK_CLIENT_ID?.trim(), secret: env.DIRAYA_SLACK_CLIENT_SECRET?.trim() };
+  const github = { id: env.DIRAYA_GITHUB_CLIENT_ID?.trim(), secret: env.DIRAYA_GITHUB_CLIENT_SECRET?.trim() };
   const grants = new Map<string, Grant & { revision: string }>();
   const refreshing = new Map<string, Promise<void>>();
   function available(source: PersonalSource) {
@@ -262,6 +322,7 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
       return false;
     if (source === "gmail") return !!(google.id && google.secret && policy?.gmailDomain);
     if (source === "slack") return !!(slack.id && slack.secret && policy?.slack?.length);
+    if (source === "github") return !!(github.id && github.secret);
     return true;
   }
   function permissions(actor: string, sources: PersonalSource[], actions: boolean) {
@@ -278,7 +339,7 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
   }
 
   function context(actor: string, revision: string, provider: Provider, sources: PersonalSource[]) {
-    const credentials = provider === "google" ? google : slack;
+    const credentials = provider === "google" ? google : provider === "github" ? github : slack;
     const domain = provider === "google" ? policy?.gmailDomain : undefined;
     const workspace = provider === "slack" ? policy?.slack?.[0]?.id.split(":")[0] : undefined;
     const clientId = provider === "microsoft" ? appId : credentials.id;
@@ -291,7 +352,7 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
   function retainPersonal(actor: string, previous: SavedConnections, revision: string, enabled: PersonalSource[]) {
     const result: Record<string, string> = {};
     if (!vault || !previous.revision) return result;
-    for (const provider of ["microsoft", "google", "slack"] as const) {
+    for (const provider of providers) {
       const sealed = previous.connections[provider];
       const sources = enabled.filter(s => providerOf(s) === provider);
       const prior = previous.enabled.filter(s => providerOf(s) === provider);
@@ -386,7 +447,7 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
       if (await ticket.current()) await ticket.save(grant);
     } catch (error) {
       // A temporary outage should not force an employee to sign in again.
-      if (error instanceof oidc.ResponseBodyError && error.error === "invalid_grant")
+      if (error instanceof Withdrawn || (error instanceof oidc.ResponseBodyError && error.error === "invalid_grant"))
         await renewal.replace(null);
     }
   }
@@ -420,11 +481,11 @@ export function sourceConnections({ db, tenant, env, policy, appId, secret, acti
     const buttons: {type: string; title: string; url: string}[] = [];
     const arabic = locale === "ar";
     let mailOption: "upgrade" | "choice" | undefined;
-    for (const provider of ["microsoft", "google", "slack"] as const) {
+    for (const provider of providers) {
       const sources = enabled.filter(s => providerOf(s) === provider);
       if (!sources.length) continue;
       const existing = await personalToken(actor, sources[0]!, revision);
-      const name = provider === "google" ? "Gmail" : provider === "slack" ? "Slack" : "Microsoft";
+      const name = providerNames[provider];
       async function addButton(title: string, actions = false) {
         const result = await profile(actor, revision, provider, sources, locale, actions);
         if (!result || !await result.ticket.current()) return;

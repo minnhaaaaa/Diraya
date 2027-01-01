@@ -56,6 +56,7 @@ export async function Panels({ panel, admin, ar }: {panel?: string; admin: Admin
         ? t("Employee opt-in required","تتطلب موافقة الموظف") : t("Off","معطّلة"))}
       {row(t("Approved Teams channels","قنوات Teams المعتمدة"),admin.work?.channels?.length ?? 0)}
       {row(t("Approved Slack channels","قنوات Slack المعتمدة"),admin.work?.slack?.length ?? 0)}
+      {row(t("Approved GitHub repositories","مستودعات GitHub المعتمدة"),admin.work?.github?.length ?? 0)}
       {row(t("Configured actions","الإجراءات المعدّة"),admin.work?.actions?.length ?? 0)}
       {admin.sourcesUrl && link(t("View source sync","عرض المزامنة"),admin.sourcesUrl)}
     </>);

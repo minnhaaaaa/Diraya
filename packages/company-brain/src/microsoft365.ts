@@ -290,6 +290,7 @@ export function microsoft365<Session, AdminSession = Session>(
         ...(settings.microsoftMessages ? (["outlook", "teams", "teamsChannels", "teamsMeetings"] as const) : []),
         ...(settings.gmail ? (["gmail"] as const) : []),
         ...(settings.slack ? (["slack"] as const) : []),
+        ...(settings.github ? (["github"] as const) : []),
       ];
       const configured = await Promise.all(sources.map((source) => selection(db, tenant, source)));
       requireAccess(configured.some((value) => value.resources.length));

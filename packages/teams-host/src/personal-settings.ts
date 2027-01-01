@@ -11,6 +11,7 @@ const labels = {
   outlook: ["Outlook email", "بريد Outlook"],
   gmail: ["Gmail", "بريد Gmail"],
   slack: ["Slack", "قنوات Slack"],
+  github: ["GitHub repositories", "مستودعات GitHub"],
 } as const;
 
 // An explicit command remains available for clients with saved shortcuts.

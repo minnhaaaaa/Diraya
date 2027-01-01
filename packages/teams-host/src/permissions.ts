@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { MessageSource, ProductionProfile } from "@diraya/company-brain";
-import { employeeChats, teamsChannel } from "../../company-brain/src/source-contract.ts";
+import { employeeChats, githubRepository, teamsChannel } from "../../company-brain/src/source-contract.ts";
 
 export type Unit = { id: string; label: string };
 export type Destination = {
@@ -24,6 +24,7 @@ export type TeamsPolicy = {
   gmail?: boolean;
   gmailDomain?: string;
   slack?: Unit[];
+  github?: Unit[];
   outlook?: boolean;
   shareMail?: boolean;
   actions?: Destination[];
@@ -63,7 +64,7 @@ export function teamsPolicy(
   } catch {
     throw new Error("Check DIRAYA_TEAMS_POLICY");
   }
-  fields(policy, "revision autoGroups invitationAppId pairMail groups people personalChats teamsMeetings chats channels gmail gmailDomain slack outlook shareMail actions background");
+  fields(policy, "revision autoGroups invitationAppId pairMail groups people personalChats teamsMeetings chats channels gmail gmailDomain slack github outlook shareMail actions background");
   check(text(policy.revision));
   if (policy.invitationAppId !== undefined)
     check(policy.autoGroups && text(policy.invitationAppId) &&
@@ -77,13 +78,13 @@ export function teamsPolicy(
     !policy.shareMail ||
       (policy.outlook && policy.groups?.length && profile.limits.tools.includes("outlook")),
   );
-  const { groups = [], chats = [], channels = [], slack = [], people = [], actions = [], background } = policy;
+  const { groups = [], chats = [], channels = [], slack = [], github = [], people = [], actions = [], background } = policy;
   if (policy.gmail) {
     const domain = policy.gmailDomain;
     check(profile.limits.tools.includes("gmail") && typeof domain === "string" && text(domain) && domain.length <= 253 &&
       /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain));
   } else check(policy.gmailDomain === undefined);
-  for (const list of [groups, chats, channels, slack, people]) {
+  for (const list of [groups, chats, channels, slack, github, people]) {
     check(Array.isArray(list));
     for (const item of list) {
       fields(item, list === groups ? "key id label backup" : "id label");
@@ -102,6 +103,9 @@ export function teamsPolicy(
   check(!slack.length || (profile.limits.tools.includes("slack") &&
     slack.every(c => /^T[A-Z0-9]+:C[A-Z0-9]+$/.test(c.id)) &&
     new Set(slack.map(c => c.id.split(":")[0])).size === 1));
+  // Code search allows ten requests a minute for each employee.
+  check(!github.length || (profile.limits.tools.includes("github") && github.length <= 5 &&
+    github.every(r => githubRepository(r.id))));
   check(people.every((p) => employees.has(p.id)));
   check(Array.isArray(actions));
   for (const a of actions) {
@@ -171,6 +175,7 @@ export function policyResources(policy: TeamsPolicy | undefined, source: Message
     case "teamsMeetings": return policy.teamsMeetings ? ["me"] : [];
     case "teamsChannels": return policy.channels?.map(c => c.id) ?? [];
     case "slack": return policy.slack?.map(c => c.id) ?? [];
+    case "github": return policy.github?.map(r => r.id) ?? [];
   }
 }
 

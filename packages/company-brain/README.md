@@ -387,11 +387,11 @@ The [card actions](https://learn.microsoft.com/en-us/microsoftteams/platform/tas
 
 ## Dynamic agent orchestration
 
-The [planner](src/planning.ts) can propose SharePoint, Outlook, Teams, Gmail and Slack searches, procedure lookups and reviews of earlier results. The [runner](src/orchestration.ts) is read-only. The [assignment coordinator](#assignment-execution) handles approved external effects after research. An unavailable operation blocks dependent work while independent research can continue.
+The [planner](src/planning.ts) can propose SharePoint, Outlook, Teams, Gmail, Slack and [GitHub](#github-search) searches, procedure lookups and reviews of earlier results. The [runner](src/orchestration.ts) is read-only. The [assignment coordinator](#assignment-execution) handles approved external effects after research. An unavailable operation blocks dependent work while independent research can continue.
 
 Apply [schema.sql](schema.sql) then [assignments.sql](assignments.sql) on the same database, including upgrades. Supply the organisation’s approved model with `plan` and a server-side `orchestration(scope, request)` callback. Omit either to leave orchestration disabled. The Gemini, OpenAI and Claude adapters support planning. Claude still requires a separately approved embedder.
 
-The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search`, `outlook`, `teams`, `gmail`, `slack`, `procedure` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. An empty list disables all research tools. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including interpretation, evidence planning, document and mail composition, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
+The callback returns `null` to deny access or an `OrchestrationLimits` object with a policy `revision`, enabled `tools` drawn from `search`, `outlook`, `teams`, `gmail`, `slack`, `github`, `procedure` and `review`, and positive integer `maxSteps`, `parallelism` and `maxModelCalls`. An empty list disables all research tools. Advance the revision when limits change. Enforce organisation-wide concurrency, provider spend and token limits at the host. The runner counts model requests across a plan and its [automatic revisions](#adaptive-replanning), including interpretation, evidence planning, document and mail composition, embedding, generation, verification, comparisons and retries. An interrupted call consumes its reservation.
 
 ```ts
 const brain = companyBrain({ ...approvedConfiguration, orchestration: currentLimits });
@@ -496,6 +496,16 @@ Each `delegated(tenant, request)` must independently authenticate the employee, 
 - **PDFs** require an independent `authorizeFile(tenant, request, file)` decision. Without it the reader skips files. The reader checks [Gmail attachments](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages.attachments/get) or [Slack file metadata and sharing](https://docs.slack.dev/reference/methods/files.info/), extracts approved PDFs with the existing PDF worker and includes page numbers and a content digest in the citation. A changed or unreadable source cannot verify an earlier answer.
 
 Search returns at most six passages. It can miss a result, including text later in a long message or a file. Never infer completeness from an empty result. Review the [provider and consent requirements](../../tech_stack.md) before activation and run the [connected reader checks](test/connected.test.ts).
+
+### GitHub search
+
+Include `github` in the permitted tools and supply `github: { delegated: broker.currentGithubGrant }` to `companyBrain`. The subject is the employee's numeric GitHub user ID. Each resource is one approved repository in lower-case `owner/name` form.
+
+The [reader](src/github.ts) sends only `GET` requests. It looks for the topic in [code](https://docs.github.com/en/rest/search/search#search-code), commits, issues and pull requests. For a question about recent changes it starts with the latest 50 commits and recently updated issues. It opens up to six originals with a fresh grant and cites them at `github.com`. File citations link to the exact lines. Commit author names and usernames are included. Email addresses are not.
+
+An approved repository the employee cannot open supplies nothing. A rate limit, rejected token or mismatched record stops the search. Before an answer appears the original is read again. An edited file or issue invalidates earlier evidence. Likely key files such as `.env` and `.pem` are never opened, and the organisation's content policy screens everything else.
+
+GitHub code search covers the default branch and files under 384 KB. It allows each employee ten requests a minute. Issue comments, code differences, PDFs, other branches and other binary files are outside this reader. A renamed repository must be approved again under its new name. The [offline checks](test/github.test.ts) use invented repositories. No live GitHub account has been tested.
 
 ### Dynamic specialist creation
 

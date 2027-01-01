@@ -60,6 +60,8 @@ Google classifies [gmail.readonly](https://developers.google.com/workspace/gmail
 
 **Slack launch boundary.** Teams remains the first employee interface. Use [Slack Real-time Search](https://docs.slack.dev/apis/web-api/real-time-search-api/) for user-initiated requests within the configured scope. Verify the employee’s linked Slack identity. Require both administrator and user grants for private channels and files. Search permission alone does not allow file downloads. For the commercial app, confirm Slack Marketplace eligibility before enabling this path. Keep retrieval on demand and exclude Slack content from background indexing.
 
+**GitHub boundary.** Use a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/deciding-when-to-build-a-github-app) with read-only repository permissions and a user token for each employee. Limit every lookup to repositories the administrator approved. Keep retrieval on demand. See [GitHub search](packages/company-brain/README.md#github-search) for limits. Live acceptance remains open.
+
 Review provider terms, permissions, availability and actual deployment behaviour before enabling each path. See [source controls](architecture.md#company-brain-sources) for the administrator experience.
 
 ## Background email and phone alerts

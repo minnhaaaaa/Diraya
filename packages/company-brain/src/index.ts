@@ -146,6 +146,7 @@ type Configuration = {
   microsoftMessages?: MicrosoftMessages;
   gmail?: ConnectedMessages;
   slack?: ConnectedMessages;
+  github?: ConnectedMessages;
   // Server-only counters. Never disclose a reason, question or source to the caller.
   onAbstention?: (reason: Abstention) => void;
   // The host must approve the cost of an additional call per stage. Both default to off.
@@ -211,6 +212,7 @@ export function companyBrain({
   microsoftMessages,
   gmail,
   slack,
+  github,
   db,
   library,
   models,
@@ -244,10 +246,11 @@ export function companyBrain({
   const permittedText = (text: string, kind: "page" | "question") => screen(allowText, scope, text, kind);
 
   const messages =
-    microsoftMessages || gmail || slack
+    microsoftMessages || gmail || slack || github
       ? personalMessages(db, scope.tenant, microsoftMessages, (value) => permittedText(value, "page"), {
           gmail,
           slack,
+          github,
         })
       : undefined;
 
@@ -1017,7 +1020,8 @@ export function companyBrain({
       const [step] = validatedPlan(await models.plan({ objective: question, constraints: [] }, [source], 1), 1);
       if (step?.tool !== source || !step.query || !(await permittedText(step.query, "question")))
         return insufficient;
-      const focus = await messages.search(source, request, check, step.query, stamp, false);
+      const focus = await messages.search(source, request, check, step.query, stamp, false,
+        undefined, false, source === "github" ? question : "");
       if (!focus.size) return insufficient;
       const checkAudience = async () => {
         await guard("generate", request);

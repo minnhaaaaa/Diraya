@@ -165,7 +165,7 @@ function AdminSetup({ admin, lang, editing }: { admin: Admin; lang: Language; ed
         <StackSimple aria-hidden />{t("Manage sources", "إدارة المصادر")}
         {admin.indexRequested && <small>{t("Check source sync", "التحقّق من المزامنة")}</small>}
       </a>}
-      {(work?.outlook || work?.gmail || work?.personalChats || work?.teamsMeetings || !!work?.chats?.length || !!work?.channels?.length || !!work?.slack?.length) && <p>{t(
+      {(work?.outlook || work?.gmail || work?.personalChats || work?.teamsMeetings || !!work?.chats?.length || !!work?.channels?.length || !!work?.slack?.length || !!work?.github?.length) && <p>{t(
         "Choose which approved private sources to enable in Manage sources.",
         "اختر المصادر الخاصة المعتمدة التي تريد تفعيلها في إدارة المصادر.",
       )}</p>}
