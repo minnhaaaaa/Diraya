@@ -609,9 +609,10 @@ html[data-theme="light"]:has(.gallery) { background: #e4cfa3; }
 [data-theme="light"] .closing a:hover { background: #463a22; color: #fff; }
 [data-theme="light"] .gallery .teams-demo { --ground: #000; --paper: #f7f7ff; color-scheme: dark; }
 
-/* Grainy dunes. The soft ones stay still while the lower sections scroll over them. */
+/* Faint, grainy dunes under a veil of the page colour. The soft ones stay still while the lower sections scroll over them. */
 [data-theme="light"] .gallery {
-  --dunes-soft: url(/dunes-soft.webp) 50% calc((100svh - max(62.5vw, 100svh)) / 2) / max(100vw, 160svh) auto no-repeat;
+  --veil: linear-gradient(#e4cfa3a6, #e4cfa3a6);
+  --dunes-soft: var(--veil), url(/dunes-soft.webp) 50% calc((100svh - max(62.5vw, 100svh)) / 2) / max(100vw, 160svh) auto no-repeat;
   isolation: isolate;
 }
 [data-theme="light"] .gallery::before {
@@ -624,10 +625,11 @@ html[data-theme="light"]:has(.gallery) { background: #e4cfa3; }
 }
 [data-theme="light"] .gallery .sand { display: none; }
 [data-theme="light"] .gallery .surround { fill: url(#dunes) #e4cfa3; }
-[data-theme="light"] .gallery .stage { background: url(/dunes.webp) center/cover; }
+[data-theme="light"] .gallery #dunes image { opacity: .35; }
+[data-theme="light"] .gallery .stage { background: var(--veil), url(/dunes.webp) center/cover; }
 [data-theme="light"] .gallery :is(.cinema, #faq) { background: none; }
 [data-theme="light"] .gallery:not(:has(#recovery[data-blue])) header.solid:not(:has(nav.open)) { background: var(--dunes-soft), var(--ground); }
-[data-theme="light"] .gallery .closing { background: url(/dunes.webp) center/cover; }
+[data-theme="light"] .gallery .closing { background: var(--veil), url(/dunes.webp) center/cover; }
 [data-theme="light"] .gallery .recovery-stage[data-case="2"] { background: var(--dunes-soft), var(--ground); }
 [data-theme="light"] .gallery :is(#handoff dt, h1 span) { color: #63420f; }
 @media (max-width: 767px) {

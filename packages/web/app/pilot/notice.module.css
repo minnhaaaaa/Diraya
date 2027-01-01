@@ -89,7 +89,7 @@ body:has(.notice)::after { display: none; }
   color: #1d170c;
 }
 :global([data-theme="light"]) .masthead img { filter: brightness(0); }
-:global([data-theme="light"]) .masthead { background: linear-gradient(#e4cfa366, #e4cfa366), url(/dunes.webp) center/cover; }
+:global([data-theme="light"]) .masthead { background: linear-gradient(#e4cfa3c4, #e4cfa3c4), url(/dunes.webp) center/cover; }
 :global([data-theme="light"]) .notice { isolation: isolate; }
 :global([data-theme="light"]) .notice::before {
   content: "";
@@ -97,5 +97,5 @@ body:has(.notice)::after { display: none; }
   z-index: -1;
   inset: 0 0 auto;
   height: 100lvh;
-  background: linear-gradient(#f5ecd9c9, #f5ecd9c9), url(/dunes-soft.webp) center/cover;
+  background: linear-gradient(#f5ecd9ec, #f5ecd9ec), url(/dunes-soft.webp) center/cover;
 }
