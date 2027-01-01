@@ -3,6 +3,7 @@ import { cookies, headers } from "next/headers";
 import { setup } from "../api/setup";
 import { SetupScreen } from "./SetupScreen";
 import "./setup.css";
+import "./overview.css";
 
 export const dynamic = "force-dynamic";
 export const metadata = {

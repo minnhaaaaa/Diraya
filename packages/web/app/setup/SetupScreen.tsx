@@ -1,6 +1,7 @@
 import { Panels } from "./Panels";
 import { Playground } from "./Playground";
-import { ArrowsClockwise, Buildings, Globe, SignOut, SlidersHorizontal, StackSimple } from "@phosphor-icons/react/dist/ssr";
+import { Overview } from "./Overview";
+import { ArrowsClockwise, Buildings, Globe, SignOut, SlidersHorizontal } from "@phosphor-icons/react/dist/ssr";
 import { AdminRail } from "../admin/AdminRail";
 import type { SetupView } from "../api/setup";
 import { SaveSettingsButton, SettingsFields } from "./SettingsFields";
@@ -157,14 +158,11 @@ function AdminSetup({ admin, lang, editing }: { admin: Admin; lang: Language; ed
   );
   if (ready) return (
     <>
-      <h1>{t("Organisation rollout", "النشر في المؤسسة")}</h1>
+      <Overview admin={admin} ar={lang === "ar"} />
+      <h2>{t("Organisation rollout", "النشر في المؤسسة")}</h2>
       <div className="setup-panel">
         <TeamsInstallation admin={admin} lang={lang} />
       </div>
-      {sourcesUrl && <a className="setup-row" href={sourcesUrl}>
-        <StackSimple aria-hidden />{t("Manage sources", "إدارة المصادر")}
-        {admin.indexRequested && <small>{t("Check source sync", "التحقّق من المزامنة")}</small>}
-      </a>}
       {(work?.outlook || work?.gmail || work?.personalChats || work?.teamsMeetings || !!work?.chats?.length || !!work?.channels?.length || !!work?.slack?.length || !!work?.github?.length) && <p>{t(
         "Choose which approved private sources to enable in Manage sources.",
         "اختر المصادر الخاصة المعتمدة التي تريد تفعيلها في إدارة المصادر.",

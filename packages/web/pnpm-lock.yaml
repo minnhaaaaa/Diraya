@@ -26,6 +26,9 @@ importers:
       '@fontsource/archivo-black':
         specifier: ^6.0.0
         version: 6.0.0
+      '@fontsource/ibm-plex-sans-arabic':
+        specifier: ^6.0.1
+        version: 6.0.1
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -93,6 +96,9 @@ packages:
 
   '@fontsource/archivo-black@6.0.0':
     resolution: {integrity: sha512-cdJsNTgvP6RExNDE3mAhrbZ4sGH6a4ohMViL/AOSGJZdeph7xAAyjRkNthtAR2NRvAhhxnPDa8Mv9hJZe6UxTA==}
+
+  '@fontsource/ibm-plex-sans-arabic@6.0.1':
+    resolution: {integrity: sha512-kIe83ObTaSlSRWreIuRfvoOZ9HBltALKYBkKazYFjDkY/fwbtNEleiZ19aHZJwbasw1wL2dEf2yJ5IIPkAImUQ==}
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -880,6 +886,8 @@ snapshots:
   '@fontsource/anton@6.0.1': {}
 
   '@fontsource/archivo-black@6.0.0': {}
+
+  '@fontsource/ibm-plex-sans-arabic@6.0.1': {}
 
   '@img/colour@1.1.0':
     optional: true

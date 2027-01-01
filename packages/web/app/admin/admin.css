@@ -23,7 +23,9 @@ body:has(.diraya-setup, .ds-page)::after {
 }
 :is(.diraya-setup, .ds-page)[dir="rtl"] {
   font:
-    17px/1.75 Tahoma,
+    17px/1.75 "Plus Jakarta Sans Variable",
+    "IBM Plex Sans Arabic",
+    Tahoma,
     sans-serif;
 }
 :is(.diraya-setup, .ds-page) :focus-visible {

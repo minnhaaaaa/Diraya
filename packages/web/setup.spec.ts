@@ -336,6 +336,35 @@ const savedWork = {
   background: { actors: ["one@example.test"], until: "2098-06-14T08:00:00.000Z" },
 };
 
+test("the overview reports approved sources and links onward in English and Arabic", async ({ page }) => {
+  const { server, setupUrl, show } = await serveSetup();
+  try {
+    const ready = { ...connected, version: 2, phase: "active", appReady: true, workerReady: true, installRequested: true,
+      provider: "grok", model: "grok-test", site: "https://test.sharepoint.com", sourcesUrl: "/admin/sources",
+      installation: { state: "complete", verified: 4, pending: 0, skipped: 1, failed: 0, total: 5 },
+      workFeatures: { ...workFeatures, github: false },
+      work: { outlook: true, github: [{ id: "sample/handbook", label: "Handbook" }] } } satisfies SetupView;
+    await show(ready);
+    await page.goto(setupUrl + "?lang=en");
+    await expect(page.getByRole("heading", { level: 1, name: "Diraya is running" })).toBeVisible();
+    const state = (name: string) => page.locator(".overview-sources li").filter({ hasText: name });
+    await expect(page.locator(".overview-sources li")).toHaveCount(6);
+    for (const [name, label] of [["SharePoint", "Approved"], ["Outlook", "Approved"], ["GitHub", "Needs setup"], ["Teams", "Off"], ["Slack", "Off"], ["Gmail", "Off"]])
+      await expect(state(name)).toContainText(label);
+    await expect(page.locator(".overview-hero dd").nth(1)).toContainText("2");
+    await expect(page.locator(".overview-steps [data-done=true]")).toHaveCount(3);
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto(setupUrl + "?lang=ar");
+    await expect(page.getByRole("heading", { level: 1, name: "دراية تعمل الآن" })).toBeVisible();
+    await expect(state("GitHub")).toContainText("يحتاج إلى إعداد");
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
+    await page.getByRole("link", { name: "عرض الفريق" }).click();
+    await expect(page).toHaveURL(/lang=ar&panel=team/);
+  } finally {
+    server.disconnect();
+  }
+});
+
 test("new setups allow group collaboration without entering a chat, and saved settings reopen in Arabic", async ({ page }) => {
   const { server, setupUrl, show } = await serveSetup();
   try {

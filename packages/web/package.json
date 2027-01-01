@@ -16,6 +16,7 @@
     "@fontsource-variable/plus-jakarta-sans": "^6.0.0",
     "@fontsource/anton": "^6.0.1",
     "@fontsource/archivo-black": "^6.0.0",
+    "@fontsource/ibm-plex-sans-arabic": "^6.0.1",
     "@phosphor-icons/react": "^2.1.10",
     "@tailwindcss/postcss": "^4.3.5",
     "jose": "6.3.1",
