@@ -18,7 +18,7 @@ type Work = {
   decision: string | null;
 };
 type Item = Work & { waiting: boolean };
-type Activity = {
+export type Activity = {
   actor: string;
   at: Date;
   item: string | null;

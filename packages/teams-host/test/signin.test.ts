@@ -2984,12 +2984,45 @@ test("an employee invites one colleague and privately reviews mail on shared wor
   await submit("earlier", earlier);
   assert.match(w.text(), /14 March/);
   assert.ok(button(w, "publish"));
+  const meaning = "سيصل الطلب يوم الخميس.";
+  const decoy = "The supplier agreement delivery date is a column title.";
+  w.state.destination = path => path === "/v1.0/me/messages/mail" ? Response.json({
+    id: "mail", subject: "Review", body: { contentType: "text", content: decoy + "\n" + meaning },
+    changeKey: "v2", isDraft: false, receivedDateTime: "2026-12-01T00:00:00Z",
+    webLink: "https://outlook.office.com/mail/mail", hasAttachments: false,
+  }) : undefined;
+  const batches: string[][] = [];
+  const model: Models = w.models;
+  model.embed = async (texts, kind) => {
+    batches.push(texts);
+    return texts.map(text => kind === "query" || text === meaning ? [1, 0] : [0, 1]);
+  };
   await submit("mail", review);
-  assert.match(w.text(), /14 March/);
+  assert.ok(w.text().includes(meaning), w.text());
+  assert.ok(!w.text().includes(decoy));
+  assert.ok(batches.flat().includes(meaning) && batches.flat().includes(decoy));
+  assert.doesNotMatch(JSON.stringify(batches), /Review|T00:00/);
   const publish = button(w, "publish");
   assert.equal((await w.db.query("SELECT 1 FROM assignment_findings WHERE shared_at IS NOT NULL")).rows.length, 0);
   await submit("publish", publish);
   assert.equal((await w.db.query("SELECT 1 FROM assignment_findings WHERE shared_at IS NOT NULL")).rows.length, 1);
   await submit("stale", review);
-  assert.doesNotMatch(w.text(), /14 March/);
+  assert.ok(!w.text().includes(meaning));
+  const message = (id: string, text: string) => w.post({
+    ...w.envelope(omar, id), type: "message", text: "<at>Diraya</at> " + text,
+    conversation: { id: room, conversationType: "groupChat", tenantId: tenant },
+    entities: [{ type: "mention", text: "<at>Diraya</at>", mentioned: { id: "28:" + appId } }],
+  });
+  await message("arrival", "When can we expect it?");
+  assert.ok(w.modelInput.includes(meaning));
+  await w.ask(sara, "history-menu", "/share");
+  await submit("joined-history", nested("shared-history"));
+  assert.ok(w.text().includes(meaning), w.text());
+  assert.match(w.text(), /When can we expect it/);
+  assert.match(w.text(), /teams.microsoft.com.+message-/);
+  await select(w, "outlook", []);
+  await w.ask(sara, "revoke-menu", "/share");
+  await submit("revoked", nested("shared-history"));
+  assert.ok(!w.text().includes(meaning));
+  assert.doesNotMatch(w.text(), /outlook.office.com|Review/);
 });

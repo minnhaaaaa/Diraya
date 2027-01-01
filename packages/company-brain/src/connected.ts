@@ -3,7 +3,7 @@ import type { Passage } from "./collaboration.ts";
 import type { Request } from "./types.ts";
 import { MAX_BYTES, extractPages } from "./pdf.ts";
 import { readableText } from "./ranking.ts";
-import { mailCandidates, mailWindow, type Envelope, type MailFolder } from "./mail-search.ts";
+import { mailCandidates, mailWindow, type RecentRanker, type Envelope, type MailFolder } from "./mail-search.ts";
 
 export type ExternalSource = "gmail" | "slack";
 export type EmployeeGrant = {
@@ -220,7 +220,7 @@ export function connectedMessages(ctx: Context) {
 
   // Gmail lists IDs only. One bounded metadata batch avoids opening dozens
   // of entire bodies or treating the first few IDs as the best matches.
-  async function googleCandidates(ids: string[], folder: string, question: string, query: string) {
+  async function googleCandidates(ids: string[], folder: string, question: string, query: string, recent?: RecentRanker) {
     if (ids.length <= 6) return ids;
     const boundary = "diraya_" + crypto.randomUUID();
     const participant = folder === "sent" ? "To" : "From";
@@ -255,7 +255,7 @@ export function connectedMessages(ctx: Context) {
       rows.push({ id, subject: header(row.payload, "subject"), participants: header(row.payload, participant.toLowerCase()),
         preview: row.snippet });
     }
-    return mailCandidates(rows, question, query);
+    return recent ? recent(rows) : mailCandidates(rows, question, query);
   }
 
   async function google(ref: Reference, query?: string) {
@@ -441,10 +441,10 @@ export function connectedMessages(ctx: Context) {
       }
     return hits;
   }
-  async function search(query: string, includeAttachments = true, folder?: MailFolder, question = "") {
+  async function search(query: string, includeAttachments = true, folder?: MailFolder, question = "", recent?: RecentRanker) {
     const hits: ExternalHit[] = [];
     if (source === "gmail") {
-      need(query || folder);
+      need(query || folder || (recent && !includeAttachments));
       const params = new URLSearchParams({ maxResults: String(mailWindow), includeSpamTrash: "false" });
       if (query) params.set("q", '"' + query + '"');
       if (folder) {
@@ -459,7 +459,7 @@ export function connectedMessages(ctx: Context) {
         need(typeof row?.id === "string" && /^[\w-]+$/u.test(row.id));
         ids.add(row.id);
       }
-      const messages = await googleCandidates([...ids], folder ?? "", question, query);
+      const messages = await googleCandidates([...ids], folder ?? "", question, query, recent);
       // Attachment processing can already fill the evidence budget with one
       // message. Keep that path serial and stop as soon as the budget is met.
       if (config.authorizeFile && includeAttachments) {

@@ -3,7 +3,9 @@ import type { AssignmentRef, PrivateChat } from "./assignments.ts";
 import type { Answer, Citation } from "./index.ts";
 import { evidenceDrives, sourceLock, type Database, type SQL } from "./db.ts";
 import { isMessageKey, lockMessages } from "./messages.ts";
-import { readableText, keywords } from "./ranking.ts";
+import { mailShortlist } from "./mail-search.ts";
+import { readMessages } from "./connected.ts";
+import { readableText } from "./ranking.ts";
 import {
   canChange,
   isWorkChange,
@@ -12,6 +14,7 @@ import {
   visibleWork,
   workChange,
   type WorkChange,
+  type Activity,
 } from "./progress.ts";
 import type { Request } from "./types.ts";
 import { consumeInput, type InputClaim, type InputService } from "./clarifications.ts";
@@ -99,11 +102,13 @@ export type Passage = Citation & {
   schedule?: { start: number; end: number };
 };
 export type Reader = {
+  semantic?: (request: Request, question: string, texts: string[], check: () => Promise<void>) => Promise<number[]>;
   mailbox?: (
     request: Request,
     source: Mailbox,
     query: string,
     check: () => Promise<void>,
+    recent?: boolean,
   ) => Promise<Map<string, Passage>>;
   discover?: Discover;
   activeSpecialists?: ActiveSpecialists;
@@ -328,11 +333,16 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       // An earlier audience's approval never travels to a new chat.
       await tx.query("DELETE FROM assignment_work WHERE tenant=$1 AND assignment=$2", [tenant, group.id]);
       await tx.query(
-        `UPDATE assignment_group_events SET summary_action=NULL,work_id=NULL
-        WHERE tenant=$1 AND assignment=$2 AND summary_action IS NOT NULL`,
+        `UPDATE assignment_group_events SET summary_action=NULL,work_id=NULL,history=NULL
+        WHERE tenant=$1 AND assignment=$2 AND (summary_action IS NOT NULL OR history IS NOT NULL)`,
         [tenant, group.id],
       );
       await tx.query("DELETE FROM assignment_findings WHERE tenant=$1 AND assignment=$2", [tenant, group.id]);
+      await tx.query(
+        `INSERT INTO assignment_group_events(tenant,assignment,actor,activity,action,version,fingerprint,history)
+         VALUES($1,$2,$3,$4,'start',$5,$6,$7)`,
+        [tenant, group.id, actor, JSON.stringify(["start", token]), result.rows[0].version,
+         fingerprint(group.objective), JSON.stringify({ text: group.objective })]);
       return result.rows[0];
     });
   }
@@ -450,12 +460,13 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     return page;
   }
 
-  async function* visibleFindings(s: Session) {
+  async function* visibleFindings(s: Session, ids?: string[]) {
     if (s.group.status === "cancelled") return;
     const { rows } = await db.query<Finding>(
       `SELECT id,actor,passage,origin,preferred,mail_excerpt,fingerprint,shared_at AS "sharedAt" FROM assignment_findings
-       WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL ORDER BY shared_at,id`,
-      [tenant, s.group.id],
+       WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL
+         AND ($3::uuid[] IS NULL OR id=ANY($3)) ORDER BY shared_at,id`,
+      [tenant, s.group.id, ids ?? null],
     );
     for (const finding of rows) {
       const citation = await disclose(s, finding);
@@ -480,6 +491,108 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     await s.checkAudience();
     const { purpose: _, ...shared } = s.group;
     return { ...shared, findings, ...changes };
+  }
+
+  // The authenticated host supplies only the Teams delivery IDs. Evidence
+  // and text come from the completed turn, never from an adaptive card.
+  type History = {
+    text?: string;
+    reply?: string;
+    proof?: EvidenceKeys;
+    findings?: string[];
+    target?: string;
+  };
+  const pending = new WeakMap<Answer, { ref: SharedRef; history: History; accessForTurn: Access }>();
+  function remember(s: Session, result: Answer, question: string, receipt?: AnswerReceipt, ids?: string[]) {
+    if (kind !== "group") return;
+    const history: History = { text: question };
+    if (ids?.length) history.findings = ids;
+    else if (receipt?.evidence.length && !receipt.evidence.some(isMessageKey)) {
+      const { evidence, origins, preferred } = receipt;
+      history.proof = { evidence, origins, preferred };
+    } else if (result.status !== "insufficient_evidence") return;
+    pending.set(result, { ref: refOf(s.group), history, accessForTurn: s.a });
+  }
+
+  async function delivered(result: Answer, activity: string, reply: string) {
+    const turn = pending.get(result);
+    if (!turn) return;
+    valid(activity);
+    valid(reply);
+    const { ref, history, accessForTurn } = turn;
+    if (!history.text || !await screened(accessForTurn, history.text)) return;
+    await db.transaction(async tx => {
+      await lock(tx, ref);
+      await tx.query(
+        `INSERT INTO assignment_group_events(tenant,assignment,actor,activity,action,version,fingerprint,history)
+         SELECT tenant,assignment,$3,$4,'question',version,$5,$6 FROM assignment_groups
+         WHERE tenant=$1 AND assignment=$2 AND version=$7 AND destination=$8 AND $3=ANY(audience)
+         ON CONFLICT DO NOTHING`,
+        [tenant, ref.id, actor, activity, fingerprint(history), JSON.stringify({ ...history, reply }),
+         ref.version, conversation]);
+    });
+    pending.delete(result);
+  }
+
+  async function history(ref: SharedRef, cursor?: string) {
+    const s = await session(ref.id, "read", refOf(ref));
+    // Plain question pages need no access to unrelated contributors' mail.
+    let work: Awaited<ReturnType<typeof sharedWork>> | undefined;
+    const published = new Map<string, Passage>();
+    const size = 4;
+    type Row = { actor: string; stamp: string; cursor: string; item: string | null;
+      label: Activity["action"] | "start" | "question" | "publish"; detail: History | null };
+    const entries: { actor: string; at: string; label: Row["label"]; text?: string;
+      reply?: string; target?: string; item?: string; evidence: Passage[] }[] = [];
+    let after = cursor ?? null;
+    let lastVisible: string | undefined;
+    let next: string | undefined;
+    // A revoked entry never appears as a count, placeholder, title or link.
+    while (true) {
+      const { rows } = await db.query<Row>(
+        `SELECT actor,created_at::text AS stamp,timeline_id AS cursor,work_id AS item,
+          coalesce(summary_action,action) AS label,history AS detail
+         FROM assignment_group_events WHERE tenant=$1 AND assignment=$2
+         AND (history IS NOT NULL OR summary_action IS NOT NULL)
+         AND ($3::uuid IS NULL OR (created_at,actor,activity)>(
+           SELECT created_at,actor,activity FROM assignment_group_events
+            WHERE tenant=$1 AND assignment=$2 AND timeline_id=$3))
+         ORDER BY created_at,actor,activity LIMIT $4`,
+        [tenant,ref.id,after,size+1]);
+      for (const row of rows) {
+        after = row.cursor;
+        const { text, reply, target, proof, findings: ids } = row.detail ?? {};
+        if (row.item && !work) {
+          work = await sharedWork(s);
+          for (const f of work.findings) published.set(f.id, f.citation);
+        }
+        if (row.item && !work?.items.has(row.item)) continue;
+        if (text && !await screened(s.a, text)) continue;
+        let evidence: Passage[] = [];
+        if (ids) {
+          if (!work && ids.some(id => !published.has(id))) {
+            for await (const { finding, citation } of visibleFindings(s, ids)) published.set(finding.id, citation);
+          }
+          if (!ids.every(id => published.has(id))) continue;
+          evidence = ids.map(id => published.get(id)!);
+        }
+        if (proof) {
+          evidence = await reader.reopen(s.request(true), text!, proof, s.check).catch(() => []);
+          if (evidence.length !== proof.evidence.length ||
+              !(await Promise.all(evidence.map(page => screenPage(s, page)))).every(Boolean)) continue;
+        }
+        if (entries.length === size) {
+          next = lastVisible;
+          break;
+        }
+        lastVisible = row.cursor;
+        entries.push({ actor: row.actor, at: row.stamp, label: row.label, text, reply, target,
+          item: row.item ? work?.items.get(row.item)?.title : undefined, evidence });
+      }
+      if (next || rows.length <= size) break;
+    }
+    await s.checkAudience();
+    return { entries, next, destination: s.group.destination, objective: s.group.objective, audience: s.group.audience };
   }
 
   async function run(s: Session, question: string, finding?: Finding, selected?: Passage) {
@@ -528,6 +641,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       for (const claim of result.claims) requireAccess(await screened(s.a, claim.statement));
     // Mail, linked sources and authority decisions require separate proof.
     if (!checkedForDelivery) await checkAudience();
+    remember(s, result, question, receipt, finding ? [finding.id] : undefined);
     return { result, receipt };
   }
 
@@ -541,25 +655,29 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     const { rows } = await db.query<Finding>(
       `SELECT id,actor,passage,origin,preferred,mail_excerpt,fingerprint FROM assignment_findings
        WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL AND mail_excerpt IS NOT NULL
-       ORDER BY shared_at DESC,id LIMIT 8`, [tenant, ref.id]);
+       ORDER BY shared_at DESC,id`, [tenant, ref.id]);
     const candidates = rows.filter(row => row.mail_excerpt && sources.includes(row.mail_excerpt.source));
-    const words = new Set(keywords(question));
-    const available = await Promise.all(candidates.map(async row => {
+    const rank = reader.semantic;
+    const available = await readMessages(candidates, async row => {
       const page = await disclose(s, row);
       if (!page?.sharedExcerpt || fingerprint(page) !== row.fingerprint) return;
-      const overlap = [...new Set(keywords(page.quote))].filter(word => words.has(word)).length;
-      if (overlap) return { row, page, overlap };
-    }));
-    const selected = available.filter(c => c !== undefined).sort((a,b) => b.overlap - a.overlap);
-    if (selected.length) {
-      const checkAudience = async () => {
+      return { row, page };
+    });
+    const visible = available.filter(c => c !== undefined);
+    if (visible.length && rank) {
+      const recheck = async (selected: typeof visible) => {
         await s.checkAudience();
-        await Promise.all(selected.map(async ({ row }) => {
+        await readMessages(selected, async ({ row }) => {
           const page = await disclose(s, row);
           requireAccess(page && fingerprint(page) === row.fingerprint);
-        }));
+        });
         await s.check();
       };
+      const scores = await rank(s.request(true), question, visible.map(v => v.page.quote), () => recheck(visible));
+      const selected = visible.map((v, i) => ({ ...v, score: scores[i]! }))
+        .filter(v => v.score > 0).sort((a, b) => b.score - a.score).slice(0, mailShortlist);
+      if (!selected.length) return (await run(s, question)).result;
+      const checkAudience = () => recheck(selected);
       const result = await reader.answer(s.request(true), question, {
         evidence: [], origins: {}, preferred: [], check: s.check, checkAudience,
         // Each range has a separate key even when two excerpts refer to one email.
@@ -568,6 +686,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       if (result.status === "answered") {
         for (const claim of result.claims) requireAccess(await screened(s.a, claim.statement));
         await checkAudience();
+        remember(s, result, question, undefined, selected.map(v => v.row.id));
         return result;
       }
     }
@@ -576,8 +695,8 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
 
   // Only the original owner can offer a citation from their earlier answer.
   // Reopen it for the entire group, then require the normal publication preview.
-  async function previewEarlier(ref: SharedRef) {
-    requireAccess(kind === "personal");
+  async function previewEarlier(ref: SharedRef, offset = 0) {
+    requireAccess(kind === "personal" && Number.isSafeInteger(offset) && offset >= 0);
     const s = await session(ref.id, "propose", refOf(ref));
     const { rows: [revision] } = await db.query<EvidenceKeys & { steps: import("./runs.ts").Checkpoint[] | null }>(
       `SELECT r.evidence,r.evidence_origins AS origins,r.evidence_preferred AS preferred,run.steps
@@ -588,15 +707,24 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
        ORDER BY run.policy_revision LIMIT 1`,
       [tenant, ref.id, actor, conversation, ref.revision]);
     requireAccess(revision && s.group.status === "active");
-    const saved = revision.evidence.length ? revision :
-      revision.steps?.find(step => step.status === "verified" && step.proof?.evidence.length)?.proof;
-    requireAccess(saved);
-    for (const passage of saved.evidence) {
-      if (isMessageKey(passage)) continue;
-      const proof = { passage, origin: saved.origins[passage] ?? null, preferred: saved.preferred };
-      const citation = await disclose(s, proof);
-      if (citation) return saveFinding(s, proof, citation);
+    const saved: EvidenceKeys[] = [revision];
+    for (const step of revision.steps ?? []) if (step.status === "verified" && step.proof) saved.push(step.proof);
+    const { rows } = await db.query<{ passage: string }>(
+      "SELECT passage FROM assignment_findings WHERE tenant=$1 AND assignment=$2 AND shared_at IS NOT NULL",
+      [tenant, ref.id]);
+    const seen = new Set(rows.map(row => row.passage));
+    let position = 0;
+    let current: { proof: Proof; citation: Passage } | undefined;
+    for (const record of saved) for (const passage of record.evidence) {
+      if (isMessageKey(passage) || seen.has(passage)) continue;
+      seen.add(passage);
+      const proof = { passage, origin: record.origins[passage] ?? null, preferred: record.preferred };
+      const citation = await disclose(s, proof).catch(() => undefined);
+      if (!citation || position++ < offset) continue;
+      if (current) return { ...await saveFinding(s, current.proof, current.citation), next: offset + 1 };
+      current = { proof, citation };
     }
+    if (current) return { ...await saveFinding(s, current.proof, current.citation), next: undefined };
     throw new Error(unavailable);
   }
 
@@ -616,7 +744,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     valid(findingId);
     // An explicit follow-up sees the one shared passage, never its author's question.
     const { rows } = await db.query<Finding>(
-      `SELECT actor,passage,origin,preferred,mail_excerpt,fingerprint
+      `SELECT id,actor,passage,origin,preferred,mail_excerpt,fingerprint
       FROM assignment_findings WHERE tenant=$1 AND assignment=$2 AND id::text=$3 AND shared_at IS NOT NULL`,
       [tenant, s.group.id, findingId],
     );
@@ -644,10 +772,10 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     return saveFinding(s, proof, citation);
   }
 
-  async function lookupMail(s: Session, source: Mailbox, query: string) {
+  async function lookupMail(s: Session, source: Mailbox, query: string, recent = false) {
     requireAccess(kind === "personal" && reader.mailbox && s.group.status === "active");
     requireAccess(
-      typeof query === "string" &&
+      recent || typeof query === "string" &&
         query.length <= 160 &&
         /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'_@-]*$/u.test(query) &&
         !/\b(?:AND|OR|NOT|NEAR)\b/u.test(query),
@@ -657,7 +785,7 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       await mailboxAccess(s, actor, source, "search");
     };
     await check();
-    const hits = await reader.mailbox(s.request(false), source, query, check);
+    const hits = await reader.mailbox(s.request(false), source, query, check, recent);
     await check();
     return [...hits]
       .filter(([, page]) => page.source === source && !page.attachment)
@@ -667,6 +795,51 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
         page,
       }));
   }
+  // No provider phrase filter. Only a signed private review can open this
+  // bounded recent window. Reopen the exact versions before inference.
+  async function suggestMailbox(ref: SharedRef, sources: readonly Mailbox[]) {
+    const s = await session(ref.id, "propose", refOf(ref));
+    requireAccess(kind === "personal" && reader.semantic && s.group.status === "active");
+    const results = await Promise.allSettled([...new Set(sources)].map(async source => {
+      const hits = await lookupMail(s, source, s.group.objective, true);
+      return hits.map(hit => ({ ...hit, source }));
+    }));
+    const hits = results.flatMap(r => r.status === "fulfilled" ? r.value : []);
+    const segments = new Intl.Segmenter(undefined, { granularity: "sentence" });
+    const candidates = hits.flatMap(hit => {
+      // Both connectors place the subject immediately before the body. Gmail
+      // may omit the date. Keep offsets in the original screened message.
+      const { quote, title } = hit.page;
+      const header = title + "\n";
+      const position = quote.startsWith(header) ? 0 : quote.indexOf("\n" + header) + 1;
+      if (!quote.startsWith(header, position)) return [];
+      const start = position + header.length;
+      return Array.from(segments.segment(quote.slice(start)), part => ({
+        hit, quote: part.segment.trim(), at: start + part.index + part.segment.length - part.segment.trimStart().length,
+      })).filter(c => c.quote && c.quote.length <= 500);
+    });
+    if (!candidates.length) return;
+    const check = async () => {
+      await s.checkAudience();
+      for (const source of new Set(hits.map(hit => hit.source))) await mailboxAccess(s, actor, source, "search");
+    };
+    const scores = await reader.semantic(s.request(false), s.group.objective, candidates.map(c => c.quote), async () => {
+      await check();
+      const pages = await reader.reopen(s.request(false), s.group.objective,
+        { evidence: hits.map(h => h.passage), origins: {}, preferred: [] }, check);
+      requireAccess(pages.length === hits.length && pages.every((p,i) => p.quote === hits[i]!.page.quote));
+    });
+    const [best] = candidates.map((c,i) => ({ ...c, score: scores[i]! })).filter(c => c.score > 0)
+      .sort((a,b) => b.score - a.score);
+    if (!best) return;
+    const { hit, quote } = best;
+    const proof: Proof = { actor, passage: hit.passage, origin: null, preferred: [],
+      mail_excerpt: { source: hit.source, at: best.at, length: quote.length } };
+    const citation = await disclose(s, proof);
+    requireAccess(citation && citation.quote === quote);
+    return { source: hit.source, draft: await saveFinding(s, proof, citation) };
+  }
+
   async function searchMailbox(ref: SharedRef, source: Mailbox, query: string) {
     const s = await session(ref.id, "propose", refOf(ref));
     return (await lookupMail(s, source, query)).map(({ choice, page }) => ({ choice, page }));
@@ -861,9 +1034,11 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
       const label =
         action === "publish" || action === "withdraw" ? null : action === "update" ? edit.state : action;
       const event = await tx.query(
-        `INSERT INTO assignment_group_events(tenant,assignment,actor,activity,action,version,fingerprint,summary_action,work_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING version`,
-        [tenant, g.id, actor, activity, action, updated.version, signature, label, item],
+        `INSERT INTO assignment_group_events(tenant,assignment,actor,activity,action,version,fingerprint,summary_action,work_id,history)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING RETURNING version`,
+        [tenant, g.id, actor, activity, action, updated.version, signature, label, item,
+          action === "withdraw" ? null : JSON.stringify({ text: work?.text, target,
+            findings: action === "publish" ? [edit.finding] : undefined })],
       );
       requireAccess(event.rows.length);
       if (action === "cancel")
@@ -994,10 +1169,13 @@ export function collaboration(db: Database, tenant: string, reader: Reader, opti
     preview,
     confirm,
     summary,
+    history,
+    delivered,
     ask,
     askTogether,
     previewEarlier,
     previewFinding,
+    suggestMailbox,
     searchMailbox,
     previewMailbox,
     change,

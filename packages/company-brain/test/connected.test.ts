@@ -47,6 +47,7 @@ test("connected message retrieval and private contributions", async (t) => {
   await enable("outlook", [mail]);
   const logs: string[] = [],
     seen: string[][] = [];
+  let recentReview = false;
   let gmailVersion = "one",
     slackVersion = "",
     access = true,
@@ -62,7 +63,7 @@ test("connected message retrieval and private contributions", async (t) => {
     if (url.hostname === "gmail.googleapis.com") {
       assert.match(header, /^Bearer gmail-(peer|owner)$/);
       if (url.pathname.endsWith("/messages")) {
-        assert.equal(url.searchParams.get("q"), '"rank fusion"');
+        assert.equal(url.searchParams.get("q"), recentReview ? null : '"rank fusion"');
         return Response.json({ messages: [{ id: "mail1" }] });
       }
       if (url.pathname.endsWith("/attachments/pdf"))
@@ -169,7 +170,7 @@ test("connected message retrieval and private contributions", async (t) => {
   const models: Models = {
     space: "test",
     dimensions: 2,
-    embed: async () => [],
+    embed: async texts => texts.map(() => [1, 0]),
     plan: async () => [{ tool, question: target, query, dependencies: [] }],
     generate: async (_, pages) => {
       seen.push(pages.map((p) => p.text));
@@ -273,6 +274,11 @@ test("connected message retrieval and private contributions", async (t) => {
         await assert.rejects(group.searchMailbox(ref, source, query));
         await assert.rejects(owner.searchMailbox(ref, source, query));
         allowFile = true;
+        recentReview = true;
+        const suggestion = await other.suggestMailbox(ref, [source]);
+        recentReview = false;
+        assert.equal(suggestion?.draft.citation.quote, fact);
+        assert.equal(suggestion?.source, source);
         const { choice } = (await other.searchMailbox(ref, source, query))[0]!;
         assert.ok(logs.slice(before).every((l) => !l.includes("/attachments/")));
         allowFile = false;
@@ -302,6 +308,8 @@ test("connected message retrieval and private contributions", async (t) => {
         );
         const automatic = await group.askTogether(ref, target, [source]);
         assert.equal(automatic.status, "answered");
+        await group.delivered(automatic, "reply-" + source, "original-" + source);
+        assert.ok((await group.history(ref)).entries.some(e => e.reply === "original-" + source));
         assert.deepEqual(seen.at(-1), [fact]);
         const answer = await group.ask(ref, target, preview.id);
         assert.equal(answer.status, "answered");
@@ -315,6 +323,7 @@ test("connected message retrieval and private contributions", async (t) => {
         await assert.rejects(group.summary(ref.id));
         members = [actor, peer];
         allowShare = false;
+        assert.deepEqual((await group.history(ref)).entries.map(e => e.label), ["start"]);
         assert.equal((await group.summary(ref.id)).findings.length, 0);
         allowShare = true;
         access = false;

@@ -183,7 +183,7 @@ export function createSetup(options: Options, registry: Pick<Registry,"get"|"sav
         canInstall: !!options.manifest, installRequested: !!c?.teams, installation: row?.installation,
         freeAvailable: !!options.freeAvailable, embeddingProvider: c?.embeddingProvider,
         workFeatures: options.profile && { ...workFeatures(options.profile, options.connections),
-          invitations: !!options.manifest }, work: c?.work?.options,
+          ...(options.manifest ? { invitations: true } : {}) }, work: c?.work?.options,
         provider: c?.provider, model: c?.model, site: c?.site, audience: c?.audience,
         employees: c?.employees.map(e => e.upn).join("\n"), retentionDays: c?.retentionDays,
         sites: row && !c ? await suggestedSites(session.access, request).catch(() => []) : [],

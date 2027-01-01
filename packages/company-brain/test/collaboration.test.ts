@@ -250,6 +250,48 @@ test("multiplayer collaboration in one durable assignment", async (t) => {
     drive: library.drive,
     question: privateQuestion,
   });
+  await t.test("shared timeline pages delivered turns and edits, with live source and roster checks", async () => {
+    const fresh = await memory().start("timeline", brief, null);
+    const invitation = await privateOwner().preview(fresh, destination, people);
+    let ref = await privateOwner().confirm(invitation.token);
+    const room = client(owner);
+    const unsent = await room.ask(ref, commonQuestion);
+    assert.equal(unsent.status, "answered");
+    assert.equal((await privatePeer().history(ref)).entries.length, 1);
+    for (let n = 0; n < 7; n++) {
+      const answer = await room.ask(ref, commonQuestion);
+      await room.delivered(answer, "turn-" + n, "reply-" + n);
+      await room.delivered(answer, "turn-" + n, "repeat");
+    }
+    ref = await room.change(ref, "open", { kind: "add", text: "Initial scope" });
+    const item = (await room.summary(ref.id)).work[0]!.id;
+    ref = await room.change(ref, "fix", { kind: "correct", item, text: "Revised scope" });
+    async function all() {
+      const entries = [];
+      let cursor: string | undefined;
+      do {
+        const page = await privatePeer().history(ref, cursor);
+        entries.push(...page.entries);
+        cursor = page.next;
+      } while (cursor);
+      return entries;
+    }
+    const visible = await all();
+    assert.deepEqual(visible.filter(e => e.reply).map(e => e.reply), Array.from({length:7}, (_,i) => "reply-" + i));
+    assert.deepEqual(visible.slice(-2).map(e => e.text), ["Initial scope", "Revised scope"]);
+    assert.doesNotMatch(JSON.stringify(visible), /hidden instruction|private purpose/);
+    forbid = "guide/peer";
+    assert.equal((await all()).filter(e => e.reply).length, 0);
+    forbid = "";
+    roster.push(third);
+    await assert.rejects(privatePeer().history(ref), denied);
+    const changed = await privateOwner().preview(fresh, destination, roster);
+    ref = await privateOwner().confirm(changed.token);
+    assert.deepEqual((await all()).map(e => e.text), [objective]);
+    roster = [...people];
+    await memory().remove(fresh);
+  });
+
   const preview = () => privateOwner().preview(task, destination, people);
   let shared: SharedRef;
   await t.test(

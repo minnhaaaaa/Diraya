@@ -1,3 +1,5 @@
+import { rankRecentMail, type RecentRanker } from "./mail-search.ts";
+import { semanticScores } from "./ranking.ts";
 import { validatedPlan } from "./planning.ts";
 import { directMessageClaim } from "./messages.ts";
 import { attendanceClaim, scheduleClaim } from "./meetings.ts";
@@ -855,14 +857,28 @@ export function companyBrain({
     sources,
     capabilityDiscovery(db, open, models, !!graph && !!conflictResolution?.authority, messages),
   );
-  const collaborate = (options: CollaborationOptions) =>
-    collaboration(
+  const collaborate = (options: CollaborationOptions) => {
+    let embeddingCalls = 0;
+    const semantic: NonNullable<Reader["semantic"]> = async (request, question, texts, check) => {
+      if (!orchestration || !(await permittedText(question, "question"))) throw new Error("Invalid search");
+      for (const text of texts) if (!(await permittedText(text, "page"))) throw new Error("Invalid excerpt");
+      return semanticScores(models, question, texts, async () => {
+        await check();
+        await guard("read", request);
+        await guard("generate", request);
+      }, async () => {
+        const policy = executionLimits(await orchestration(Object.freeze({ ...scope }), request), request);
+        if (++embeddingCalls > policy.maxModelCalls) throw new Error("Search allowance exhausted");
+      });
+    };
+    return collaboration(
       db,
       scope.tenant,
       {
         answer,
         reopen,
-        mailbox: async (request, source, query, check) => {
+        semantic,
+        mailbox: async (request, source, query, check, recent) => {
           if (!messages || !orchestration || !(await permittedText(query, "question")))
             throw new Error("Mailbox unavailable");
           const allowed = async () => {
@@ -876,7 +892,12 @@ export function companyBrain({
           };
           const stamp = await messages.available(source, request, allowed);
           if (!stamp) throw new Error("Mailbox unavailable");
-          const pages = await messages.search(source, request, allowed, query, stamp, false);
+          const shortlist: RecentRanker | undefined = recent ? rows =>
+            rankRecentMail(rows, text => permittedText(text, "page"), texts => semantic(request, query, texts, async () => {
+              if (await messages.available(source, request, allowed) !== stamp) throw new Error("Mailbox unavailable");
+            })) : undefined;
+          const pages = await messages.search(source, request, allowed, recent ? "" : query, stamp, false,
+            undefined, false, "", shortlist);
           if ((await messages.available(source, request, allowed)) !== stamp)
             throw new Error("Mailbox unavailable");
           return pages;
@@ -888,6 +909,7 @@ export function companyBrain({
       },
       options,
     );
+  };
   const background = (options: BackgroundOptions) =>
     backgroundService(
       {

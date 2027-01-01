@@ -108,6 +108,32 @@ export function chunkPages(pages: readonly string[]): Passage[] {
   return chunks;
 }
 
+// The provider may use different encoders for queries and passages. Compare
+// only validated vectors from the same configured model, never across tenants.
+export async function semanticScores(models: Pick<import("./types.ts").Models, "embed" | "dimensions">,
+  question: string, texts: string[], check: () => Promise<void>, reserve: () => Promise<void>) {
+  if (!texts.length) return [];
+  await check();
+  await reserve();
+  const queries = await models.embed([question], "query");
+  validateVectors(queries, models.dimensions, 1);
+  const query = queries[0]!;
+  const norm = (v: number[]) => Math.sqrt(v.reduce((sum, x) => sum + x * x, 0));
+  const length = norm(query);
+  const scores: number[] = [];
+  for (let i = 0; i < texts.length; i += 32) {
+    const batch = texts.slice(i, i + 32);
+    await check();
+    await reserve();
+    const vectors = await models.embed(batch, "passage");
+    validateVectors(vectors, models.dimensions, batch.length);
+    for (const vector of vectors)
+      scores.push(vector.reduce((sum, x, j) => sum + x * query[j]!, 0) / (length * norm(vector)));
+  }
+  await check();
+  return scores;
+}
+
 export function validateVectors(vectors: number[][], size: number, count: number) {
   if (
     vectors.length !== count ||

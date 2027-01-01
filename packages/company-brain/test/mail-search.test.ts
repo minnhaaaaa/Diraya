@@ -5,7 +5,8 @@ import { openingIntent } from "../src/intake.ts";
 import { requestedSource } from "../src/planning.ts";
 import type { Database } from "../src/db.ts";
 import type { EmployeeGrant } from "../src/connected.ts";
-import { mailCandidates, mailboxPath, mailWindow } from "../src/mail-search.ts";
+import { semanticScores } from "../src/ranking.ts";
+import { rankRecentMail, mailCandidates, mailboxPath, mailWindow } from "../src/mail-search.ts";
 
 const tenant = "test", actor = "reader";
 const request = { actor, audience: [actor], assignment: "work", assignmentRevision: "1", purpose: "answer" };
@@ -202,4 +203,28 @@ test("only a semantic Outlook action can request a picker and the model cannot s
     { recipient: "anyone@example.com" }, { parts: [{ role: "objective", text: "Send something else." }] }])
     assert.throws(() => openingIntent(message, { ...action, ...changed }));
   assert.equal(openingIntent(message, { intent: "action", parts }).parsed?.interpretation.mailChoice, undefined);
+});
+
+test("semantic metadata selection considers the whole window without exposing rejected text", async () => {
+  const rows = Array.from({length: mailWindow}, (_, i) => ({ id: String(i), preview: "duplicate wording" }));
+  rows[0]!.preview = "excluded";
+  rows.at(-1)!.preview = "وصلت الشحنة";
+  const selected = await rankRecentMail(rows, async text => text !== "excluded", async texts => {
+    assert.ok(!texts.includes("excluded"));
+    return semanticScores({ dimensions: 2, embed: async (batch, kind) =>
+      batch.map(x => kind === "query" || x === rows.at(-1)!.preview ? [0, 3] : [8, 0]) },
+      "Has it been delivered?", texts, async () => {}, async () => {});
+  });
+  assert.equal(selected[0], rows.at(-1)!.id);
+  assert.ok(!selected.includes("0"));
+});
+
+test("malformed vectors and revocation between query and passage calls fail closed", async () => {
+  const allow = async () => {};
+  await assert.rejects(semanticScores({ dimensions: 2, embed: async () => [[NaN, 0]] },
+    "question", ["body"], allow, allow), /Invalid embedding/);
+  let calls = 0;
+  await assert.rejects(semanticScores({ dimensions: 2, embed: async () => { calls++; return [[1, 0]]; } },
+    "question", ["body"], async () => { if (calls) throw new Error("revoked"); }, allow), /revoked/);
+  assert.equal(calls, 1);
 });

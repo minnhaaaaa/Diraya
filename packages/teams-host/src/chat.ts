@@ -27,7 +27,7 @@ export function resultReply(card: ReturnType<Cards["execution"]> | ReturnType<Ca
 
 // Report only work visible to the whole group. Never imply that a participant's
 // progress report is an independently verified completion.
-export function progressReply(view: Summary, locale: Locale, labels: Map<string, string>, handoff = false, history = false): Reply {
+export function progressReply(view: Summary, locale: Locale, labels: Map<string, string>, handoff = false): Reply {
   const ar = locale === "ar";
   const { done, total, blocked } = view.progress;
   const lines: string[] = [];
@@ -74,12 +74,6 @@ export function progressReply(view: Summary, locale: Locale, labels: Map<string,
     }
   }
   if (view.findings.length) lines.push(ar ? `عدد المصادر المشتركة: ${view.findings.length}.` : `Shared sources · ${view.findings.length}`);
-  if (history) {
-    for (const { actor, citation } of view.findings.slice(-5)) {
-      const who = labels.get(actor);
-      lines.push([who && chatText(who), chatText(citation.quote).slice(0, 500)].filter(Boolean).join(" · "));
-    }
-  }
   return chatLines(lines);
 }
 

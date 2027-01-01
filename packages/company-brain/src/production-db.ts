@@ -59,7 +59,7 @@ export async function checkStorage(db: SQL) {
       (SELECT turn_until FROM assignments WHERE false),
       (SELECT evidence_drives FROM assignment_revisions WHERE false),
       (SELECT mail_excerpt FROM assignment_findings WHERE false),
-      (SELECT work_id FROM assignment_group_events WHERE false),
+      (SELECT ROW(work_id,history,timeline_id) FROM assignment_group_events WHERE false),
       (SELECT evidence_drives FROM assignment_runs WHERE false),
       (SELECT human_input FROM assignment_runs WHERE false),
       (SELECT execution_digest FROM assignment_drafts WHERE false),

@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS assignment_groups (
   FOREIGN KEY (tenant,assignment,revision) REFERENCES assignment_revisions ON DELETE CASCADE
 );
 
--- Deduplicate host activities without retaining question or message bodies.
+-- Deduplicate host activities. The shared timeline below is cleared on audience change.
 CREATE TABLE IF NOT EXISTS assignment_group_events (
   tenant text NOT NULL,
   assignment uuid NOT NULL,
@@ -136,6 +136,20 @@ ALTER TABLE assignment_findings ADD COLUMN IF NOT EXISTS mail_excerpt jsonb;
 ALTER TABLE assignment_groups ADD COLUMN IF NOT EXISTS shared_objective text;
 ALTER TABLE assignment_group_events ADD COLUMN IF NOT EXISTS summary_action text;
 ALTER TABLE assignment_group_events ADD COLUMN IF NOT EXISTS work_id uuid;
+-- Only group turns and reviewed work. Never store a private transcript, model
+-- answer or mailbox body. The Teams receipt identifies the original answer.
+ALTER TABLE assignment_group_events ADD COLUMN IF NOT EXISTS history jsonb;
+ALTER TABLE assignment_group_events ADD COLUMN IF NOT EXISTS timeline_id uuid NOT NULL DEFAULT gen_random_uuid();
+-- Recover only surviving approved references from older installations.
+-- A published finding records its pre-publication version.
+UPDATE assignment_group_events e
+SET history=jsonb_build_object('findings',jsonb_build_array(f.id))
+FROM assignment_findings f
+WHERE e.tenant=f.tenant AND e.assignment=f.assignment AND e.actor=f.actor
+  AND e.action='publish' AND e.history IS NULL AND e.version=f.version+1 AND f.shared_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS assignment_timeline
+  ON assignment_group_events(tenant,assignment,created_at,actor,activity)
+  WHERE history IS NOT NULL OR summary_action IS NOT NULL;
 CREATE INDEX IF NOT EXISTS assignment_recent_changes
   ON assignment_group_events(tenant,assignment,version DESC) WHERE summary_action IS NOT NULL;
 

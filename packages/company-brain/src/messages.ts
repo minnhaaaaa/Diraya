@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { meetingReader } from "./meetings.ts";
 import type { Lookup } from "./intake.ts";
 import { graphFile, maxMailBytes } from "./mail.ts";
-import { mailCandidates, mailboxPath, mailWindow, type Envelope } from "./mail-search.ts";
+import { mailCandidates, mailboxPath, mailWindow, type Envelope, type RecentRanker } from "./mail-search.ts";
 import type { Passage } from "./collaboration.ts";
 import type { Database, SQL } from "./db.ts";
 import { graphCall, segment, safeUrl } from "./microsoft.ts";
@@ -559,6 +559,7 @@ export function personalMessages(
     meeting?: Lookup,
     allowMeetingChats = false,
     question = "",
+    recent?: RecentRanker,
   ) {
     if (source === "teamsMeetings") {
       const options = meeting?.source === source ? meeting : undefined;
@@ -580,7 +581,7 @@ export function personalMessages(
     if (source === "gmail" || source === "slack") {
       const pages = new Map<string, Passage>();
       const { hits, revision } = await external(source, request, check, stamp)
-        .search(topic, includeAttachments, folder, question);
+        .search(topic, includeAttachments, folder, question, recent);
       for (const hit of hits) {
         const item = await screened(hit, revision, stamp);
         if (item) pages.set(item.key, item.page);
@@ -608,7 +609,7 @@ export function personalMessages(
     const scopedToken = async (page: number) =>
       page === 0 && current.resources.length === 1 ? current.token : teamsToken();
     if (source === "outlook") {
-      if (!topic && !folder) throw new Error(denied);
+      if (!topic && !folder && !(recent && !includeAttachments)) throw new Error(denied);
       const params = new URLSearchParams({
         $select: "id,isDraft,subject,from,bodyPreview" + (folder === "sent" ? ",toRecipients" : ""),
         $top: String(mailWindow),
@@ -623,7 +624,8 @@ export function personalMessages(
         rows.push({ id: row.id, subject: row.subject, preview: row.bodyPreview,
           participants: recipients(folder === "sent" ? row.toRecipients : [row.from]) });
       }
-      for (const id of mailCandidates(rows, question, topic)) refs.push({ id, chat: folder ?? "" });
+      const shortlist = recent ? await recent(rows) : mailCandidates(rows, question, topic);
+      for (const id of shortlist) refs.push({ id, chat: folder ?? "" });
     } else if (source === "teams" && meeting?.thread) {
       // A named conversation takes the direct route regardless of Search
       // availability. Failure or ambiguity never falls through to wider search.
