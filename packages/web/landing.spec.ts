@@ -793,8 +793,11 @@ test("light and dark modes follow the device and remember the visitor’s choice
   const home = page.locator(".gallery");
   await expect(home).toHaveCSS("background-color", "rgb(228, 207, 163)");
   await expect(page.locator(".ink")).toHaveCSS("fill", "rgb(29, 23, 12)");
+  await expect(page.locator(".stage")).toHaveCSS("background-image", /dunes\.webp/);
+  await expect(page.locator("#dunes image")).toHaveAttribute("href", "/dunes.webp");
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(home).toHaveCSS("background-color", "rgb(0, 0, 0)");
+  await expect(page.locator(".stage")).toHaveCSS("background-image", "none");
 
   await page.getByRole("button", { name: "Use light mode" }).click();
   await expect(home).toHaveCSS("background-color", "rgb(228, 207, 163)");

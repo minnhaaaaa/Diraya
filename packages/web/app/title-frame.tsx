@@ -28,8 +28,21 @@ export function TitleFrame() {
         viewBox="0 0 1000 520"
         preserveAspectRatio="none"
       >
+        {/* Light mode fills the surround with dunes. journey.tsx sizes the image. */}
+        <pattern
+          id="dunes"
+          patternUnits="userSpaceOnUse"
+          x="-1200"
+          y="-1200"
+          width="3400"
+          height="3000"
+        >
+          <rect width="3400" height="3000" fill="var(--ground)" />
+          <image preserveAspectRatio="none" />
+        </pattern>
         <g fillRule="evenodd">
           <path
+            className="surround"
             fill="var(--ground)"
             d={"M-1200 -1200H2200V1800H-1200Z " + letters.join(" ")}
           />

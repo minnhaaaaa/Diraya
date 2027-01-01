@@ -2,7 +2,7 @@
 import { useEffect, useRef, useImperativeHandle } from "react";
 
 import { weave } from "./weave";
-import { onTheme } from "./theme";
+import { isLight, onTheme } from "./theme";
 import { drawSand } from "./sand";
 import { TitleFrame } from "./title-frame";
 import { createFlight } from "./flight";
@@ -151,8 +151,31 @@ export function animate(
     height = stage.offsetHeight;
 
     if (sand) drawSand(sand, width, height);
+    layDunes();
     flight?.resize(width, height);
     scroll();
+  }
+  // Cover the viewport with the same dunes as the stage behind the title.
+  function layDunes() {
+    const image = stage.querySelector<SVGImageElement>("#dunes image");
+    const svg = aperture?.ownerSVGElement;
+    if (!image || !svg || !isLight()) return;
+    const box = svg.getBoundingClientRect(),
+      view = stage.getBoundingClientRect();
+    const unitX = box.width / 1000,
+      unitY = box.height / 520;
+    // The extra 3% covers the edges as the zoom starts.
+    const scale = Math.max(width / 2000, height / 1250) * 1.03;
+    const w = (2000 * scale) / unitX,
+      h = (1250 * scale) / unitY;
+    const x = (view.left + width / 2 - box.left) / unitX,
+      y = (view.top + height / 2 - box.top) / unitY;
+    // The pattern starts at -1200, -1200.
+    image.setAttribute("width", String(w));
+    image.setAttribute("height", String(h));
+    image.setAttribute("x", String(1200 + x - w / 2));
+    image.setAttribute("y", String(1200 + y - h / 2));
+    image.setAttribute("href", "/dunes.webp");
   }
   function scroll() {
     target = Math.max(0, window.scrollY / height);
@@ -330,7 +353,10 @@ export function animate(
   window.addEventListener("resize", resize);
   window.addEventListener("pointermove", point);
   motion.addEventListener("change", scroll);
-  const stopTheme = onTheme(scroll);
+  const stopTheme = onTheme(() => {
+    layDunes();
+    scroll();
+  });
   document.addEventListener("visibilitychange", scroll);
   return () => {
     cancelAnimationFrame(frame);

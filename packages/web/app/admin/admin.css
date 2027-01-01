@@ -309,3 +309,17 @@ body:has(.diraya-setup, .ds-page)::after {
 }
 .rail-theme { position: absolute; top: 24px; inset-inline-end: 12px; }
 @media (max-width: 900px), (max-height: 540px) { .admin-rail { position: relative; } .rail-theme { top: 14px; inset-inline-end: 5vw; } }
+
+/* Grainy dunes: clear in the headings, faint behind the work. */
+[data-theme="light"] :is(.diraya-setup, .ds-page) { isolation: isolate; }
+[data-theme="light"] :is(.diraya-setup, .ds-page)::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: 100lvh;
+  background: linear-gradient(#f5ecd9c9, #f5ecd9c9), url(/dunes-soft.webp) center/cover;
+}
+[data-theme="light"] .admin-rail { background: linear-gradient(#eee0c3a6, #eee0c3a6), url(/dunes-soft.webp) center/cover; }
+[data-theme="light"] :is(.page-hero, .overview-hero) { background: linear-gradient(#e4cfa366, #e4cfa366), url(/dunes.webp) center/cover; }
+[data-theme="light"] .login-art { background: url(/dunes.webp) center/cover; }
