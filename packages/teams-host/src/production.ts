@@ -1,3 +1,5 @@
+import { callPilot } from "./call-pilot.ts";
+import { pilotGitHub } from "./github.ts";
 import {
   claudeAnswers,
   cloudflareModel,
@@ -152,6 +154,10 @@ export async function createHost(role: ProcessRole, db: Database, env: Env = pro
     active: async (actor: string) => selected(actor) && await checkMember(actor),
   }) : undefined;
   const deployment = teamsDeployment<AdminSession>(role, {
+    callPilot: personal && env.DIRAYA_CALL_PILOT
+      ? callPilot(tenant,env.DIRAYA_CALL_PILOT,()=>log({event:"alert_monitor_gap"})) : undefined,
+    github: role === "application" && env.DIRAYA_GITHUB_PILOT
+      ? pilotGitHub(tenant, () => env.DIRAYA_GITHUB_PILOT) : undefined,
     appId, tenant, drives, db, accounts, models, retentionDays,
     ...personal,
     acknowledgeEarly: true, limits: profile.limits, libraries: profile.libraries, policy, backgroundGrants, watches,

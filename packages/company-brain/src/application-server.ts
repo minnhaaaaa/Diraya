@@ -29,7 +29,7 @@ export function application<Session, Admin>(
     if (deployment.interact) {
       const { collaboration, watches } = service;
       if (!collaboration || !watches) return 503;
-      const handled = await deployment.interact({ session, event }, { collaboration, watches });
+      const handled = await deployment.interact({ session, event }, { collaboration, watches, briefing: service.briefing });
       if (typeof handled === "number") return handled;
       if (handled) event = handled;
     }
@@ -41,7 +41,7 @@ export function application<Session, Admin>(
         const status = await deployment.interact({ session, event: { type: "submit",
           data: { action: result.status === "sources" ? "open-personal" :
             result.status === "mail_choice" ? "open-mail" : "open-share" },
-        } }, { collaboration: service.collaboration, watches: service.watches });
+        } }, { collaboration: service.collaboration, watches: service.watches, briefing: service.briefing });
         return typeof status === "number" ? status : 503;
       }
       if (result.status !== "in_progress") await deployment.undelivered?.(session, result.status);

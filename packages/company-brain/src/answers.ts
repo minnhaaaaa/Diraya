@@ -1,3 +1,4 @@
+import { urgencyModel, type AssessMail } from "./urgency.ts";
 import type { Models } from "./types.ts";
 import { answerLanguage, readableText, terms } from "./ranking.ts";
 import { graphModel, type GraphModel } from "./graph.ts";
@@ -35,6 +36,7 @@ export type Structured = (
   name: string,
   schema: object,
 ) => Promise<{
+  level?: unknown;
   evidence?: unknown;
   source_id?: unknown;
   answer?: unknown;
@@ -117,6 +119,7 @@ export function groundedAnswers(
   structured: Structured,
   { fixedLengthArrays = true, numberedSources = false } = {},
 ): Pick<Models, "generate" | "verify" | "baseline"> & {
+  assessMail: AssessMail;
   graph: GraphModel;
   compare: Comparison;
   interpret: Interpreter;
@@ -127,6 +130,7 @@ export function groundedAnswers(
 } {
   const verifyObjective = objectiveVerifier(structured, numberedSources);
   return {
+    assessMail: urgencyModel(structured),
     async baseline(question) {
       const result = await structured(
         "Answer concisely in the question’s language. You have no access to private company records. Explain when information is missing. Never invent company facts or claim to have taken an action.",

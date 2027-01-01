@@ -1,3 +1,5 @@
+import { privateBrief, type GitHubConnection } from "./brief.ts";
+export type { GitHubConnection };
 import { rankRecentMail, type RecentRanker } from "./mail-search.ts";
 import { semanticScores } from "./ranking.ts";
 import { validatedPlan } from "./planning.ts";
@@ -116,6 +118,8 @@ export { sourceManagement, sourceNames, selectedResources } from "./sources.ts";
 export type * from "./sources.ts";
 export { assignmentMemory } from "./assignments.ts";
 export type * from "./assignments.ts";
+export { outlookAlerts, type AlertHost } from "./inbox-alerts.ts";
+export { twilioVoice, type Voice } from "./voice.ts";
 export { runWorker, runBackgroundWorker } from "./worker.ts";
 export { sharePoint } from "./sharepoint.ts";
 export { gemini, geminiEmbeddings } from "./gemini.ts";
@@ -143,6 +147,7 @@ type Configuration = {
   // Only set by a host with independent read-only policy and session checks.
   independentReads?: boolean;
   orchestration?: OrchestrationPolicy;
+  github?: GitHubConnection;
   microsoftMessages?: MicrosoftMessages;
   gmail?: ConnectedMessages;
   slack?: ConnectedMessages;
@@ -209,6 +214,7 @@ export function companyBrain({
   independentReads = false,
   orchestration,
   microsoftMessages,
+  github,
   gmail,
   slack,
   db,
@@ -1002,6 +1008,21 @@ export function companyBrain({
     syncPage,
     indexNext,
     ask,
+    async brief(request: Request, question: string, link: string, selected: readonly ("outlook" | "teams")[], current?: () => Promise<void>) {
+      if (!github || !messages || !orchestration) throw new Error("Private briefing unavailable");
+      const channels = Object.freeze([...selected]);
+      const owner = Object.freeze({ ...request, audience: Object.freeze([...request.audience]) });
+      const check = async () => {
+        await current?.();
+        await guard("read",owner);
+        await guard("generate",owner);
+        const limits = executionLimits(await orchestration(scope,owner),owner);
+        if (limits.maxSteps < channels.length + 1 || limits.maxModelCalls < 1 + 2 * (channels.length + 1) ||
+            !channels.every(c=>limits.tools.includes(c))) throw new Error("Private briefing unavailable");
+        return limits.parallelism;
+      };
+      return privateBrief(scope.tenant,owner,question,link,channels,github,messages,models,check,permittedText);
+    },
     async askMessages(request: Request, source: MessageSource, question: string): Promise<Answer> {
       if (!messages || !orchestration || !question.trim() || question.length > 2000 ||
           !(await permittedText(question, "question"))) return insufficient;

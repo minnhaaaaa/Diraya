@@ -36,6 +36,7 @@ export type QuestionAudit = {
 };
 export interface Models {
   baseline?(question: string): Promise<string>;
+  assessMail?: import("./urgency.ts").AssessMail;
   interpret?: import("./intake.ts").Interpreter;
   planDraft?: import("./draft-planning.ts").DraftPlanner;
   plan?: import("./planning.ts").Planner;

@@ -64,7 +64,7 @@ const room = "19:operations@thread.v2";
 const defaults: { tenant: string; fact: string; firstUse?: boolean } = {tenant, fact};
 async function world(policy?: import("../src/permissions.ts").TeamsPolicy, acknowledgeEarly = false,
   {tenant, fact, firstUse} = defaults, offline?: (role: "worker" | "application") => import("../../company-brain/src/runtime.ts").WatchAccess,
-  useEnrolment = true, limits?: ProductionProfile["limits"]) {
+  useEnrolment = true, limits?: ProductionProfile["limits"], github?: import("@diraya/company-brain").GitHubConnection) {
   const config: ProductionProfile = policy ? {
     ...profile, tenant, limits:limits ?? {...profile.limits, tools:["search","review","teams","teamsChannels","teamsMeetings","outlook","gmail","slack"]},
     workers:{librariesMs:1000,...(policy.background ? {assignmentsMs:1000} : {})},
@@ -259,10 +259,10 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
     return state.revisionCurrent;
   });
   async function start(role: "application" | "worker") {
-    const deployment = teamsDeployment(role, {
+    const settings: import("../src/deployment.ts").Settings = {
       appId,
       tenant,
-      drives: [drive],
+      drives: [drive], github,
       limits: config.limits, policy, request:graph, libraries:config.libraries, acknowledgeEarly,
       available: source => !state.unavailable.has(source),
       connectPersonal: async (actor, enabled, _locale, notify) => {
@@ -316,13 +316,14 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
       retentionDays: 30,
       report: (event) => events.push(event),
       close: async () => void closed++,
-    });
+    };
+    const deployment = teamsDeployment(role, settings);
     if (useEnrolment) {
       const { brain } = deployment.host;
       brain.authorize = tenantPolicy(role, current, brain.authorize);
     }
     const options = { ...deployment.host, sharePoint: { ...deployment.host.sharePoint, request: graph } };
-    return { deployment, service: await productionMicrosoft365(db, config, options) };
+    return { settings, deployment, service: await productionMicrosoft365(db, config, options) };
   }
 
   // An administrator's saved library choice, then one real pass of the sync worker.
@@ -345,13 +346,13 @@ async function world(policy?: import("../src/permissions.ts").TeamsPolicy, ackno
   exchanges.length = 0;
 
   async function launch() {
-    const { deployment, service } = await start("application");
+    const { settings, deployment, service } = await start("application");
     const deliver = deployment.deliverOnce!;
     deployment.deliverOnce = async (session, result) => {
       await state.beforeDelivery?.(result.personalSources ?? []);
       return deliver(session, result);
     };
-    return { deployment, ...application(db, service, deployment, deployment.close!) };
+    return { settings, deployment, ...application(db, service, deployment, deployment.close!) };
   }
   let app = await launch();
 
@@ -3025,4 +3026,113 @@ test("an employee invites one colleague and privately reviews mail on shared wor
   await submit("revoked", nested("shared-history"));
   assert.ok(!w.text().includes(meaning));
   assert.doesNotMatch(w.text(), /outlook.office.com|Review/);
+});
+
+test("urgent Outlook alerts stay in the opted-in private chat and respect a refused reservation", async () => {
+  const {teamsAlerts} = await import("../src/teams-alerts.ts");
+  const w = await world({revision:"pilot",outlook:true});
+  await select(w,"outlook",["me"]);
+  await optIn(w,{outlook:"true"});
+  const {settings} = w.app();
+  const to = {actor:sara,tenant,conversation:"private",id:"alert",serviceUrl:"https://example.com/",
+    from:{id:sara},bot:{id:appId}};
+  settings.models.assessMail = async ({preview})=>({level:"high",evidence:preview});
+  const activation = crypto.randomUUID();
+  let reservations=0, calls=0;
+  const consent = {
+    current:async()=>({tenant,actor:sara,mailbox:sara,activation,conversation:to.conversation,
+      revision:"one",language:"en" as const,monitoring:true,calls:true,optedIn:true,verifiedPhone:"+15555550101",priorities:[]}),
+    reserve:async()=>{ reservations++; return false; },
+  };
+  const voice = {dial:async()=>{ calls++;return "bad"; },status:async()=>"unknown" as const};
+  assert.throws(()=>teamsAlerts(settings,{...to,group:true},activation,consent,voice));
+  const monitor=teamsAlerts(settings,to,activation,consent,voice);
+  await monitor.activate();
+  w.state.destination=(path)=>Response.json({value:[{id:"1",receivedDateTime:new Date(Date.now()+1000).toISOString(),
+    bodyPreview:"Please decide today.",webLink:"https://outlook.office.com/mail/1",isDraft:false}],
+    "@odata.deltaLink":"https://graph.microsoft.com"+path+"?$deltatoken=next"});
+  await monitor.checkPage();
+  assert.equal(w.sent.at(-1)?.actor,sara);
+  assert.match(w.text(),/Please decide today/);
+  assert.equal(reservations,1);
+  assert.equal(calls,0);
+  w.state.connected.delete(sara);
+  await assert.rejects(monitor.checkPage());
+});
+
+test("a private Teams question can cite a connected GitHub item alongside Outlook and Teams", async () => {
+  const {pilotGitHub}=await import("../src/github.ts");
+  const record={tenant,actor:sara,userId:17,revision:"1",optedIn:true,token:"ghu_test",
+    approved:["team/app"],selected:["team/app","team/other"]};
+  const link="https://github.com/team/app/issues/7";
+  const github=pilotGitHub(tenant,()=>JSON.stringify(record),async url=>{
+    if(String(url)==="https://api.github.com/user") return Response.json({id:17});
+    assert.equal(String(url),"https://api.github.com/repos/team/app/issues/7");
+    return Response.json({html_url:link,number:7,title:"Delivery",body:fact,updated_at:"2026-01-01",state:"open"});
+  });
+  assert.equal(await github.grant(tenant,omar),null);
+  assert.deepEqual((await github.grant(tenant,sara))?.repositories,["team/app"]);
+  const w=await world({revision:"pilot",autoGroups:true,invitationAppId:appId,outlook:true,
+    chats:[{id:room,label:"Ops"}]},false,defaults,undefined,true,undefined,github);
+  await select(w,"outlook",["me"]);
+  await select(w,"teams",[room]);
+  await optIn(w,{outlook:"true",teams:"true"});
+  await w.ask(sara,"assignment");
+  await w.ask(sara,"options","can my crew get in on this one pls");
+  assert.match(w.text(),/private-brief/);
+  await w.ask(sara,"sources-again","show my privacy settings");
+  const content=JSON.parse(w.text()).attachments?.[0]?.content;
+  const data=content?.body.flatMap((item:any)=>item.actions??[]).find((a:any)=>a.data?.action==="private-brief")?.data;
+  assert.ok(data,w.text());
+  w.app().settings.models.plan=async brief=>(["outlook","teams"] as const).map(tool=>({
+    tool,question:brief.objective,dependencies:[],query:"Delivery"}));
+  w.app().settings.models.generate=async (_,pages)=>[{statement:w.state.statement,evidence:1,quote:pages[0]!.text}];
+  const submit=(id:string)=>w.post({...w.envelope(sara,id),type:"message",
+    value:{...data,repositoryLink:link,"brief-teams":"true","brief-outlook":"true"}});
+  await submit("brief");
+  assert.match(w.text(),/github.com/);
+  assert.match(w.text(),/outlook.office.com/);
+  assert.match(w.text(),/teams.microsoft.com/);
+  record.userId=18;
+  assert.equal(await github.grant(tenant,sara),null);
+  await submit("changed");
+  assert.doesNotMatch(w.text(),/github.com|outlook.office.com|teams.microsoft.com/);
+});
+
+test("private phone pilot uses a fresh choice, caps two high messages at one call and honours stop", async () => {
+  const w=await world({revision:"pilot",outlook:true});
+  await select(w,"outlook",["me"]);
+  await optIn(w,{outlook:"true"});
+  const {settings}=w.app();
+  const activation=crypto.randomUUID();
+  let calls=0, gaps=0;
+  settings.models.assessMail=async({preview})=>({level:"high",evidence:preview});
+  settings.callPilot={actor:sara,activation,until:Date.now()+8000,verifiedPhone:"+15555550101",
+    gap:()=>{gaps++;},voice:{dial:async()=>{calls++;return "test";},status:async()=>"completed"}};
+  w.state.destination=path=>path.endsWith("/delta") ? Response.json({
+    value:["a","b"].map(id=>({id,receivedDateTime:new Date(Date.now()+500).toISOString(),
+      bodyPreview:"Review this now.",webLink:"https://outlook.office.com/mail/"+id,isDraft:false})),
+    "@odata.deltaLink":"https://graph.microsoft.com"+path+"?$deltatoken=next"}) : undefined;
+  const control=async(id:string,action:string)=>{
+    await w.ask(sara,id,"my sources");
+    const content=JSON.parse(w.text()).attachments[0].content;
+    const controls=content.body.flatMap((item:{actions?:object[]})=>item.actions??[]);
+    return controls.find((a:{data:{action:string}})=>a.data.action===action).data;
+  };
+  const submit=(id:string,value:object)=>w.post({...w.envelope(sara,id),type:"message",value});
+  const start=await control("options","start-alerts");
+  assert.equal(calls,0);
+  await submit("start",start);
+  for(let i=0;i<120;i++){
+    if((await w.db.query("SELECT 1 FROM inbox_alerts WHERE outcome IN ('review','completed')")).rows.length===2) break;
+    await new Promise(r=>setTimeout(r,20));
+  }
+  assert.equal(calls,1,w.text());
+  assert.equal(gaps,0);
+  assert.equal((await w.db.query("SELECT 1 FROM inbox_alerts")).rows.length,2);
+  await submit("again",start);
+  assert.match(w.text(),/starts once/);
+  await submit("end",await control("options2","stop-alerts"));
+  assert.match(w.text(),/Alerts stopped/);
+  assert.deepEqual((await w.db.query("SELECT stopped FROM inbox_call_pilots")).rows,[{stopped:true}]);
 });

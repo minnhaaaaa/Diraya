@@ -1,3 +1,4 @@
+import { changePilot } from "./call-pilot.ts";
 import { activityLabels } from "../../company-brain/src/cards.ts";
 import { progressReply, resultReply, sourcesReply } from "./chat.ts";
 import { groupDiscovery } from "./group-discovery.ts";
@@ -5,7 +6,7 @@ import { mailChoice } from "./mail-choice.ts";
 import { collaborationCards, type Deployment, type SharedRef } from "@diraya/company-brain";
 import type { Session, Settings } from "./deployment.ts";
 import type { deliveries } from "./deliveries.ts";
-import { answerReply, chatText, notice, type Locale, type Reply } from "./replies.ts";
+import { answerReply, chatLines, chatText, notice, type Locale, type Reply } from "./replies.ts";
 import { personalPrompt, personalSettingsRequest, savePersonal, welcome } from "./personal-settings.ts";
 import { personalChoices, personalGrant } from "./personal.ts";
 
@@ -100,6 +101,20 @@ export function interactions<Admin>(
       requireAccess(row);
       return row;
     }
+    function briefControls(ref: {id:string;revision:string} | null) {
+      const body: object[] = [];
+      const channels = (["outlook","teams"] as const).filter(c => session.personalSelections?.[c]);
+      if (settings.github && service.briefing && ref && channels.length) {
+        body.push({type:"Input.Text",id:"repositoryLink",label:local(
+          "GitHub issue or pull request for your latest question", "رابط مشكلة أو طلب دمج في GitHub لسؤالك الأخير")});
+        for (const source of channels) body.push({type:"Input.Toggle",id:"brief-"+source,
+          title:source==="outlook" ? "Outlook" : "Teams", value:"false"});
+        body.push({type:"ActionSet",actions:[{type:"Action.Submit",
+          title:local("Check privately","تحقق بشكل خاص"),
+          data:{action:"private-brief",id:ref.id,revision:ref.revision}}]});
+      }
+      return body;
+    }
     async function findShared(destination: string) {
       const {
         rows: [row],
@@ -130,7 +145,29 @@ export function interactions<Admin>(
         "Open your private chat with Diraya to manage your sources.",
         "افتح محادثتك الخاصة مع دراية لإدارة مصادرك.",
       );
+      if (action==="start-alerts" || action==="stop-alerts") {
+        requireAccess(!to.group && !session.purpose);
+        const start=action==="start-alerts";
+        if (!await changePilot(settings,to,locale,data.prompt,start))
+          return note("Check Outlook and reopen Connect sources. Each trial starts once.",
+            "تحقق من Outlook وافتح ربط المصادر مجددًا. تبدأ كل تجربة مرة واحدة.");
+        return start ? note("Alerts on. Reopen Connect sources to stop.", "التنبيهات مفعلة. افتح ربط المصادر لإيقافها.")
+          : note("Alerts stopped.", "تم إيقاف التنبيهات.");
+      }
       if (saving) return send(await savePersonal(settings, to, data, locale));
+      if (action === "private-brief") {
+        requireAccess(!to.group && !session.purpose && settings.github && service.briefing &&
+          typeof data.repositoryLink === "string");
+        const ref = await latest();
+        requireAccess(ref.id === data.id && ref.revision === data.revision);
+        const channels = (["outlook","teams"] as const).filter(c => data["brief-"+c] === "true");
+        requireAccess(channels.length && channels.every(c=>session.personalSelections?.[c]));
+        const {target,findings} = await service.briefing(session, {id:ref.id,revision:ref.revision},
+          data.repositoryLink.trim(),channels);
+        requireAccess(target.tenant===tenant && target.actor===actor && target.conversation===conversation &&
+          target.activity===to.id && (await personalChoices(db,tenant,actor)).revision===session.personalRevision);
+        return send(chatLines(findings.flatMap(f=>[f.statement,{label:f.source,url:f.url}])),"answer");
+      }
       if (action === "open-mail" || action === "choose-mail") {
         requireAccess(!to.group);
         const next = await mailChoice(settings, session, data);
@@ -145,6 +182,11 @@ export function interactions<Admin>(
       if (preferences) {
         const prompt = await personalPrompt(settings, to, locale);
         requireAccess(prompt);
+        if (settings.github && "attachments" in prompt) {
+          const controls = briefControls(await latest().catch(()=>null));
+          const content = prompt.attachments[0]?.content as {body?:object[]};
+          if (controls.length && Array.isArray(content?.body)) content.body.push(...controls);
+        }
         return send(prompt);
       }
       if (session.greeting) return send(notice("no_assignment", locale));
@@ -352,7 +394,7 @@ export function interactions<Admin>(
             "تمت المشاركة. اذكر دراية في المجموعة لمعرفة آخر المستجدات.",
           );
         }
-        if (cmd === "/share" && !key && policy && (action === "open-share" || policy.invitationAppId || policy.pairMail?.length)) {
+        if (cmd === "/share" && !key && policy && (action === "open-share" || policy.invitationAppId || policy.pairMail?.length || settings.github)) {
           const body: object[] = [];
           const actions: object[] = [];
           const ref = await latest().catch(() => null);
@@ -363,6 +405,7 @@ export function interactions<Admin>(
             "JOIN assignments a ON a.tenant=g.tenant AND a.id=g.assignment AND a.revision=g.revision " +
             "WHERE g.tenant=$1 AND $2=ANY(g.audience)" + live + " ORDER BY g.updated_at DESC,g.assignment LIMIT 6 OFFSET $3",
             [tenant, actor, offset, conversation]);
+          if (!offset) body.push(...briefControls(ref));
           if (policy.invitationAppId && ref && !(await db.query(
             "SELECT 1 FROM assignment_groups WHERE tenant=$1 AND assignment=$2", [tenant, ref.id])).rows.length) {
             body.push({ type: "Input.ChoiceSet", id: "colleague", style: "filtered", isMultiSelect: false,

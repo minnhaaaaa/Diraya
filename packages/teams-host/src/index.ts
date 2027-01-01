@@ -1,3 +1,4 @@
+export { teamsAlerts } from "./teams-alerts.ts";
 export { teamsHost, type HostEvent } from "./host.ts";
 export { connectorKeys, type SigningKeys } from "./auth.ts";
 export { connector, NotSent, type Send } from "./connector.ts";

@@ -74,6 +74,14 @@ export function organisationSettings(c: Configuration, tenant: string, template:
   };
 }
 
+// Trial credentials must not reach another directory or the indexing workers.
+export function scopedPilot(raw: string | undefined, tenant: string) {
+  if (!raw || !tenant) return;
+  try {
+    if (JSON.parse(raw)?.tenant === tenant) return raw;
+  } catch { /* Malformed pilot settings leave the integration disabled. */ }
+}
+
 export async function createFleet(role: ProcessRole, env: Settings, registry: Registry) {
   const capacity = Number(env.DIRAYA_MAX_ORGANISATIONS);
   const budget = Number(env.DIRAYA_DATABASE_POOL_SIZE ?? 10);
@@ -165,6 +173,8 @@ export async function createFleet(role: ProcessRole, env: Settings, registry: Re
       DIRAYA_ADMIN_ORIGIN: role === "application" ? env.DIRAYA_ADMIN_ORIGIN : undefined,
       DIRAYA_SOURCE_ADMINS: role === "application" ? c.actor : undefined,
       ...(role === "application" ? {
+        DIRAYA_GITHUB_PILOT: scopedPilot(env.DIRAYA_GITHUB_PILOT,tenant),
+        DIRAYA_CALL_PILOT: scopedPilot(env.DIRAYA_CALL_PILOT,tenant),
         DIRAYA_GMAIL_CLIENT_ID: env.DIRAYA_GMAIL_CLIENT_ID,
         DIRAYA_GMAIL_CLIENT_SECRET: env.DIRAYA_GMAIL_CLIENT_SECRET,
         DIRAYA_SLACK_CLIENT_ID: env.DIRAYA_SLACK_CLIENT_ID,

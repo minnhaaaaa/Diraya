@@ -24,7 +24,7 @@ BEGIN
     'brain_sources','brain_source_changes','brain_source_reviews',
     'assignments','assignment_revisions','assignment_invitations','assignment_groups',
     'assignment_group_events','assignment_findings','assignment_work','assignment_runs',
-    'assignment_watches','assignment_drafts','assignment_documents',
+    'inbox_call_pilots','inbox_monitors','inbox_alerts','assignment_watches','assignment_drafts','assignment_documents',
     'teams_sign_ins','teams_replies','teams_deliveries','teams_boards','teams_personal_choices'
   ]::regclass[] LOOP
     IF NOT EXISTS (

@@ -694,5 +694,18 @@ export function microsoft365<Session, AdminSession = Session>(
     }
     if (failed.signal.aborted) throw new Error("SharePoint worker stopped");
   }
-  return { personal, collaboration, sources, sourceRequest, watches, runLibraries, runAssignments };
+  async function briefing(session: Session, ref: AssignmentRef, link: string, sources: readonly ("outlook"|"teams")[]) {
+    const context = await turn(session);
+    const { identity, brain } = context;
+    requireAccess(identity.kind === "personal");
+    const memory = privateMemory(identity, context.employee, context.parallelMemoryChecks);
+    const { request, brief, check } = await memory.orchestration({ tenant, drive: context.drive }, ref);
+    requireAccess(!brief.constraints.length && !brief.interpretation?.lookup);
+    await check();
+    const findings = await brain.brief(request, brief.objective, link, sources, check);
+    await check();
+    await context.check();
+    return { target: { tenant, actor: identity.actor, conversation: identity.conversation, activity: identity.activity }, findings };
+  }
+  return { personal, briefing, collaboration, sources, sourceRequest, watches, runLibraries, runAssignments };
 }

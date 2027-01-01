@@ -333,3 +333,26 @@ CREATE UNIQUE INDEX IF NOT EXISTS assignment_document_intent
   ON assignment_documents(tenant,assignment,intent) WHERE state NOT IN ('superseded','rejected');
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_document_binding
   ON assignment_documents(tenant,assignment,intent,binding);
+
+-- Opt-in alert monitoring is independent of historical search. No mail text,
+-- telephone numbers or access credentials in the delivery ledger.
+CREATE TABLE IF NOT EXISTS inbox_monitors (
+  tenant text NOT NULL, actor text NOT NULL, mailbox text NOT NULL,
+  activation uuid NOT NULL, started_at timestamptz NOT NULL,
+  cursor_url text, checked_at timestamptz,
+  PRIMARY KEY(tenant,actor,mailbox)
+);
+CREATE TABLE IF NOT EXISTS inbox_alerts (
+  tenant text NOT NULL, actor text NOT NULL, mailbox text NOT NULL,
+  message_key text NOT NULL, operation uuid NOT NULL DEFAULT gen_random_uuid(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  outcome text NOT NULL CHECK (outcome IN ('notification_unknown','review','unknown','accepted','failed','connected','completed','unanswered')),
+  provider_id text,
+  PRIMARY KEY(tenant,actor,mailbox,message_key), UNIQUE(operation)
+);
+
+CREATE TABLE IF NOT EXISTS inbox_call_pilots (
+  tenant text NOT NULL, activation uuid NOT NULL, actor text NOT NULL,
+  until_at timestamptz NOT NULL, stopped boolean NOT NULL DEFAULT false,
+  reserved uuid, PRIMARY KEY (tenant,activation)
+);

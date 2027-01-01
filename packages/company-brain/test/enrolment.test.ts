@@ -269,3 +269,12 @@ test("worker readiness rechecks shutdown after the database probe", async () => 
   assert.equal(await pending, false);
   assert.equal(await workerReady(db, stop.signal), false);
 });
+
+test("pilot settings are private to the named directory",async()=>{
+  const {scopedPilot}=await import("../src/fleet.ts");
+  const raw=JSON.stringify({tenant:"one"});
+  assert.equal(scopedPilot(raw,"one"),raw);
+  assert.equal(scopedPilot(raw,"two"),undefined);
+  assert.equal(scopedPilot("{","one"),undefined);
+  assert.equal(scopedPilot(undefined,"one"),undefined);
+});

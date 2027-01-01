@@ -42,7 +42,7 @@ export type Handled<Session> = {
 export type Interactions<Session, Admin> = Pick<
   Awaited<ReturnType<typeof productionMicrosoft365<Session, Admin>>>,
   "collaboration" | "watches"
->;
+> & Partial<Pick<Awaited<ReturnType<typeof productionMicrosoft365<Session, Admin>>>, "briefing">>;
 export type Deployment<Session, Admin = Session> = {
   // A null result is reserved for ordinary private turns.
   interact?: (

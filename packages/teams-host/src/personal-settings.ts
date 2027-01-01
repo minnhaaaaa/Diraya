@@ -84,7 +84,7 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
     };
   }));
   return { attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: {
-    type: "AdaptiveCard", version: "1.2", lang: locale, rtl: locale === "ar",
+    type: "AdaptiveCard", version: "1.3", lang: locale, rtl: locale === "ar",
     body: [
       { type: "TextBlock", weight: "Bolder", wrap: true, text: local("Your personal sources", "مصادرك الشخصية") },
       { type: "TextBlock", wrap: true, text: local(
@@ -95,6 +95,15 @@ export async function personalPrompt(settings: Settings, to: Address, locale: Lo
           "For meeting messages, connect both Teams chats and meetings.",
           "للبحث في رسائل الاجتماعات، اربط محادثات Teams والاجتماعات معًا.") }] : []),
       ...toggles,
+      ...(settings.callPilot?.actor===to.actor && row.enabled.includes("outlook") && settings.callPilot.until>Date.now()
+        ? [{type:"TextBlock",wrap:true,text:local(
+          "Optional trial. AI checks new Outlook previews for up to 15 minutes. One urgent call at most to your verified number ending ",
+          "اختياري. يفحص الذكاء الاصطناعي معاينات بريد Outlook الجديد لمدة تصل إلى ١٥ دقيقة. اتصال عاجل واحد كحد أقصى برقمك الموثق المنتهي بـ ")
+          +settings.callPilot.verifiedPhone.slice(-4)},
+          {type:"ActionSet",actions:[
+            {...submit(local("Start alerts","بدء التنبيهات"),"start-alerts"),associatedInputs:"none"},
+            {...submit(local("Stop alerts","إيقاف التنبيهات"),"stop-alerts"),associatedInputs:"none"},
+          ]}] : []),
       ...(mailActions ? [{ type: "TextBlock", wrap: true, text: local(
         "I’ll ask before drafting or sending email in Outlook.",
         "سأطلب موافقتك قبل إنشاء مسوّدة أو إرسال بريد في Outlook.") }] : []),
@@ -116,7 +125,7 @@ export async function savePersonal(settings: Settings, to: Address, data: Record
     "تعذّر حفظ اختياراتك. اضغط على «ربط المصادر» لمراجعتها مجددًا."), textFormat: "plain" };
   if (to.group || to.tenant !== tenant || typeof data.prompt !== "string" ||
       (data.action !== "save-personal" && data.action !== "disable-personal") ||
-      Object.keys(data).some(key => !["action", "prompt"].includes(key) &&
+      Object.keys(data).some(key => !["action", "prompt", "repositoryLink", "brief-outlook", "brief-teams"].includes(key) &&
         (!personalSources.some(source => source === key) || (data[key] !== "true" && data[key] !== "false")))) return stale;
   const enabled = data.action === "save-personal" ? personalSources.filter(source => data[source] === "true") : [];
   for (const source of enabled) if (!(await permittedResources(settings, source)).length) return stale;
