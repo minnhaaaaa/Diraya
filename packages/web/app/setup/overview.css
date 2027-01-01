@@ -67,7 +67,7 @@
   background: var(--panel);
 }
 .overview-sources :is(strong, p) { grid-column: 1 / -1; }
-.overview-logo { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 16px; border-radius: 12px; background: #f7f4ed; }
+.overview-logo { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 16px; border-radius: 12px; background: var(--logo); }
 .overview-logo img { width: 28px; height: 28px; object-fit: contain; }
 .overview-sources small {
   justify-self: end;

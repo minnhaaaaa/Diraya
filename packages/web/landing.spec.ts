@@ -818,6 +818,9 @@ test("light and dark modes follow the device and remember the visitor’s choice
   await page.goto("/setup?lang=ar&panel=playground");
   await page.getByRole("button", { name: "الوضع الداكن" }).click();
   await expect(page.getByRole("main")).toHaveCSS("color-scheme", "dark");
+  expect(
+    await page.getByRole("main").evaluate((main) => getComputedStyle(main).getPropertyValue("--accent")),
+  ).toBe("#a8c7ff");
   await page.goto("/");
   await expect(home).toHaveCSS("background-color", "rgb(0, 0, 0)");
 });

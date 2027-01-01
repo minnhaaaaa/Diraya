@@ -127,7 +127,7 @@
   height: 42px;
   flex: none;
   border-radius: 11px;
-  background: #f7f4ed;
+  background: var(--logo);
 }
 .diraya-sources .ds-mark img { object-fit: contain; }
 .diraya-sources .ds-status {

@@ -3,7 +3,7 @@ body:has(.notice)::after { display: none; }
   min-height: 100svh;
   --hero: #355691;
   --hero-ink: #fff;
-  --link: #e4cfa3;
+  --link: #a8c7ff;
   --soft: #b9c5d7;
   --line: #2b323e;
   background: #0d1015;

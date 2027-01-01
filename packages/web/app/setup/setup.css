@@ -569,7 +569,7 @@ a.login-provider:hover { background: var(--raised); border-color: var(--secondar
 .console-row + .console-row { border-top: 1px solid var(--line); }
 .console-row > span:not(.row-icon) { flex: 1 1 150px; font-weight: 600; }
 .row-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--tile); }
-.row-icon:has(img) { background: #f7f4ed; }
+.row-icon:has(img) { background: var(--logo); }
 .console-row .row-icon svg { color: var(--accent); font-size: 20px; }
 .console-row bdi, .lab-head small { color: var(--secondary); }
 .console-row svg { color: var(--action); font-size: 18px; }
