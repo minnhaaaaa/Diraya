@@ -798,6 +798,9 @@ test("light and dark modes follow the device and remember the visitor’s choice
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(home).toHaveCSS("background-color", "rgb(0, 0, 0)");
   await expect(page.locator(".stage")).toHaveCSS("background-image", "none");
+  // Dark mode has no beige.
+  await expect(page.locator("header .setup-link")).toHaveCSS("background-color", "rgb(168, 199, 255)");
+  await expect(page.locator(".closing")).toHaveCSS("background-color", "rgb(53, 86, 145)");
 
   await page.getByRole("button", { name: "Use light mode" }).click();
   await expect(home).toHaveCSS("background-color", "rgb(228, 207, 163)");
