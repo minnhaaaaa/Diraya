@@ -8,8 +8,8 @@
   padding: clamp(24px, 3.2vw, 40px);
   padding-bottom: 32px;
   border-radius: 22px;
-  background: var(--sand);
-  color: var(--sand-ink);
+  background: var(--hero);
+  color: var(--hero-ink);
 }
 .overview-hero > * { position: relative; }
 .overview-hero .overview-mark {
@@ -18,22 +18,21 @@
   max-width: none;
   top: -62px;
   inset-inline-end: -46px;
-  filter: brightness(0);
-  opacity: .13;
+  opacity: var(--mark);
 }
-.overview-hero :focus-visible { outline-color: var(--sand-ink); }
+.overview-hero :focus-visible { outline-color: var(--hero-ink); }
 .diraya-setup .overview-hero h1 { font-size: clamp(32px, 4vw, 52px); font-weight: 650; }
-.diraya-setup .overview-hero p { max-width: 600px; margin-top: 10px; font-size: 17px; color: var(--sand-soft); }
+.diraya-setup .overview-hero p { max-width: 600px; margin-top: 10px; font-size: 17px; color: var(--hero-soft); }
 .overview-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-block: 26px 36px; }
 .overview-actions a {
   padding: 12px 22px;
-  border: 1.5px solid var(--sand-ink);
+  border: 1.5px solid var(--hero-ink);
   border-radius: 12px;
   font-size: 15px;
   font-weight: 650;
 }
-.overview-actions a:first-child { background: var(--sand-ink); color: #fff; }
-.overview-actions a:hover { background: #463a22; color: #fff; }
+.overview-actions a:first-child { background: var(--hero-ink); color: var(--hero); }
+.overview-actions a:hover { background: var(--hero-soft); color: var(--hero); }
 .overview-hero dl {
   display: flex;
   flex-wrap: wrap;
@@ -41,10 +40,10 @@
   gap: 18px 32px;
   max-width: 600px;
   padding-top: 22px;
-  border-top: 1.5px solid #1d170c33;
+  border-top: 1.5px solid color-mix(in srgb, currentColor 25%, transparent);
 }
 .overview-hero dl > div { display: flex; flex-direction: column-reverse; }
-.overview-hero dt { font-size: 15px; color: var(--sand-soft); }
+.overview-hero dt { font-size: 15px; color: var(--hero-soft); }
 .overview-hero dd { display: flex; align-items: baseline; gap: 8px; }
 .overview-hero dd b { font: 650 42px/1.1 "Manrope Variable", sans-serif; letter-spacing: -.035em; }
 .overview-hero dd small { font-size: 18px; }
@@ -75,13 +74,13 @@
   align-self: start;
   padding: 3px 10px;
   border-radius: 20px;
-  background: #193827;
-  color: #8fe0b0;
+  background: var(--good-fill);
+  color: var(--good);
   font-size: 13px;
   font-weight: 650;
 }
-.overview-sources [data-state="setup"] small { background: var(--sand); color: var(--sand-ink); }
-.overview-sources [data-state="off"] small { background: #292b32; color: #b9bfca; }
+.overview-sources [data-state="setup"] small { background: var(--accent); color: var(--accent-ink); }
+.overview-sources [data-state="off"] small { background: var(--raised); color: var(--secondary); }
 .overview-sources [data-state="off"] .overview-logo { opacity: .55; }
 .diraya-setup :is(.overview-sources, .overview-steps) p { margin: 0; font-size: 14px; }
 .overview-note { display: inline-block; margin-top: 8px; padding-block: 4px; color: var(--secondary); font-size: 14px; }
@@ -95,12 +94,12 @@
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: var(--sand);
-  color: var(--sand-ink);
+  background: var(--accent);
+  color: var(--accent-ink);
   font-size: 14px;
   font-weight: 700;
 }
-.overview-steps [data-done="true"] > span { background: #193827; color: #8fe0b0; }
+.overview-steps [data-done="true"] > span { background: var(--good-fill); color: var(--good); }
 .overview-steps a { display: inline-block; padding-block: 4px; }
 @media (max-width: 1150px) {
   .overview-columns { grid-template-columns: minmax(0, 1fr); }

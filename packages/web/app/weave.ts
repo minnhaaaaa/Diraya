@@ -1,9 +1,13 @@
+import { isLight } from "./theme";
+
+const accent = () => (isLight() ? "#7d561c" : "#355691");
+
 // A service report and a bill sit in the same frame as the promised credit.
 function statement(ctx: CanvasRenderingContext2D, time: number, tilt: number) {
   ctx.save();
   ctx.translate(tilt * 12, 5 * Math.sin(time * 0.8));
   ctx.rotate(-0.048 + tilt * 0.035);
-  ctx.fillStyle = "#355691";
+  ctx.fillStyle = accent();
   ctx.fillRect(-178, -228, 386, 482);
   ctx.fillStyle = "#f7f7ff";
   ctx.beginPath();
@@ -23,7 +27,7 @@ function statement(ctx: CanvasRenderingContext2D, time: number, tilt: number) {
   ctx.font = '26px "Times New Roman", "Liberation Serif", serif';
   ctx.fillText("Service restored", -160, -94);
   ctx.fillText("Credit promised", -160, -38);
-  ctx.strokeStyle = "#355691";
+  ctx.strokeStyle = accent();
   ctx.lineWidth = 4;
   for (const y of [-102, -46]) {
     ctx.beginPath();
@@ -44,7 +48,7 @@ function statement(ctx: CanvasRenderingContext2D, time: number, tilt: number) {
   ctx.save();
   ctx.translate(0, 131);
   ctx.rotate(-0.1);
-  ctx.fillStyle = "#355691";
+  ctx.fillStyle = accent();
   ctx.lineWidth = 3;
   ctx.strokeRect(-138, -37, 276, 74);
   ctx.textAlign = "center";
@@ -79,7 +83,9 @@ export function weave(canvas: HTMLCanvasElement) {
       statement(ctx, time, tilt);
       return;
     }
-    ctx.globalCompositeOperation = "lighter";
+    // Added light would vanish on the beige page.
+    const bright = isLight() ? "#1d170c" : "#f7f7ff";
+    ctx.globalCompositeOperation = isLight() ? "source-over" : "lighter";
     const mix = (a: number, b: number, t: number) => a + (b - a) * t;
     for (let i = 0; i < 120; i++) {
       const group = Math.floor(i / 40),
@@ -87,7 +93,7 @@ export function weave(canvas: HTMLCanvasElement) {
       const phase = (group * 2 * PI) / 3 + time * 0.49 + tilt * 0.8;
       const lift = (group - 1) * 105 + sin(phase) * 12;
       const edge = i % 40 === 0 || i % 40 === 39;
-      ctx.strokeStyle = group === 1 ? "#f7f7ff" : "#355691";
+      ctx.strokeStyle = group === 1 ? bright : accent();
       ctx.lineWidth = edge ? 1.8 : 1.15;
       ctx.globalAlpha = edge ? 0.92 : 0.3 + 0.22 * f;
       ctx.beginPath();
@@ -120,7 +126,7 @@ export function weave(canvas: HTMLCanvasElement) {
       ctx.stroke();
       if (i % 8 === 0) {
         ctx.globalAlpha = 0.9 * sin(pulse * PI);
-        ctx.fillStyle = "#f7f7ff";
+        ctx.fillStyle = bright;
         ctx.beginPath();
         ctx.arc(px, py, 2.5, 0, PI * 2);
         ctx.fill();

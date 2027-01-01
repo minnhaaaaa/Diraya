@@ -569,3 +569,35 @@
 @media (max-width: 767px) {
   .closing-mark { width: 92vw; right: -22vw; opacity: .13; }
 }
+
+/* Light mode keeps every position and changes only the colours. */
+html[data-theme="light"]:has(.gallery) { background: #e4cfa3; }
+[data-theme="light"] .gallery {
+  --ground: #e4cfa3;
+  --paper: #1d170c;
+  --blue: #7d561c;
+  --sand: #7d561c;
+  --sand-ink: #fff;
+  color-scheme: light;
+}
+[data-theme="light"] .gallery :is(.ink, .signature span) { fill: #1d170c; color: #1d170c; }
+[data-theme="light"] .gallery :is(.brand, .signature) img { filter: brightness(0); }
+[data-theme="light"] .gallery .panorama:before { background: linear-gradient(#e4cfa3 1%, transparent 15%, transparent 88%, #e4cfa3 98%); }
+[data-theme="light"] .gallery :is(.controls, .copy) { text-shadow: none; }
+[data-theme="light"] .gallery .circle { border-color: #1d170c80; }
+[data-theme="light"] .gallery .circle:hover { background: #1d170c; color: #fff; }
+[data-theme="light"] .gallery .line { background: #1d170c40; }
+[data-theme="light"] .gallery .print { filter: grayscale(1) sepia(.35) contrast(1.1); }
+[data-theme="light"] .gallery :is(#handoff dl > div, details) { border-color: #1d170c50; }
+[data-theme="light"] .gallery .project figure { color: #fff; }
+[data-theme="light"] .gallery .grains { --blue: #5a3b0c; --sand: #1d170c; }
+[data-theme="light"] .gallery .sand-orb { --blue: #6b4712; --sand: #1d170c; }
+/* The shared briefing stays a solid block, as it is in blue. */
+[data-theme="light"] .gallery .recovery-stage:not([data-case="2"]) { --paper: #fff8e8; }
+[data-theme="light"] .gallery .recovery-stage:not([data-case="2"]) .circle { border-color: #ffffff80; }
+[data-theme="light"] .gallery .recovery-stage:not([data-case="2"]) .circle:hover { background: #fff; color: var(--blue); }
+[data-theme="light"] .gallery:has(#recovery[data-blue]) header.solid:not(:has(nav.open)) { color: #fff8e8; }
+[data-theme="light"] .gallery:has(#recovery[data-blue]) header.solid:not(:has(nav.open)) .brand img { filter: none; }
+[data-theme="light"] .gallery:has(#recovery[data-blue]) header.solid:not(:has(nav.open)) .setup-link { background: #e4cfa3; color: #1d170c; }
+[data-theme="light"] .gallery .closing { --sand-ink: #1d170c; background: #e4cfa3; border-top: 1px solid #1d170c40; }
+[data-theme="light"] .gallery .teams-demo { --ground: #000; --paper: #f7f7ff; color-scheme: dark; }

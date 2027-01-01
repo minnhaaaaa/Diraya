@@ -1,5 +1,6 @@
 import "@fontsource/ibm-plex-sans-arabic/arabic-500.css";
 import "@fontsource/ibm-plex-sans-arabic/arabic-700.css";
+import { ThemeToggle } from "../theme";
 import styles from "./notice.module.css";
 
 type Copy = {
@@ -17,7 +18,10 @@ export function PilotNotice({ en, ar, related }: { en: Copy; ar: Copy; related: 
           <a href="/" className={styles.brand}>
             <img src="/diraya.svg" alt="دراية" width="40" height="40" /> Diraya
           </a>
-          <a href="#ar" lang="ar" dir="rtl">العربية</a>
+          <div className={styles.tools}>
+            <a href="#ar" lang="ar" dir="rtl">العربية</a>
+            <ThemeToggle />
+          </div>
         </div>
       </div>
       <div className={styles.columns}>

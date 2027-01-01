@@ -785,3 +785,33 @@ test("the closing invitation leads to setup and the Playground", async ({ page }
     await expect(page.getByRole("heading", { level: 1, name: "Playground" })).toBeVisible();
   }
 });
+
+test("light and dark modes follow the device and remember the visitor’s choice", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("diraya-motion", "reduced"));
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/");
+  const home = page.locator(".gallery");
+  await expect(home).toHaveCSS("background-color", "rgb(228, 207, 163)");
+  await expect(page.locator(".ink")).toHaveCSS("fill", "rgb(29, 23, 12)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(home).toHaveCSS("background-color", "rgb(0, 0, 0)");
+
+  await page.getByRole("button", { name: "Use light mode" }).click();
+  await expect(home).toHaveCSS("background-color", "rgb(228, 207, 163)");
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.reload();
+  await expect(home).toHaveCSS("background-color", "rgb(228, 207, 163)");
+  expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
+
+  // The same choice applies to setup and the notices.
+  await page.goto("/setup?lang=ar&panel=playground");
+  await expect(page.getByRole("main")).toHaveCSS("color-scheme", "light");
+  expect(await page.evaluate(() => document.body.scrollWidth)).toBe(320);
+  await page.goto("/pilot/privacy");
+  await expect(page.getByRole("main")).toHaveCSS("color-scheme", "light");
+  await page.goto("/setup?lang=ar&panel=playground");
+  await page.getByRole("button", { name: "الوضع الداكن" }).click();
+  await expect(page.getByRole("main")).toHaveCSS("color-scheme", "dark");
+  await page.goto("/");
+  await expect(home).toHaveCSS("background-color", "rgb(0, 0, 0)");
+});

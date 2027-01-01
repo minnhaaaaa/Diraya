@@ -1,3 +1,5 @@
+import { isLight, onTheme } from "./theme";
+
 // The hourglass assembles as the savings figure enters.
 export function animateGrains(root: HTMLElement) {
   const canvas = root.querySelector("canvas")!;
@@ -9,9 +11,7 @@ export function animateGrains(root: HTMLElement) {
     !!root.closest(".motion-reduced") ||
     (reduce.matches && !root.closest(".motion-enabled"));
   const films = Array.from(root.querySelectorAll("figure"));
-  const ink = getComputedStyle(root);
-  const blue = ink.getPropertyValue("--blue"),
-    paper = ink.getPropertyValue("--sand");
+  const ink = getComputedStyle(canvas);
   const clamp = (v: number) => Math.min(1, Math.max(0, v));
   const ease = (v: number) => clamp(v) ** 2 * (3 - 2 * clamp(v));
   const { sin, cos, PI } = Math;
@@ -88,13 +88,13 @@ export function animateGrains(root: HTMLElement) {
     const time = still ? 0 : now * 0.001;
     const spread = (1 - entry) * 0.8;
     ctx.clearRect(-w / 2, -h / 2, w, h);
-    ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = blue;
+    ctx.globalCompositeOperation = isLight() ? "source-over" : "lighter";
+    ctx.fillStyle = ink.getPropertyValue("--blue");
     ctx.globalAlpha = 0.78;
     let bright = false;
     for (const g of grains) {
       if (!bright && g.size > 0.0034) {
-        ctx.fillStyle = paper;
+        ctx.fillStyle = ink.getPropertyValue("--sand");
         ctx.globalAlpha = 0.8;
         bright = true;
       }
@@ -132,6 +132,7 @@ export function animateGrains(root: HTMLElement) {
     mode.observe(root.parentElement.parentElement, {
       attributeFilter: ["class"],
     });
+  const stopTheme = onTheme(refresh);
   const resize = new ResizeObserver(refresh);
   resize.observe(root);
   resize.observe(canvas);
@@ -141,6 +142,7 @@ export function animateGrains(root: HTMLElement) {
     cancelAnimationFrame(frame);
     observer.disconnect();
     mode.disconnect();
+    stopTheme();
     resize.disconnect();
     window.removeEventListener("scroll", refresh);
     reduce.removeEventListener("change", refresh);

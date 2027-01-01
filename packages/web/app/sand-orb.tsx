@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { isLight, onTheme } from "./theme";
 
 // A tilted shell of sand. Neighbouring latitudes shear past one another,
 // folding the surface into ridges as the shell turns.
@@ -10,7 +11,6 @@ export function SandOrb() {
     if (!context) return;
     const ctx = context;
     const style = getComputedStyle(canvas);
-    const colors = ["--blue", "--sand"].map((c) => style.getPropertyValue(c));
     const { sin, cos, PI } = Math;
     let seed = 816;
     const random = () =>
@@ -52,7 +52,8 @@ export function SandOrb() {
         s = sin(angle);
       ctx.clearRect(0, 0, side, side);
       ctx.setTransform(c, s, -s, c, side / 2, side / 2);
-      ctx.globalCompositeOperation = "lighter";
+      ctx.globalCompositeOperation = isLight() ? "source-over" : "lighter";
+      const colors = ["--blue", "--sand"].map((c) => style.getPropertyValue(c));
       const count = side < 480 ? 8500 : grains.length;
       for (let i = 0; i < count; i++) {
         const g = grains[i];
@@ -95,10 +96,12 @@ export function SandOrb() {
     });
     const mode = new MutationObserver(request);
     mode.observe(parent, { attributeFilter: ["data-motion"] });
+    const stopTheme = onTheme(request);
     observer.observe(canvas);
     resize.observe(canvas);
     return () => {
       cancelAnimationFrame(frame);
+      stopTheme();
       resize.disconnect();
       observer.disconnect();
       mode.disconnect();

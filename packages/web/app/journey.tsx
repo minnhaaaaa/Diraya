@@ -2,6 +2,7 @@
 import { useEffect, useRef, useImperativeHandle } from "react";
 
 import { weave } from "./weave";
+import { onTheme } from "./theme";
 import { drawSand } from "./sand";
 import { TitleFrame } from "./title-frame";
 import { createFlight } from "./flight";
@@ -329,6 +330,7 @@ export function animate(
   window.addEventListener("resize", resize);
   window.addEventListener("pointermove", point);
   motion.addEventListener("change", scroll);
+  const stopTheme = onTheme(scroll);
   document.addEventListener("visibilitychange", scroll);
   return () => {
     cancelAnimationFrame(frame);
@@ -336,6 +338,7 @@ export function animate(
     window.removeEventListener("resize", resize);
     window.removeEventListener("pointermove", point);
     motion.removeEventListener("change", scroll);
+    stopTheme();
     document.removeEventListener("visibilitychange", scroll);
   };
 }

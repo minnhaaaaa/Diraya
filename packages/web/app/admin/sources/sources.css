@@ -9,14 +9,14 @@
   --paper: var(--panel);
   --muted: var(--secondary);
   --rule: var(--line);
-  --brand: var(--action);
-  --soft: #222934;
-  --hover: #1b2d49;
+  --highlight: var(--action);
+  --soft: var(--raised);
+  --hover: var(--picked);
   --focus: var(--action);
-  --warn: #ffcf8c;
-  --danger: #ff9da6;
-  --ready: #17332f;
-  --processing: #382e22;
+  --warn: var(--notice);
+  --danger: var(--bad);
+  --ready: var(--good-fill);
+  --processing: var(--notice-fill);
   --radius: 12px;
   width: 100%;
   min-width: 0;
@@ -63,7 +63,7 @@
 }
 .diraya-sources button:enabled:hover {
   background: var(--hover);
-  border-color: var(--brand);
+  border-color: var(--highlight);
 }
 .diraya-sources button:enabled:active {
   filter: brightness(0.9);
@@ -88,7 +88,7 @@
 }
 .diraya-sources .ds-notice:not(:empty) {
   margin-top: 12px;
-  color: var(--brand);
+  color: var(--highlight);
 }
 .diraya-sources .ds-panel {
   border-radius: 22px;
@@ -118,7 +118,7 @@
 .diraya-sources .ds-detail .ds-count {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-  color: var(--brand);
+  color: var(--highlight);
 }
 .diraya-sources .ds-mark {
   display: grid;
@@ -151,9 +151,9 @@
   background: currentColor;
 }
 .diraya-sources [data-state="ready"] {
-  color: var(--brand);
+  color: var(--highlight);
   background: var(--ready);
-  color: #87e7c4;
+  color: var(--good);
 }
 .diraya-sources
   :is(
@@ -255,9 +255,9 @@
   color: var(--danger);
 }
 .diraya-sources button.ds-primary:enabled {
-  background: var(--sand);
-  border-color: var(--sand);
-  color: var(--sand-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
 }
 .diraya-sources button.ds-danger:enabled {
   background: #a62232;

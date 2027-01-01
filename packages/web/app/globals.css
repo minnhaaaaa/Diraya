@@ -23,6 +23,15 @@ button:active,
 .pill:active {
   transform: scale(0.96);
 }
+.theme-toggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  font-size: 21px;
+}
 :focus-visible {
   outline: 3px solid #b19cff;
   outline-offset: 4px;

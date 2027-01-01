@@ -68,7 +68,7 @@ body:has(.diraya-setup, .ds-page)::after {
 }
 .admin-rail [role="navigation"] a:hover {
   background: var(--panel);
-  color: white;
+  color: var(--ink);
 }
 .admin-rail [role="navigation"] svg {
   width: 36px;
@@ -79,7 +79,7 @@ body:has(.diraya-setup, .ds-page)::after {
   flex: none;
 }
 .admin-rail [aria-current] {
-  color: #dbe8ff;
+  color: var(--ink);
   font-weight: 700;
 }
 .admin-rail li {
@@ -92,7 +92,7 @@ body:has(.diraya-setup, .ds-page)::after {
   place-items: center;
   flex: 0 0 24px;
   height: 24px;
-  border: 1px solid #637287;
+  border: 1px solid var(--field);
   border-radius: 50%;
   font:
     700 13px "Manrope Variable",
@@ -134,7 +134,7 @@ body:has(.diraya-setup, .ds-page)::after {
     flex-wrap: wrap;
   }
   .admin-rail [role="navigation"] a[aria-current] {
-    background: #252c39;
+    background: var(--picked);
   }
   .admin-rail [role="navigation"] a {
     font-size: 13px;
@@ -163,7 +163,7 @@ body:has(.diraya-setup, .ds-page)::after {
     transform: none;
   }
 }
-.admin-rail { background: #13151a; overflow-y: auto; border-inline-end: 1px solid #23262d; }
+.admin-rail { background: var(--rail); overflow-y: auto; border-inline-end: 1px solid var(--line); }
 .admin-rail [role="navigation"] { margin-top: 28px; padding-bottom: 20px; }
 .admin-rail [role="navigation"] a {
   min-height: 42px;
@@ -180,11 +180,11 @@ body:has(.diraya-setup, .ds-page)::after {
   width: 19px;
   height: 19px;
 }
-.admin-rail [role="navigation"] a[aria-current] { background: #1c293d; color: #92bdff; }
+.admin-rail [role="navigation"] a[aria-current] { background: var(--picked); color: var(--action); }
 .rail-group > span {
   display: block;
   padding: 22px 12px 6px;
-  color: #949dac;
+  color: var(--secondary);
   font-size: 11px;
   text-transform: uppercase;
 }
@@ -204,12 +204,67 @@ body:has(.diraya-setup, .ds-page)::after {
   .rail-group > span { display: none; }
 }
 
+/* Dark mode is blue and light mode is beige, like the home page. */
 :is(.diraya-setup, .ds-page) {
-  --sand: #e4cfa3;
-  --sand-ink: #1d170c;
-  --sand-soft: #463a22;
+  --hero: #355691;
+  --hero-ink: #fff;
+  --hero-soft: #dbe6fb;
+  --mark: .15;
+  --accent: #e4cfa3;
+  --accent-ink: #1d170c;
+  --accent-hover: #f1e2c1;
+  --rail: #13151a;
+  --raised: #262b34;
+  --picked: #1c2d49;
+  --tile: #2a2721;
+  --field: #637287;
+  --edge: #454851;
+  --bad: #ffb1b1;
+  --bad-fill: #381e23;
+  --good: #8fe0b0;
+  --good-fill: #193827;
+  --notice: #ffcf8c;
+  --notice-fill: #382e22;
+  --chart-1: #86afff;
+  --chart-2: #ffca81;
+  --chart-3: #98a4b6;
+  --chart-4: #ff9297;
+  --stars: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath fill='%23ffffff' d='M5 5h14v14H5z'/%3E%3Cpath fill='%23ffffff' d='M5 5h14v14H5z' transform='rotate(45 12 12)'/%3E%3C/svg%3E");
+}
+[data-theme="light"] :is(.diraya-setup, .ds-page) {
+  color-scheme: light;
+  --ink: #1d170c;
+  --secondary: #5f5138;
+  --line: #e2d3b4;
+  --panel: #fffaf0;
+  --action: #76500f;
+  --surface: #f5ecd9;
+  --hero: #e4cfa3;
+  --hero-ink: #1d170c;
+  --hero-soft: #463a22;
+  --mark: .13;
+  --accent: #7d561c;
+  --accent-ink: #fff;
+  --accent-hover: #64430f;
+  --rail: #eee0c3;
+  --raised: #efe3ca;
+  --picked: #e4cfa3;
+  --tile: #f0e2c4;
+  --field: #8c7a58;
+  --edge: #cdb98f;
+  --bad: #8f1d1d;
+  --bad-fill: #fae0da;
+  --good: #17573a;
+  --good-fill: #d5ead8;
+  --notice: #754200;
+  --notice-fill: #fbe3b5;
+  --chart-1: #7d561c;
+  --chart-2: #d9992b;
+  --chart-3: #998b70;
+  --chart-4: #b53a36;
   --stars: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath fill='%231d170c' d='M5 5h14v14H5z'/%3E%3Cpath fill='%231d170c' d='M5 5h14v14H5z' transform='rotate(45 12 12)'/%3E%3C/svg%3E");
 }
+[data-theme="light"] :is(.diraya-setup, .ds-page) img[src="/diraya.svg"] { filter: brightness(0); }
 .page-hero {
   position: relative;
   overflow: hidden;
@@ -221,12 +276,12 @@ body:has(.diraya-setup, .ds-page)::after {
   margin-bottom: 24px;
   padding: clamp(22px, 2.8vw, 34px) clamp(20px, 3vw, 36px);
   border-radius: 20px;
-  background: var(--sand);
-  color: var(--sand-ink);
+  background: var(--hero);
+  color: var(--hero-ink);
 }
 .page-hero > * { position: relative; }
 .page-hero > div:not(.hero-actions) { flex: 1 1 320px; max-width: 620px; }
-.hero-mark { filter: brightness(0); opacity: .13; }
+.hero-mark { opacity: var(--mark); }
 .page-hero .hero-mark {
   position: absolute;
   width: 330px;
@@ -234,21 +289,23 @@ body:has(.diraya-setup, .ds-page)::after {
   top: -84px;
   inset-inline-end: -24px;
 }
-:is(.diraya-setup, .ds-page) .page-hero h1 { margin: 0; color: var(--sand-ink); font-size: clamp(30px, 3.2vw, 42px); font-weight: 650; }
-:is(.diraya-setup, .ds-page) .page-hero p { margin: 8px 0 0; color: var(--sand-soft); font-size: 15px; }
-.page-hero :focus-visible { outline-color: var(--sand-ink) !important; }
+:is(.diraya-setup, .ds-page) .page-hero h1 { margin: 0; color: var(--hero-ink); font-size: clamp(30px, 3.2vw, 42px); font-weight: 650; }
+:is(.diraya-setup, .ds-page) .page-hero p { margin: 8px 0 0; color: var(--hero-soft); font-size: 15px; }
+.page-hero :focus-visible { outline-color: var(--hero-ink) !important; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 :is(.diraya-setup, .ds-page) .page-hero :is(button, .setup-primary) {
-  border: 1.5px solid var(--sand-ink);
+  border: 1.5px solid var(--hero-ink);
   border-radius: 12px;
-  background: var(--sand);
-  color: var(--sand-ink);
+  background: var(--hero);
+  color: var(--hero-ink);
   font-weight: 650;
 }
-:is(.diraya-setup, .ds-page) .page-hero :is(button.tour, .setup-primary) { background: var(--sand-ink); color: #fff; }
-:is(.diraya-setup, .ds-page) .page-hero :is(button, .setup-primary):enabled:hover { background: var(--sand-soft); border-color: var(--sand-soft); color: #fff; }
+:is(.diraya-setup, .ds-page) .page-hero :is(button.tour, .setup-primary) { background: var(--hero-ink); color: var(--hero); }
+:is(.diraya-setup, .ds-page) .page-hero :is(button, .setup-primary):enabled:hover { background: var(--hero-soft); border-color: var(--hero-soft); color: var(--hero); }
 :is(.diraya-setup, .ds-page) .page-hero button:disabled { opacity: .6; }
-.admin-rail li[aria-current] span { background: var(--sand); color: var(--sand-ink); }
+.admin-rail li[aria-current] span { background: var(--accent); color: var(--accent-ink); }
 @media (max-width: 580px) {
   .page-hero .hero-mark { width: 250px; top: -50px; inset-inline-end: -90px; }
 }
+.rail-theme { position: absolute; top: 24px; inset-inline-end: 12px; }
+@media (max-width: 900px), (max-height: 540px) { .admin-rail { position: relative; } .rail-theme { top: 14px; inset-inline-end: 5vw; } }

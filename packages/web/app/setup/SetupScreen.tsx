@@ -3,6 +3,7 @@ import { Playground } from "./Playground";
 import { Overview } from "./Overview";
 import { ArrowsClockwise, Buildings, Globe, SignOut, SlidersHorizontal } from "@phosphor-icons/react/dist/ssr";
 import { AdminRail } from "../admin/AdminRail";
+import { ThemeToggle } from "../theme";
 import { PageHero } from "../admin/PageHero";
 import type { SetupView } from "../api/setup";
 import { SaveSettingsButton, SettingsFields } from "./SettingsFields";
@@ -229,7 +230,7 @@ export function SetupScreen({ view, lang, result, google, email, panel }: { pane
     <main className="diraya-setup" lang={lang} dir={ar ? "rtl" : "ltr"}>
       <AdminRail ar={ar} panel={active} guest />
       <section>
-        <div className="setup-top"><div className="setup-tools">{language}</div></div>
+        <div className="setup-top"><div className="setup-tools">{language}<ThemeToggle ar={ar} /></div></div>
         <div className="setup-content"><Playground ar={ar}/></div>
       </section>
     </main>
@@ -249,7 +250,7 @@ export function SetupScreen({ view, lang, result, google, email, panel }: { pane
         <p>{t("Ask once. See where the answer came from.", "اسأل مرة واحدة، واعرف مصدر الإجابة.")}</p>
       </div>
       <div className="login-side">
-      <div className="setup-tools">{language}</div>
+      <div className="setup-tools">{language}<ThemeToggle ar={ar} /></div>
       <div className="login-box">
         <a href="/" className="admin-logo" dir="ltr"><img src="/diraya.svg" alt="" width="40" height="40" />Diraya</a>
         <h1>{email ? t("Your account", "حسابك") : t("Sign in to Diraya", "تسجيل الدخول إلى دراية")}</h1>
@@ -298,6 +299,7 @@ export function SetupScreen({ view, lang, result, google, email, panel }: { pane
           </div>
           <div className="setup-tools">
             {language}
+            <ThemeToggle ar={ar} />
             <SetupAction admin={admin} lang={lang} action="logout">
               <button type="submit" className="setup-text"><SignOut aria-hidden />{t("Sign out", "تسجيل الخروج")}</button>
             </SetupAction>

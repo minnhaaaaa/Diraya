@@ -10,9 +10,26 @@ export const metadata = {
   icons: { icon: "/diraya.svg" },
 };
 
+// Runs before the first paint. Follow the device until the visitor picks a mode.
+const theme = `(() => {
+  const device = matchMedia("(prefers-color-scheme: light)");
+  const apply = () => {
+    let mode;
+    try { mode = localStorage.getItem("diraya-theme"); } catch {}
+    if (mode !== "light" && mode !== "dark") mode = device.matches ? "light" : "dark";
+    document.documentElement.dataset.theme = mode;
+  };
+  apply();
+  device.addEventListener("change", apply);
+  addEventListener("storage", apply);
+})()`;
+
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: theme }} />
+      </head>
       <body>{children}</body>
     </html>
   );

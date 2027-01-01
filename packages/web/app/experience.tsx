@@ -15,6 +15,7 @@ import "@fontsource/ibm-plex-sans-arabic/arabic-600.css";
 import { Recovery, recoverySteps } from "./recovery";
 import { IncomingCall } from "./incoming-call";
 import { Project } from "./project";
+import { ThemeToggle } from "./theme";
 
 const galleryChapters = [
   [
@@ -503,6 +504,7 @@ export default function Experience({
             alert={alert}
             active={callActive && phase !== "opening" && !menu}
           />
+          {!folio && <ThemeToggle />}
           {!folio && (
             <a className="pill setup-link" href="/setup" onClick={close}>
               Set up Diraya <ArrowUpRight aria-hidden="true" />

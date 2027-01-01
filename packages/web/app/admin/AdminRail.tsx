@@ -6,6 +6,7 @@ import "@fontsource/ibm-plex-sans-arabic/arabic-400.css";
 import "@fontsource/ibm-plex-sans-arabic/arabic-500.css";
 import "@fontsource/ibm-plex-sans-arabic/arabic-600.css";
 import "@fontsource/ibm-plex-sans-arabic/arabic-700.css";
+import { ThemeToggle } from "../theme";
 import "./admin.css";
 
 const groups = [
@@ -37,6 +38,7 @@ export function AdminRail({ ar, sourcesUrl, children, panel, guest }: {
       <a className="admin-logo" href="/" dir="ltr">
         <img src="/diraya.svg" width="38" height="38" alt="دراية" /> Diraya
       </a>
+      {current === "sources" && <div className="rail-theme"><ThemeToggle ar={ar} /></div>}
       {children ?? (
         <div role="navigation" aria-label={ar ? "إدارة المؤسسة" : "Administration"}>
           {link("overview", guest ? (ar ? "رجوع" : "Back") : (ar ? "نظرة عامة" : "Overview"), SquaresFour, base)}
